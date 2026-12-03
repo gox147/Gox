@@ -819,6 +819,17 @@ declare module "gx/storage" {
   export function setStorage(...args: any[]): any;
 }
 
+declare module "gx/sunshine" {
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function competitiveConfig(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function createClient(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function moonlightLaunchCmd(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function version(...args: any[]): any;
+}
+
 declare module "gx/theme" {
   /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
   export function current(...args: any[]): any;

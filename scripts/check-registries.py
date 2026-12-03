@@ -485,6 +485,9 @@ UMBRELLA_EXEMPT = {
     # 2) 它只通过细粒度 `import { … } from "gx/agent"` 使用（见 testdata/agent_*.js），
     #    从不需要聚合入口。golden 仍记录其完整导出，API 变化依旧可见。
     "gx/agent": "专用被控端模块，能力探测名与 gx/device 冲突，刻意不进 gox 聚合入口",
+    # gx/sunshine 是 Moonlight/Sunshine 混合架构的控制面模块，面向串流运维场景，
+    # 不属于通用 JS 运行时能力，刻意不进 gox 聚合入口；只走细粒度 import。
+    "gx/sunshine": "专用串流控制面模块，不属通用运行时能力，刻意不进 gox 聚合入口",
 }
 
 
