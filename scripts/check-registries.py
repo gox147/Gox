@@ -478,6 +478,16 @@ def check_components():
 # ── 检查 2：内置模块三处同步 ─────────────────────────────────────────────────
 UMBRELLA_EXEMPT = {
     "gox": "聚合入口自身，不需要出现在自己的 submodules 列表里",
+    # gx/agent 是游戏远程控制的专用被控端模块，刻意不进 gox 聚合入口：
+    # 1) 它导出的 canIUse/capabilities 与 gx/device 同名但语义不同（前者探测
+    #    截屏/输入注入/视频流，后者探测摄像头/定位/媒体）。塞进 submodules 会
+    #    让 gox.canIUse() 被 agent 版 last-wins 覆盖，破坏 device 既有行为。
+    # 2) 它只通过细粒度 `import { … } from "gx/agent"` 使用（见 testdata/agent_*.js），
+    #    从不需要聚合入口。golden 仍记录其完整导出，API 变化依旧可见。
+    "gx/agent": "专用被控端模块，能力探测名与 gx/device 冲突，刻意不进 gox 聚合入口",
+    # gx/sunshine 是 Moonlight/Sunshine 混合架构的控制面模块，面向串流运维场景，
+    # 不属于通用 JS 运行时能力，刻意不进 gox 聚合入口；只走细粒度 import。
+    "gx/sunshine": "专用串流控制面模块，不属通用运行时能力，刻意不进 gox 聚合入口",
 }
 
 
