@@ -53,6 +53,9 @@ GO_FILES = [
     # T10 无障碍: 注册 gx/a11y（focusOrder/focusNode/focusNext/focusPrev/roles）。
     # 漏加会让 docs/accessibility.md 的 import 示例被误判成「模块不存在」。
     "gfx/a11y.go",
+    # 游戏远程控制被控端模块 gx/agent: 截屏 / 输入注入 / H.264 视频流 / 解码。
+    # 漏加会让 docs/agent-guide.md 与 testdata/agent_*.js 的 import 被误判「模块不存在」。
+    "agent/agent.go",
 ]
 
 TEXT_EXT = {".md", ".js", ".jsx", ".mjs", ".ts", ".tsx"}
