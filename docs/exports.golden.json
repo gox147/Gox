@@ -2,7 +2,7 @@
   "说明": "本文件由 python3 scripts/gen-exports-golden.py 生成，是内置模块导出名单的唯一机器可读真相。改了 Go 侧的导出后，请重新生成并提交 —— CI 会用「实抽 vs 本文件」diff 兜住漏改。",
   "生成方式": "python3 scripts/gen-exports-golden.py",
   "真源": "Go 侧的 object.RegisterBuiltinModule(\"gx/xxx\", …) 与 stdlib/gox_module.go 的 submodules 清单",
-  "moduleCount": 24,
+  "moduleCount": 22,
   "modules": {
     "fs": [
       "appendFile",
@@ -32,28 +32,6 @@
       "focusOrder",
       "focusPrev",
       "roles"
-    ],
-    "gx/agent": [
-      "canIUse",
-      "capabilities",
-      "captureScreen",
-      "captureScreenSync",
-      "createImageDecoder",
-      "createVideoStream",
-      "encoderInfo",
-      "flushInput",
-      "inputBatch",
-      "keyDown",
-      "keyPress",
-      "keyUp",
-      "mouseClick",
-      "mouseDown",
-      "mouseMove",
-      "mouseMoveRel",
-      "mouseUp",
-      "screenSize",
-      "typeText",
-      "wheel"
     ],
     "gx/app": [
       "appState",
@@ -219,12 +197,6 @@
       "removeStorage",
       "setAppName",
       "setStorage"
-    ],
-    "gx/sunshine": [
-      "competitiveConfig",
-      "createClient",
-      "moonlightLaunchCmd",
-      "version"
     ],
     "gx/theme": [
       "current",

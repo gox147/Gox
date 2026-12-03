@@ -298,7 +298,6 @@ render(
 | **语言运行时** | 160 个操作码、定长 3 字节指令；ES6+ 语言子集；完整内置对象族 | [语言与内置对象](#语言与内置对象) |
 | **GUI 渲染层** | 63 个内置元素、flex 布局、JSX、脏矩形局部重绘、win32 / X11 / cocoa 三后端 | [docs/gui-guide.md](docs/gui-guide.md) |
 | **宿主能力** | 全局注入 `fs` / `path` / `http` / `fetch` / `process` / `stats` / `crypto` / `hash`；`gx/*` 内置模块 23 个 | [宿主能力模块](#宿主能力模块) |
-| **被控端能力** | `gx/agent`：截屏 + 键鼠注入 + **H.264/H.265 视频流**（NVENC/QSV/VAAPI 硬编优先，4K 友好）；Linux(X11/XTEST) / Windows(syscall)，其余平台诚实降级 | [docs/agent-guide.md](docs/agent-guide.md) · [优化报告](docs/optimization-report.md) |
 | **移动端与形态** | Android / iOS / 鸿蒙壳工程 + `gx/screen` 折叠屏与安全区语义 | [docs/foldable-adaptation.md](docs/foldable-adaptation.md) |
 | **工具链** | REPL、`gox create` 脚手架、`gox dev` 热更新、`gox cert` / `gox build` / `gox sync` / `gox icon`、jsbuild 打包 | [打包与工具链](#打包与工具链) |
 
