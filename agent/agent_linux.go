@@ -36,32 +36,6 @@ type linuxBackend struct {
 
 func newPlatformBackend() Backend { return &linuxBackend{} }
 
-// scaleBufPool 复用缩放目标缓冲。视频流按 1080p/1440p 输出时,
-// 每帧原本要 make 一个 8-16MB 切片, 30fps 下 GC 压力极大。
-// 用后归还; 调用方必须在使用期间独占 (写入 ffmpeg 后才归还)。
-var scaleBufPool = sync.Pool{
-	New: func() interface{} {
-		b := make([]byte, 0, 8*1024*1024)
-		return &b
-	},
-}
-
-func getScaleBuf(n int) []byte {
-	p := scaleBufPool.Get().(*[]byte)
-	if cap(*p) < n {
-		*p = make([]byte, n)
-	} else {
-		*p = (*p)[:n]
-	}
-	return *p
-}
-
-func putScaleBuf(b []byte) {
-	if cap(b) >= 1024*1024 {
-		scaleBufPool.Put(&b)
-	}
-}
-
 func (b *linuxBackend) init() error {
 	b.once.Do(func() {
 		display := os.Getenv("DISPLAY")

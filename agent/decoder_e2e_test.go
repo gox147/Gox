@@ -16,6 +16,7 @@ import (
 // 证明"解码->帧投递"这一核心链路可用。JS 层的 ImageData 构造与回调由
 // createImageDecoder 的默认 emit() 承担, 在真实 REPL (有 VM) 下执行。
 func TestVideoDecoderE2E(t *testing.T) {
+	requireFFmpeg(t)
 	lb := &linuxBackend{}
 	if err := lb.init(); err != nil {
 		t.Skipf("X server 不可用: %v", err)

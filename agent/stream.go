@@ -313,13 +313,9 @@ func (s *VideoStream) captureLoop(w, h int) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	// 复用缩放缓冲: 1080p/1440p 输出时每帧省下 8-16MB 分配。
+	// buf 由 CaptureRawInto 内部按 dst 复用 (cap 够则原地写入),
+	// 跨帧持有即可省下每帧 8-16MB 分配。
 	var buf []byte
-	defer func() {
-		if len(buf) > 0 {
-			putScaleBuf(buf)
-		}
-	}()
 
 	for {
 		select {

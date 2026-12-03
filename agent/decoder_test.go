@@ -15,6 +15,7 @@ import (
 // TestVideoDecoderRoundTrip 验证 H.264 编码->解码->RGBA 的完整链路。
 // 这是"控制端能显示画面"的功能性证明。
 func TestVideoDecoderRoundTrip(t *testing.T) {
+	requireFFmpeg(t)
 	lb := &linuxBackend{}
 	if err := lb.init(); err != nil {
 		t.Skipf("X server 不可用: %v", err)

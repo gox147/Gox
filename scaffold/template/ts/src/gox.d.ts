@@ -456,6 +456,49 @@ declare module "gx/a11y" {
   export function roles(...args: any[]): any;
 }
 
+declare module "gx/agent" {
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function canIUse(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function capabilities(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function captureScreen(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function captureScreenSync(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function createImageDecoder(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function createVideoStream(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function encoderInfo(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function flushInput(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function inputBatch(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function keyDown(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function keyPress(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function keyUp(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function mouseClick(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function mouseDown(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function mouseMove(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function mouseMoveRel(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function mouseUp(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function screenSize(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function typeText(...args: any[]): any;
+  /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
+  export function wheel(...args: any[]): any;
+}
+
 declare module "gx/app" {
   /** 类型待补: 运行时内置函数 (由 Go 注册, 参数/返回类型未推断). */
   export function appState(...args: any[]): any;

@@ -15,6 +15,7 @@ import (
 // 反复走 编码->解码->RGBA 链路, 每轮强制 GC 后采样 HeapAlloc,
 // 对比前后期的稳态堆占用, 确认不随帧数线性增长。
 func TestDecodePipelineStability(t *testing.T) {
+	requireFFmpeg(t)
 	lb := &linuxBackend{}
 	if err := lb.init(); err != nil {
 		t.Skipf("X server 不可用: %v", err)
