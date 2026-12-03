@@ -1,6 +1,7 @@
 package stdlib
 
 import (
+	"encoding/base64"
 	"strings"
 	"sync"
 
@@ -172,6 +173,33 @@ func newWebSocket(args ...object.Value) object.Value {
 		}
 		if err := conn.WriteMessage(websocket.TextMessage, []byte(data)); err != nil {
 			return object.NewTypeError("WebSocket.send: %v", err)
+		}
+		return object.UndefinedSingleton
+	}))
+
+	// sendBinary 发送二进制帧。入参是 base64 字符串 (与 gx/agent 视频包一致),
+	// 避免 base64 文本帧带来的 33% 带宽膨胀 —— 游戏串流的关键优化。
+	// 现有 send(text) 保持不变, 两者可混用。
+	self.SetProperty("sendBinary", object.NewBuiltin("sendBinary", func(args ...object.Value) object.Value {
+		if w.getState() != wsOpen {
+			return object.NewTypeError("WebSocket.sendBinary: connection is not open (readyState=%d)", w.getState())
+		}
+		payload := []byte{}
+		if len(args) > 0 {
+			decoded, err := base64.StdEncoding.DecodeString(toStr(args[0]))
+			if err != nil {
+				return object.NewTypeError("WebSocket.sendBinary: 无效 base64: %v", err)
+			}
+			payload = decoded
+		}
+		w.mu.Lock()
+		conn := w.conn
+		w.mu.Unlock()
+		if conn == nil {
+			return object.NewTypeError("WebSocket.sendBinary: connection is not open")
+		}
+		if err := conn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
+			return object.NewTypeError("WebSocket.sendBinary: %v", err)
 		}
 		return object.UndefinedSingleton
 	}))
