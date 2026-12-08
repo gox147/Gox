@@ -3825,3 +3825,27 @@ python3 scripts/bench/coldstart_phase_ab.py --base /tmp/gox-base --cand /tmp/gox
 ——这不是"没优化"，而是首帧 15ms 的大头（进程 exec + Go runtime + 字体 + Layout）
 还没有被这两批碰到。下一批若继续做冷启动，优先级是 §12.29.5 的键盘映射惰性化
 （能再省 1 次往返），其次是 §12.28.5 提到的 `gox version` 墙钟与 `gfx init` 之间的差额。
+
+### 12.30 附属修复：`gox version` 把"跑批产物"与"源码改动"分开（2026-12-09）
+
+本批开工时撞到一条流程漏洞，顺手补掉（属"二进制带 commit/dirty 元数据"那条要求）：
+
+- **现象**：源码一次没改，`gox version` 也报 `(dirty)`。原因是 Go 的
+  `vcs.modified` 把 **未跟踪文件**也算脏，而 `bench-results/` 每跑一次基准就落一份
+  时间戳 JSON —— 于是"跑测量"本身让下一次构建变成脏树。
+- **处置**：`vcs.modified=true`（只有这时才启动 git）时再问一次
+  `workingTreeState()`：已跟踪文件有改动、或出现**未登记**的新文件 ⇒ 仍报 `(dirty)`；
+  只有 `bench-results/*.json` 这类登记过的产物 ⇒ 报 `(dirty, 仅跑批产物)` 并逐条列出。
+  干净树不启动 git 子进程（`--version` 在常驻路径上）。
+- **纪律**：豁免必须打出来，且负向测试钉住"真脏仍脏"（已跟踪改动 / 同目录非 JSON /
+  登记目录之外的新文件 → 都必须留在 kept 里，`cmd/gox/buildinfo_untracked_test.go`）。
+- **已知局限**：用 `git worktree add` 建出来的**独立检出**里 `go build` 拿不到
+  vcs 元数据（本机 git 2.43 + go1.26.2 实测，`go version -m` 里没有 `vcs.*`），
+  所以"在 worktree 里单独构建"的二进制会报 `<无 vcs 元数据>`。这与 worktree 的
+  用途（A/B 对照、临时检出）冲突，本节只记录现象，未在本批修；**A/B 两侧应当在
+  同一棵工作树里先后构建**（本批 §12.29.4 就是这么做的：`git stash` 前后各 build 一次）。
+
+```bash
+go build -trimpath -ldflags="-buildid=" -o /tmp/gox-d ./cmd/gox && /tmp/gox-d version
+go test ./cmd/gox/ -run TestFilterArtifactNoise -count=1 -v
+```
