@@ -1,0 +1,96 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-08T16:47:01Z",
+  "label": "calleeCache: 闭包级 this/常量池 memo",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 16,
+  "base": {
+    "rev": "HEAD",
+    "commit": "05a9b51",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "05a9b51",
+    "dirty": true
+  },
+  "ns_per_op": {
+    "base_median": 140863545.5,
+    "candidate_median": 150602300.0,
+    "gain_pct": -6.913608815845118
+  },
+  "b_per_op": {
+    "base_median": 10702982.0,
+    "candidate_median": 10702676.0
+  },
+  "allocs_per_op": {
+    "base_median": 402736.0,
+    "candidate_median": 402736.0
+  },
+  "rounds_candidate_faster": 0,
+  "rounds_counted": 16,
+  "outlier": "drop",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      143174614.0,
+      140365672.0,
+      141905581.0,
+      142627263.0,
+      139332067.0,
+      139404802.0,
+      139341806.0,
+      141361419.0,
+      139182173.0,
+      140338595.0,
+      146212118.0,
+      138906516.0,
+      140283409.0,
+      141951044.0,
+      143007726.0,
+      143509205.0
+    ],
+    "candidate": [
+      149463327.0,
+      151877080.0,
+      150436861.0,
+      148985071.0,
+      149848832.0,
+      148604468.0,
+      151839082.0,
+      150717617.0,
+      150486983.0,
+      154212327.0,
+      149301751.0,
+      149513778.0,
+      152165964.0,
+      152256293.0,
+      153116999.0,
+      151294599.0
+    ]
+  }
+}
