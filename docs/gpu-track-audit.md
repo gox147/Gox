@@ -655,3 +655,55 @@ gpu,nofakecgo）；js/wasm 维持已知不支持。
 go1.26.2），不进闸门、不对外。G-3 A 路径剩余与 G-1 收尾仍差硬件覆盖
 三项（三平台真机 audit+bench、swapchain 真机点亮对照数字），需真机
 runner（GPU_HARDWARE_RUNNER=true），不声称 A 路径完成。
+
+## 复跑核销（2026-12-08，Linux x86_64 4 核沙箱，无硬件 —— 兜底口径）
+
+**main 漂移基线**：上次核销点 127ee57（11-21）→ 本次 d5cb0889（12-03）。
+漂移内容为 agent/ 游戏远程控制接入（eeffe231~d5cb0889）及其 revert 往返，
+期间 `gfx/render.go`、`gfx/startup_phase.go`、`gfx/x11/x11.go` 有真实变更；
+`gfx/gpu/` 无变更。故本次为全量复跑而非抽查。
+
+### 三轨核销（gpu-track-audit.sh --xcompile，2026-12-08 20:05）
+
+nogpu=none / wgpu=software（wgpu-software，兜底口径）/ cgo=none（骨架恒
+ErrNotBuilt）—— 与 11-08 ~ 11-21 基线逐项一致，无漂移。交叉编译矩阵
+（CGO_ENABLED=0）6 目标全 ok（windows/amd64+arm64、linux/amd64+arm64
+-tags gpu；darwin/amd64+arm64 -tags gpu,nofakecgo）；js/wasm 维持已知
+不支持。接入面核销结论不变（移动端未接入、swapchain 在位待真机、CI
+gpu-present.yml 在位）。
+
+### 回归与视觉闸门（G-4 双闸门未触碰）
+
+- `go test ./gfx`（默认轨，414.8s）ok；
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu`（wgpu 轨）ok
+  —— 含 `TestSwapchainGate`、`TestSwapchainCommitGate`、
+  `TestGPUPresentPixelExact`、26 组件快照 A/B（TestGPUSnapshotAB*）全绿；
+- x11 swapchain e2e（GOX_GPU_X11_E2E=1 + xvfb-run，软件适配器兜底口径）
+  TestSwapchainX11WindowE2E PASS；
+- `go vet ./gfx/... ./cmd/gox` 干净。
+
+### 4K 呈现基准复跑（bench-present-4k.sh，cpu-ns/op）
+
+CPU 侧受 35c11cfe（上屏搬运 32 位字重排 + 缓冲复用）影响显著变快，
+GPU 侧（软件后端）不变——硬件相对收益收敛但仍为正：
+
+| 口径 | 11-08 基线 | 12-08 复跑 |
+|---|---|---|
+| CPU_X11（4K 全帧） | 39.1 ms | **13.9 ms** |
+| CPU_X11（512² 脏区） | 1.04 ms | **0.41 ms** |
+| GPU_AppCPU（全帧） | 175.1 ms | 177.0 ms |
+| GPU_Total（全帧） | 181.0 ms | 179.0 ms |
+| GPU_Dirty（512²） | 147.9 ms | 156.5 ms |
+| GPU_UploadOnly | 2.68 ms | **2.67 ms** |
+
+结论：无硬件时 GPU 合成最差代价从 ~4.6x CPU 扩大到 ~12.9x（CPU 更快了，
+软件后端没变），「只在 hardware 包装」的降级纪律更重要；硬件上的应用 CPU
+收益仍 ≈ 13.9 → 2.7 ms（~5.2x）。AppCPU==Total（<1%）软件后端指纹不变。
+
+### 诚实口径
+
+本节全部数字为无硬件兜底口径（Linux x86_64 4 核沙箱，wgpu-software，
+go1.26.2，GOMAXPROCS=4），不进闸门、不对外，且与 11-08 基线（32 核
+GOMAXPROCS=4 同列）同口径可比。G-3 A 路径剩余与 G-1 收尾仍差硬件覆盖
+三项（三平台真机 audit+bench、swapchain 真机点亮对照数字），需真机
+runner（GPU_HARDWARE_RUNNER=true），不声称 A 路径完成。

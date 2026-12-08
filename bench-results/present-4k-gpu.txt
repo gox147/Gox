@@ -1,0 +1,44 @@
+goos: linux
+goarch: amd64
+pkg: github.com/14752222/Gox/gfx/gpu
+cpu: AMD EPYC 9K65 192-Core Processor               
+BenchmarkPresent4K_GPU_AppCPU-4         	2026/12/08 20:09:12 WARN wgpu: Buffer released by GC (missing explicit Release) label=gpu-present-quad
+2026/12/08 20:09:12 WARN wgpu: BindGroup released by GC (missing explicit Release) label=gpu-present-bind
+      20	 175437143 ns/op	 176962150 cpu-ns/op	99583980 B/op	     213 allocs/op
+--- BENCH: BenchmarkPresent4K_GPU_AppCPU-4
+    present_bench_test.go:85: GPU 后端: wgpu-software
+    present_bench_test.go:85: GPU 后端: wgpu-software
+2026/12/08 20:09:16 WARN wgpu: Buffer released by GC (missing explicit Release) label=gpu-present-quad
+2026/12/08 20:09:16 WARN wgpu: BindGroup released by GC (missing explicit Release) label=gpu-present-bind
+BenchmarkPresent4K_GPU_Total-4          	2026/12/08 20:09:16 WARN wgpu: Buffer released by GC (missing explicit Release) label=gpu-present-quad
+2026/12/08 20:09:16 WARN wgpu: BindGroup released by GC (missing explicit Release) label=gpu-present-bind
+      20	 177709678 ns/op	 179016700 cpu-ns/op	99582616 B/op	     212 allocs/op
+--- BENCH: BenchmarkPresent4K_GPU_Total-4
+    present_bench_test.go:85: GPU 后端: wgpu-software
+    present_bench_test.go:85: GPU 后端: wgpu-software
+2026/12/08 20:09:20 WARN wgpu: Buffer released by GC (missing explicit Release) label=gpu-present-quad
+2026/12/08 20:09:20 WARN wgpu: BindGroup released by GC (missing explicit Release) label=gpu-present-bind
+BenchmarkPresent4K_GPU_AppCPU_Dirty-4   	2026/12/08 20:09:21 WARN wgpu: Buffer released by GC (missing explicit Release) label=gpu-present-quad
+2026/12/08 20:09:21 WARN wgpu: BindGroup released by GC (missing explicit Release) label=gpu-present-bind
+      20	 151696186 ns/op	 151351900 cpu-ns/op	99582784 B/op	     213 allocs/op
+--- BENCH: BenchmarkPresent4K_GPU_AppCPU_Dirty-4
+    present_bench_test.go:85: GPU 后端: wgpu-software
+    present_bench_test.go:85: GPU 后端: wgpu-software
+2026/12/08 20:09:24 WARN wgpu: BindGroup released by GC (missing explicit Release) label=gpu-present-bind
+2026/12/08 20:09:24 WARN wgpu: Buffer released by GC (missing explicit Release) label=gpu-present-quad
+BenchmarkPresent4K_GPU_Total_Dirty-4    	2026/12/08 20:09:25 WARN wgpu: Buffer released by GC (missing explicit Release) label=gpu-present-quad
+2026/12/08 20:09:25 WARN wgpu: BindGroup released by GC (missing explicit Release) label=gpu-present-bind
+      20	 157331202 ns/op	 156529900 cpu-ns/op	99582280 B/op	     212 allocs/op
+--- BENCH: BenchmarkPresent4K_GPU_Total_Dirty-4
+    present_bench_test.go:85: GPU 后端: wgpu-software
+    present_bench_test.go:85: GPU 后端: wgpu-software
+2026/12/08 20:09:29 WARN wgpu: Buffer released by GC (missing explicit Release) label=gpu-present-quad
+2026/12/08 20:09:29 WARN wgpu: BindGroup released by GC (missing explicit Release) label=gpu-present-bind
+BenchmarkPresent4K_GPU_UploadOnly-4     	2026/12/08 20:09:29 WARN wgpu: Buffer released by GC (missing explicit Release) label=gpu-present-quad
+2026/12/08 20:09:29 WARN wgpu: BindGroup released by GC (missing explicit Release) label=gpu-present-bind
+      20	   2684603 ns/op	   2671450 cpu-ns/op	      80 B/op	       3 allocs/op
+--- BENCH: BenchmarkPresent4K_GPU_UploadOnly-4
+    present_bench_test.go:85: GPU 后端: wgpu-software
+    present_bench_test.go:85: GPU 后端: wgpu-software
+PASS
+ok  	github.com/14752222/Gox/gfx/gpu	17.821s

@@ -1,0 +1,8 @@
+goos: linux
+goarch: amd64
+pkg: github.com/14752222/Gox/gfx
+cpu: AMD EPYC 9K65 192-Core Processor               
+BenchmarkPresent4K_CPU_X11-4         	      20	  12052096 ns/op	  13859750 cpu-ns/op	35446518 B/op	    1090 allocs/op
+BenchmarkPresent4K_CPU_X11_Dirty-4   	      20	    398586 ns/op	    413650 cpu-ns/op	 1116285 B/op	      41 allocs/op
+PASS
+ok  	github.com/14752222/Gox/gfx	0.913s
