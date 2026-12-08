@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"image"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -67,8 +68,17 @@ type surface struct {
 	evch   chan xgb.Event // 读事件 goroutine → WaitEvents
 	errch  chan error
 
-	// keyNames: 键码 → 键名 (启动时拉取键盘映射构建)
+	// keyNames: 键码 → 键名 (**首次按键时**才拉取键盘映射构建, 见 ensureKeymap)。
+	// keyMapMu 串行化建表: 建表要发一次同步往返, 它可能从读协程 (普通按键) 或
+	// VM 线程 (事件泵兜底到 IO 线程时) 发起, 两条路径不能同时写同一张表。
+	keyMapMu sync.Mutex
 	keyNames map[xproto.Keycode]string
+	// keyConn 是 ensureKeymap 用的连接 (建窗时即 conn)。单独拎出来, 是为了让
+	// 惰性补加载读一个稳定的字段, 不与后续可能的"换连接"逻辑纠缠。
+	keyConn *xgb.Conn
+	// keyNamesReady 表示表已建过 (含"建失败, 表为空"的终态)。原子读: 没有按键
+	// 的帧不碰锁; 失败也置位, 否则每次按键都白付一次必然失败的往返。
+	keyNamesReady atomic.Bool
 
 	mu     sync.Mutex
 	closed bool
@@ -149,6 +159,7 @@ func newSurface(cfg gfx.WindowConfig) (gfx.Surface, error) {
 		evch:   make(chan xgb.Event, 256),
 		errch:  make(chan error, 1),
 		w:      w, h: h,
+		keyConn: conn, // 首次按键时 ensureKeymap 补建键名表用
 	}
 
 	// 标题 (WM_NAME)
@@ -174,8 +185,10 @@ func newSurface(cfg gfx.WindowConfig) (gfx.Surface, error) {
 	}
 
 	gfx.PhaseTrace("x11.props_done")
-	s.loadKeymap(setup)
-	gfx.PhaseTrace("x11.keymap_done")
+	// 键盘映射**不在这里**拉 (T3-5 第二十九批): 建窗路径对首帧只需要"窗口出现",
+	// 而键名表只服务于按键事件。改成首次按键时补加载 (ensureKeymap), 建窗路径的
+	// 同步往返从 3 次降到 2 次 —— A/B 建窗段 -134µs (12/15 轮, §12.32)。
+	// 采样点 x11.keymap_done 保留在 randr 之后, 让 A/B 脚本的 keymap 分段恒为 0。
 
 	// RandR: 为了能收到"显示器拓扑变了"的事件 (根窗口的 ScreenChangeNotify)。
 	// 必须在 MapWindow 之前选事件, 且与 display.go 的 ensureRandr 共用同一张
@@ -184,6 +197,7 @@ func newSurface(cfg gfx.WindowConfig) (gfx.Surface, error) {
 		randr.SelectInputChecked(conn, setup.DefaultScreen(conn).Root, randr.NotifyMaskScreenChange).Check()
 	}
 
+	gfx.PhaseTrace("x11.keymap_done")
 	gfx.PhaseTrace("x11.randr_done")
 	xproto.MapWindow(conn, win)
 	gfx.PhaseRoundtrip()
@@ -218,28 +232,66 @@ func newSurface(cfg gfx.WindowConfig) (gfx.Surface, error) {
 	return s, nil
 }
 
-// loadKeymap 启动时一次性拉取键码→键符映射, 构建键码→键名表。
-func (s *surface) loadKeymap(setup *xproto.SetupInfo) {
-	s.keyNames = map[xproto.Keycode]string{}
+// ensureKeymap 在首次需要键名时补建 键码→键名 表 (T3-5 第二十九批)。
+//
+// 为什么惰性化: 这张表只服务按键事件, 首帧只需要"窗口出现"。平台路径上它每次
+// 都要付一次 GetKeyboardMapping 同步往返, 却在多数会话的第一帧之前毫无用处。
+// 建窗往返 3 → 2 次, A/B 建窗段 -134µs (12/15)。代价是**首次按键多一段建表**,
+// 这笔账由闸门 TestKeymapDeferralBudget 按"首帧链路 vs 首键"同一把尺子来判:
+// 补建必须小于省下的 (条款见该用例注释), 现在实测约为省下的 5%。
+//
+// 三条语义:
+//
+//  1. **恰好一次**: 读协程与 VM 线程都可能先到, keyMapMu 串行化; ready 先置位
+//     再放锁, 后来者直接返回, 不发往返。
+//  2. **第一次按键就有名字**: 调用点必须在读键名之前调 (见 translate 的 Key* 分支)。
+//  3. **失败不重试**: 连接坏掉时表留空并置 ready —— 每次按键重发一次必然失败的
+//     往返, 会把"按键没反应"拖成"按键卡"。
+func (s *surface) ensureKeymap() {
+	if s.keyNamesReady.Load() {
+		return
+	}
+	s.keyMapMu.Lock()
+	defer s.keyMapMu.Unlock()
+	if s.keyNamesReady.Load() { // 双检: 等在锁上的人不重复建
+		return
+	}
+	defer s.keyNamesReady.Store(true) // 成功失败都算"建过了"
+
+	names := map[xproto.Keycode]string{}
+	defer func() { s.keyNames = names }()
+	if s.keyConn == nil {
+		return
+	}
+	setup := xproto.Setup(s.keyConn) // 纯内存解析握手回复, 不产生往返
 	count := byte(setup.MaxKeycode - setup.MinKeycode + 1)
 	if count == 0 {
 		return
 	}
 	gfx.PhaseRoundtrip()
-	reply, err := xproto.GetKeyboardMapping(s.conn, setup.MinKeycode, count).Reply()
+	reply, err := xproto.GetKeyboardMapping(s.keyConn, setup.MinKeycode, count).Reply()
 	if err != nil {
 		return
 	}
 	symsPer := int(reply.KeysymsPerKeycode)
-	if symsPer == 0 {
-		return
+	if symsPer == 0 || len(reply.Keysyms) < int(count)*symsPer {
+		return // 回复比声明的短: 别让下面的下标越界
 	}
 	for i := 0; i < int(count); i++ {
 		ks := uint32(reply.Keysyms[i*symsPer]) // 首键符 (未修饰)
 		if name := KeysymName(ks); name != "" {
-			s.keyNames[setup.MinKeycode+xproto.Keycode(i)] = name
+			names[setup.MinKeycode+xproto.Keycode(i)] = name
 		}
 	}
+}
+
+// keyName 返回键码对应的键名; 首次调用触发惰性建表 (见 ensureKeymap)。
+func (s *surface) keyName(code xproto.Keycode) (string, bool) {
+	s.ensureKeymap()
+	s.keyMapMu.Lock()
+	name, ok := s.keyNames[code]
+	s.keyMapMu.Unlock()
+	return name, ok
 }
 
 // KeysymName 键符 → 键名 (与 win32 后端同一套命名)。
@@ -620,12 +672,13 @@ func (s *surface) translate(ev xgb.Event) bool {
 	case xproto.LeaveNotifyEvent:
 		s.trySend(gfx.Event{Kind: gfx.EventMouseLeave})
 	case xproto.KeyPressEvent:
-		if name, ok := s.keyNames[e.Detail]; ok {
+		// keyName 内含惰性建表: 第一次按键在这里补拉键盘映射, 键名不会丢。
+		if name, ok := s.keyName(e.Detail); ok {
 			ctrl, shift, alt := xModifiers(e.State)
 			s.trySend(gfx.Event{Kind: gfx.EventKeyDown, Key: name, Ctrl: ctrl, Shift: shift, Alt: alt})
 		}
 	case xproto.KeyReleaseEvent:
-		if name, ok := s.keyNames[e.Detail]; ok {
+		if name, ok := s.keyName(e.Detail); ok {
 			ctrl, shift, alt := xModifiers(e.State)
 			s.trySend(gfx.Event{Kind: gfx.EventKeyUp, Key: name, Ctrl: ctrl, Shift: shift, Alt: alt})
 		}

@@ -43,10 +43,15 @@ def sample(binp: str, script: str, display: str) -> dict:
     missing = [k for k in NEED if k not in ph]
     if missing:
         raise SystemExit("样本缺少采样点 %s（stderr 末尾：%s）" % (missing, p.stderr[-400:]))
+    # keymap: 键盘映射那一段（props_done → randr_done）。
+    #   第二十八批时它是 GetKeyboardMapping 的往返（~0.23ms）；第二十九批惰性化后
+    #   这段只剩两次 PhaseTrace 的时间戳开销（~0.13ms，恒定、不可优化）。
+    #   它不是"零"，比较时只看**差值是否与改前一致**，别读成"还有优化空间"。
     # props: "两次 InternAtom 那一段"（window_sent → props_done）
     # create: 整段建窗（mount.enter → create_done）
     # total: 首帧（gfx init → frame.present_done）
     return {
+        "keymap": ph["x11.randr_done"] - ph["x11.props_done"],
         "props": ph["x11.props_done"] - ph["x11.window_sent"],
         "create": ph["mount.create_done"] - ph["mount.enter"],
         "total": ph["frame.present_done"],
@@ -73,7 +78,7 @@ def main() -> int:
 
     rows = {}
     print("-------------------------------------------------------------------")
-    for k in ("props", "create", "total"):
+    for k in ("keymap", "props", "create", "total"):
         x = statistics.median(v[k] for v in s["base"])
         y = statistics.median(v[k] for v in s["cand"])
         wins = sum(1 for p, q in zip(s["base"], s["cand"]) if q[k] < p[k])

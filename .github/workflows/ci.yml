@@ -462,7 +462,8 @@ jobs:
       # 机器上会漂 —— §12.27 实测同一段建窗代码能测出 0.603ms 与 0.9ms，全落在
       # X server 的调度抖动里。首帧链路上最贵的恰恰是同步往返（每次 ~11µs）。
       # 往返**条数**由代码结构决定，与负载无关，跨机器可比、可逐条追账（见
-      # docs/performance.md §12.29 的台账：上一版 4 次，本批流水化后 3 次）。
+      # docs/performance.md §12.29 的台账：4 次 → 3 次（internAtoms2）→ 2 次（第二十九批键盘映射惰性化）；
+      # 键盘映射那一笔搬到首次按键后，首键代价由 TestKeymapDeferralBudget 单独守）。
       #
       # 为什么 Linux-only 且无 X 时只记录：建窗要真的连 X server。runner 没装
       # Xvfb/没有 DISPLAY ⇒ 用例 SKIP ⇒ 闸门只记录不判红（与 bench.yml 的
@@ -476,7 +477,7 @@ jobs:
           go test ./gfx/x11/ -run 'TestWindowCreateRoundtripBudget' -count=1 -v >"$log" 2>&1 || true
           grep -E '往返|PASS|SKIP|FAIL' "$log" || true
           python3 scripts/check-bench.py --coldstart-gate --json "$log" || {
-            echo "::error::首次建窗的同步往返条数超了 —— 首帧链路每多一次往返约 +11µs。先看能否流水化/惰性化，确属必要再改 gfx/x11/roundtrip_gate_test.go 的预算并在 docs/performance.md §12.29 记一笔（docs/performance.md §12.27.2 有每段价格）"
+            echo "::error::首次建窗的同步往返条数超了 —— 首帧链路每多一次往返约 +11µs。先看能否流水化/惰性化，确属必要再改 gfx/x11/roundtrip_gate_test.go 的预算、scripts/check-bench.py 的 ROUNDTRIP_BUDGET 与 bench-results/coldstart-structural-baseline.json，并在 docs/performance.md §12.29/§12.32 记一笔（§12.27.2 有每段价格）"
             exit 1
           }
 
