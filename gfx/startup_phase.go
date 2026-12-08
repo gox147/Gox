@@ -60,3 +60,44 @@ func PhaseTrace(name string) {
 	fmt.Fprintf(phaseWriter, "gox-phase %+9.3fms %s\n",
 		float64(time.Since(startupPhaseBase).Microseconds())/1000, name)
 }
+
+// -------- 往返台账 (T3-5 第二十八批, 2026-12-09 夜批) --------
+//
+// 背景: §12.27.2 把首帧拆成段之后, 建窗段里**最贵的是同步往返** (每次 ~11µs,
+// 整段 1.248ms 里 1.161ms 是往返)。但"段耗时"这个数在安静的机器上会漂:
+// 同一段代码 n=9 能测出 0.603ms 与 0.9ms 两种值, 差的那 0.3ms 全是 X server
+// 的调度抖动 —— 拿它做 A/B 判 2% 量级不可靠。
+//
+// 往返**条数**不是这样: 它由代码结构决定, 与机器负载、布局运气都无关。所以
+// 冷启动闸门 (scripts/check-bench.py --coldstart-gate) 判的是条数, 不是毫秒。
+// 计数只在探针开着时累加 (一次 atomic 加, 默认路径完全不受影响); 每条往返由
+// 调用点在**发请求前后各打一次 PhaseRoundtrip** 自行声明。
+//
+// 为什么不让探针自己去数 xgb 的请求: 那样要把每条 Reply() 都包一层, 侵入
+// 面比现在大一个数量级, 而且**流水化**的正确形态 (一次往返换 N 个回复) 在
+// 计数上就体现不出来 —— 本轮要守的恰恰是后者, 所以由调用点显式声明。
+
+// phaseRoundtrips 自 gfx 包初始化以来声明的同步往返条数。
+var phaseRoundtrips atomic.Int64
+
+// PhaseRoundtrip 在探针开着时记一条同步往返。
+//
+// 调用约定 (给下一批改这块代码的人): 一条"发请求 → 等回复"的同步往返前后
+// **各打一次**; 用 xgb 的 Checked 请求 + 一次 Sync 换多个回复的, 记 **1** 次。
+// 记多记少都会让闸门 (TestWindowCreateRoundtripBudget) 失去意义 —— 它比的
+// 是同一个数在改动前后的条数, 口径必须一致。
+//
+// 关着时: 一次 atomic 读, 不计数 (关着时记下的数没人看, 计了反而让默认路径
+// 多一次 atomic 写)。
+func PhaseRoundtrip() {
+	if !startupPhaseOn.Load() {
+		return
+	}
+	phaseRoundtrips.Add(1)
+}
+
+// PhaseRoundtripCount 返回累计往返条数 (闸门与诊断用, 不需要探针开着)。
+func PhaseRoundtripCount() int { return int(phaseRoundtrips.Load()) }
+
+// ResetPhaseRoundtripCountForTest 清零计数器 (仅测试用)。
+func ResetPhaseRoundtripCountForTest() { phaseRoundtrips.Store(0) }

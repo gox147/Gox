@@ -1,0 +1,5 @@
+{
+  "说明": "冷启动结构基线（首次建窗同步往返条数）。由 --coldstart-gate --update-baseline 生成。",
+  "生成方式": "python3 scripts/check-bench.py --coldstart-gate --update-baseline",
+  "roundtrips": 3
+}
