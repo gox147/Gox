@@ -107,11 +107,30 @@ func binaryMtime() string {
 }
 
 // dirtyLabel 给出供人类读的脏树标记。
+//
+// 2026-12-09 起带"豁免"说明: vcs.modified 由 Go 的 stamping 给出, 它把
+// bench-results/ 下**新落的跑批 JSON** 也算成脏 —— 那是测量痕迹, 不是源码
+// 改动(见 buildinfo_untracked.go)。这里在标记为脏时再问一次"是不是只有产物
+// 噪音", 只有产物时标 "(dirty, 仅跑批产物)" 并列出条目; 真脏仍是 "(dirty)"。
+// 干净树(mod=false)不启动 git 子进程, 这条路径零成本。
 func (e engineInfo) dirtyLabel() string {
-	if e.Modified {
-		return " (dirty)"
+	if !e.Modified {
+		return ""
 	}
-	return ""
+	if dirty, artifacts := workingTreeState(); !dirty && len(artifacts) > 0 {
+		return " (dirty, 仅跑批产物)"
+	}
+	return " (dirty)"
+}
+
+// dirtyIsArtifactsOnly 报告"脏"是否只来自未入库的跑批产物。
+// 供 banner 与 JSON 出口区分"代码变了"与"跑过基准"。
+func (e engineInfo) dirtyIsArtifactsOnly() bool {
+	if !e.Modified {
+		return false
+	}
+	dirty, artifacts := workingTreeState()
+	return !dirty && len(artifacts) > 0
 }
 
 // String 是 `gox version` 之外的多行身份摘要 (test262 打印头用)。
@@ -160,7 +179,11 @@ func printEngineBanner(e engineInfo) {
 	case !e.VcsPresent:
 		fmt.Printf("  ⚠ 本二进制无 vcs 元数据, 结果不可作 A/B 基准\n")
 	case e.Modified:
-		fmt.Printf("  ⚠ 工作树是脏的, 结果不可作 A/B 基准\n")
+		if e.dirtyIsArtifactsOnly() {
+			fmt.Printf("  ⚠ 工作树有未入库的跑批产物(非源码改动), 结果可作 A/B 基准, 但请核对产物条目\n")
+		} else {
+			fmt.Printf("  ⚠ 工作树是脏的, 结果不可作 A/B 基准\n")
+		}
 	}
 }
 
@@ -178,6 +201,14 @@ func printVersionTo(w io.Writer, e engineInfo) {
 	fmt.Fprintf(w, "gox %s\n", e.Version)
 	if e.VcsPresent {
 		fmt.Fprintf(w, "commit  %s%s\n", e.Revision, e.dirtyLabel())
+		if e.Modified {
+			// 脏时才列; 干净树不启动 git 子进程 (这一行在 --version 的常驻路径上)。
+			if _, artifacts := workingTreeState(); len(artifacts) > 0 {
+				for _, a := range artifacts {
+					fmt.Fprintf(w, "  · 未入库跑批产物: %s\n", a)
+				}
+			}
+		}
 		if e.VcsTime != "" {
 			fmt.Fprintf(w, "commit-time %s\n", e.VcsTime)
 		}
