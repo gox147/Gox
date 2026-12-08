@@ -1,0 +1,78 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-08T12:15:41Z",
+  "label": "T3-5 27批: builtinLengths 按根分组 + 零拷贝解码",
+  "bench": "SetupGlobals",
+  "benchtime": "4000x",
+  "runs": 10,
+  "base": {
+    "rev": "HEAD",
+    "commit": "d5cb088",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "d5cb088",
+    "dirty": true
+  },
+  "ns_per_op": {
+    "base_median": 180106.0,
+    "candidate_median": 161563.0,
+    "gain_pct": 10.295603700043308
+  },
+  "b_per_op": {
+    "base_median": 221969.0,
+    "candidate_median": 221970.0
+  },
+  "allocs_per_op": {
+    "base_median": 1570.0,
+    "candidate_median": 1570.0
+  },
+  "rounds_candidate_faster": 9,
+  "rounds_counted": 10,
+  "outlier": "keep",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "threshold_pct": 3.0,
+  "verdict": "pass",
+  "samples": {
+    "base": [
+      184878.0,
+      175929.0,
+      178124.0,
+      175937.0,
+      182088.0,
+      187767.0,
+      176966.0,
+      174496.0,
+      236139.0,
+      222230.0
+    ],
+    "candidate": [
+      161463.0,
+      155977.0,
+      160640.0,
+      161663.0,
+      156616.0,
+      157534.0,
+      162337.0,
+      195557.0,
+      201394.0,
+      189403.0
+    ]
+  }
+}

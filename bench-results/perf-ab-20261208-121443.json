@@ -1,0 +1,78 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-08T12:14:43Z",
+  "label": "T3-5 27批: builtinLengths 按根分组(扁平指令流)",
+  "bench": "SetupGlobals",
+  "benchtime": "4000x",
+  "runs": 10,
+  "base": {
+    "rev": "HEAD",
+    "commit": "d5cb088",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "d5cb088",
+    "dirty": true
+  },
+  "ns_per_op": {
+    "base_median": 178931.5,
+    "candidate_median": 169321.5,
+    "gain_pct": 5.370770378608573
+  },
+  "b_per_op": {
+    "base_median": 221969.0,
+    "candidate_median": 227594.5
+  },
+  "allocs_per_op": {
+    "base_median": 1570.0,
+    "candidate_median": 1913.0
+  },
+  "rounds_candidate_faster": 8,
+  "rounds_counted": 10,
+  "outlier": "keep",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+  ],
+  "threshold_pct": 3.0,
+  "verdict": "pass",
+  "samples": {
+    "base": [
+      175124.0,
+      178846.0,
+      179017.0,
+      177199.0,
+      182223.0,
+      177826.0,
+      186332.0,
+      180044.0,
+      182016.0,
+      177992.0
+    ],
+    "candidate": [
+      162121.0,
+      163973.0,
+      169858.0,
+      163177.0,
+      165637.0,
+      174073.0,
+      170564.0,
+      168785.0,
+      184320.0,
+      193939.0
+    ]
+  }
+}

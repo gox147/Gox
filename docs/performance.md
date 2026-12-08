@@ -3589,3 +3589,109 @@ DISPLAY=:96 ./scripts/perf-ab.sh --pkg ./gfx --bench 'BenchmarkPresent4K_CPU_X11
 DISPLAY=:96 ./scripts/perf-ab.sh --pkg ./gfx --bench 'BenchmarkPresent4K_CPU_X11_Dirty' \
   --benchtime 20x --runs 8 --no-gate --label "上屏 4K 脏区"
 ```
+
+### 12.28 T3-5 第二十七批：把内建 length 的"找根"从 557 次降到 71 次（2026-12-08 夜批）
+
+#### 12.28.1 怎么找到这块的
+
+`BenchmarkSetupGlobals`（`tools/perf/setupglobals_test.go`，冷启动线专门用来隔离
+"解释器初始化"的微基准）上跑 CPU 剖面，`applyBuiltinLengths` 占 **15.5%**：
+它在 `SetupGlobals` 末尾给 557 个内建函数/方法补规范 `length`。旧表是平表
+`map[string]int{"Math.abs": 1, ...}`，遍历是 map 随机序 —— 同一个根
+（Temporal 133 条 / Date 46 / Array 38 / Math 37）被拆散在整个遍历里，
+每条都要重做一次 `env.IsLazyName(root)` + `env.Get(root)`，再沿
+`"prototype.xxx"` 逐段 `GetProperty`。
+
+顺带量到平表的第二个成本：`mapassign_faststr` 占 18.5%，其中 **58% 是
+`maps.(*table).rehash`** —— 557 条 map 条目在进程启动时逐条写入并反复扩容。
+
+#### 12.28.2 改动与三层取舍（体积是硬约束）
+
+按根分组后根只解析 71 次。但"分组"的**载体**换了四版，每版都用二进制体积
+（`nm` 逐符号差分 + `size -A` 分段）验收 —— 单文件分发是卖点，不能为了
+µs 级收益让二进制变胖：
+
+| 载体 | .text | .noptrdata | 合计 vs 旧平表 | 淘汰原因 |
+|---|---|---|---|---|
+| slice 字面量 `{"Math": {{"abs",1},...}}` | +12KB | — | **+12KB** | 切片字面量生成 `staticuint64s` 拷贝 |
+| 同上 + `range map` 取键 | +29KB | — | **+29KB** | 包里被实例化一份 map 键迭代器元数据 |
+| 二维 `[][N]byte`（每组补齐到最长组） | ~0 | +333KB | **+333KB** | 71 组按 4.6KB 补齐 |
+| 扁平 `[...]byte` + `[...]int32` 偏移（最终） | ~0 | +14KB | **-4KB** | 采纳 |
+
+最终形态是**纯字面量**的扁平字节流 + 偏移表：编译器直接铺进只读数据段，
+进程启动零构造代码；省掉的 map.init 与 557 条 map 条目比新增的字节流还多，
+所以净体积比改动前**小 4KB**。
+
+解码零分配：根名与路径用 `unsafe.String` 把只读字节直接看成 string（底层是
+包级只读数组，进程内不修改不释放，符合 `unsafe.String` 的"底层字节不可变"
+前提）。第一版直接 `string(...)` 拷贝，A/B 立刻抓出来 **allocs +343 / B/op +5.6KB**
+—— 这是"用分配换时间"的偷换，已修掉，最终 `allocs/op` 与基线**逐位相同（1570）**。
+
+#### 12.28.3 A/B 数字
+
+`scripts/perf-ab.sh`（同机交替、两侧 `-trimpath -ldflags=-buildid=` 可复现构建），
+`go1.26.2 linux/amd64`，AMD EPYC 9K65，10 轮：
+
+| 指标 | base (d5cb088) | candidate | 变化 |
+|---|---|---|---|
+| `SetupGlobals` ns/op（中位） | 180,106 | 161,563 | **-10.30%** |
+| 逐轮胜率 | — | — | **9/10** |
+| B/op | 221,969 | 221,970 | 0.00% |
+| allocs/op | 1,570 | 1,570 | 0.00% |
+| 二进制体积（`-s -w -buildid=`） | 22,020,325 | 22,016,229 | **-4,096 B** |
+
+进程级冷启动到首帧（`scripts/coldstart.sh --runs 15 --xvfb`，两次交替）：
+base 12ms / cand 12ms，**无差异**。按 `SetupGlobals` 在 12ms 里约 1.5% 的占比
+推算，理论收益 ~1.8µs×N（N 为初始化次数），远低于该脚本分辨率。
+
+> **口径边界（必须随数字一起引用）**：本批收益是"解释器初始化 -10.3%"，
+> **不是"冷启动快 10%"**，也不是任何对外宣传口径 —— 对外体感数字仍以 §12.21
+> 的 `--user-form` 为准。`SetupGlobals` 在这台机器上只占进程级首帧的约 1.5%，
+> 所以进程级见不到差异是预期结果，不是"没有优化"。
+
+#### 12.28.4 闸门（先建闸，再优化）
+
+`stdlib/builtin_lengths_grouped_test.go`（新增，internal 包，可访问未导出表）：
+
+| 闸门 | 守什么 |
+|---|---|
+| `TestBuiltinLengthGroupedTableParity` | 解码后展平回 557 条，与**冻结的旧平表快照**逐条比对：缺失 / 多余 / 值变动三类差异一次全报。语义探针只抽查 19 条，抓不到漏条 |
+| `TestBuiltinLengthBlobWellFormed` | 字节流本身：偏移单调、末项等于 blob 长度、每组根名合法、以哨兵收尾、哨兵后无残留字节、至少 1 条 |
+| `TestBuiltinLengthGroupCountStable` | 组数 == 71。若哪天退化成"一条一组"，这条先红，而不是等 bench 上发现没收益 |
+| `TestBuiltinLengthSentinelNotColliding` | 哨兵为负数且不与任何真实 length 冲突 |
+
+原有语义闸门（`TestBuiltinLengthSemantics*` / `NotInForIn` / `DefinePropertySync`，
+覆盖描述符标志、for-in 不可见、0 值不跳过）**全部保持绿**，证明行为一字未变。
+
+#### 12.28.5 测量副产品（写下来免得下一批重新踩）
+
+用 `go build -toolexec` 给每个包的 `init()` 插桩计时（一次性诊断，未入库），
+`gox version` 上 133 个包 init 合计只有 **20µs 量级**（最大的 `gfx` 约 3.2µs）。
+所以"包级 init 是冷启动大头"这个直觉在本仓**不成立**：12ms 的首帧里
+`gfx init` 之前那段（进程 exec + Go runtime + 所有 init）用 `gox version` 墙钟
+单独量，与 §§12.22 / 12.27.1 的口径一致，下一步若要继续压冷启动，应直接看
+`gox version` 与 `gfx init` 之间的差额，而不是继续在 init 里找。
+
+#### 12.28.6 复现命令
+
+```bash
+# 1) 剖面：找出 applyBuiltinLengths 的占比
+CGO_ENABLED=0 go test ./tools/perf/ -run XXX -bench SetupGlobals \
+  -benchtime 3000x -cpuprofile /tmp/sg.prof -o /tmp/perf.test
+go tool pprof -top -nodecount=20 /tmp/perf.test /tmp/sg.prof
+go tool pprof -peek 'mapassign_faststr' /tmp/perf.test /tmp/sg.prof
+
+# 2) 闸门（改动前后都必须绿）
+CGO_ENABLED=0 go test ./stdlib/ -run 'BuiltinLength' -count=1 -v
+CGO_ENABLED=1 go test -race ./stdlib/ -run 'BuiltinLength' -count=1
+
+# 3) A/B（10 轮交替，阈值 3%）
+./scripts/perf-ab.sh --bench SetupGlobals --benchtime 4000x --runs 10 --min-gain 3 \
+  --label "T3-5 27批: builtinLengths 按根分组 + 零拷贝解码"
+
+# 4) 体积（两侧都要 -buildid= 才能逐字节比）
+go build -trimpath -ldflags="-s -w -buildid=" -o /tmp/cand ./cmd/gox
+
+# 5) 进程级冷启动（预期：无差异，见 12.28.3 的口径边界）
+./scripts/coldstart.sh --bin /tmp/cand --runs 15 --xvfb
+```
