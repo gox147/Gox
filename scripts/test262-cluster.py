@@ -32,11 +32,23 @@ path / pass / phase / error（+ seconds）。所以形态只能由 phase + error
      唯一答案）。关键词集中在 MISSING_MARKERS，改判据要连同 --self-test 一起改。
   2. 一个用例只归一簇（形态互斥，取首个命中），所以各形态规模之和 = 失败总数。
 
+## 按错误签名二次聚类（--by-error，P1/rpG9Nt）
+
+`目录族 × 形态` 是「在哪修」的视图；但同一根因往往散在几十个目录（T1/T4-T7 的
+教训），按根因开单还需要「按什么修」的视图。`--by-error` 把失败面按**错误消息
+首行签名**再聚一次：签名 = 错误首行剥掉引擎前缀（`vm error: `）后的原样文本。
+断言类失败（Test262Error）的签名天然携带「期望值 vs 实际值」，这正是 T9
+「按断言值对二次聚类」需要的清单形态；同签名用例数 + 样例路径就是一张子单的
+候选边界。配套 `--error-paths-out` 把全部签名组连完整用例路径写成 TSV，
+供逐用例分派（不截断样例）。
+
 ## 用法
 
     python3 scripts/test262-cluster.py --results test262-results.json
     python3 scripts/test262-cluster.py --results run.jsonl --top 15 --depth 4
     python3 scripts/test262-cluster.py --results run.json --json clusters.json --md report.md
+    python3 scripts/test262-cluster.py --results run.json --by-error --top 20
+    python3 scripts/test262-cluster.py --results run.json --by-error --error-paths-out t9.tsv
     python3 scripts/test262-cluster.py --self-test
 
 退出码：0 = 正常；2 = 用法/数据错误；1 = 自检失败。
@@ -77,6 +89,9 @@ MISSING_MARKERS = (
     "not supported",
 )
 
+# 引擎错误消息前缀：签名聚类时剥掉，只留规范层消息（改引擎错误格式时要同步）
+ENGINE_ERR_PREFIXES = ("vm error: ", "runtime error: ")
+
 # negative 用例判定失配的消息前缀（judgePhase 的三条失败分支）
 NEGATIVE_PREFIXES = ("期望", "错误类型不匹配")
 
@@ -113,6 +128,21 @@ def morph_of(res):
         if m in err:
             return M_MISSING
     return M_SEMANTIC
+
+
+def error_key_of(res):
+    """错误签名 = 错误首行剥引擎前缀后的原样文本（--by-error 聚类键）。
+
+    刻意不做更多归一化：断言消息里的期望值/实际值正是「断言值对」聚类的信号，
+    抹掉数字/字符串字面量会把不同根因的用例揉进同一组。空消息（如 crash 无
+    stderr）落进统一占位组，保证组规模之和恒等于失败总数。
+    """
+    err = head_line(res.get("error"))
+    for p in ENGINE_ERR_PREFIXES:
+        if err.startswith(p):
+            err = err[len(p):]
+            break
+    return err if err else "(无错误消息)"
 
 
 def rx_escape(s):
@@ -239,6 +269,26 @@ def analyze(results, depth, top_n):
         m = morph_of(r)
         intl_morph[m] = intl_morph.get(m, 0) + 1
 
+    # 错误签名组（--by-error）：签名 → 规模 + 样例路径。样例取输入顺序前 3 条，
+    # 输出确定性由「排序键全量决定 + 输入顺序唯一决定样例」共同保证。
+    err_groups = {}
+    for r in results:
+        if r.get("pass"):
+            continue
+        k = error_key_of(r)
+        g = err_groups.setdefault(k, {"size": 0, "paths": [], "morph": morph_of(r)})
+        g["size"] += 1
+        g["paths"].append(r.get("path", ""))
+    err_ordered = sorted(err_groups.items(),
+                         key=lambda kv: (-kv[1]["size"], kv[0]))
+    by_error = [
+        {"signature": k, "size": g["size"],
+         "share_of_failures_pct": pct(g["size"], failed),
+         "morph": g["morph"], "samples": g["paths"][:3]}
+        for k, g in err_ordered
+    ]
+    err_paths = [(k, g["size"], g["morph"], g["paths"]) for k, g in err_ordered]
+
     return {
         "depth": depth,
         "top_n": top_n,
@@ -256,6 +306,11 @@ def analyze(results, depth, top_n):
         ],
         "clusters": top,
         "cluster_count_total": len(clusters),
+        "by_error": by_error,
+        "by_error_groups_total": len(err_groups),
+        # 完整路径清单只供 --error-paths-out 落盘，不进 --json（会撑爆报告）；
+        # main 在序列化前 pop 掉。
+        "_err_paths": err_paths,
         "intl": {
             "cases": len(intl),
             "passed": sum(1 for r in intl if r.get("pass")),
@@ -283,7 +338,25 @@ def fmt(v):
     return "%.2f" % v if isinstance(v, float) else str(v)
 
 
-def render_text(rep, src):
+def render_by_error(rep, top_n=None):
+    """--by-error 文本段：Top 签名组清单（T9/B9 二次聚类入口）。"""
+    groups = rep["by_error"] if top_n is None else rep["by_error"][:top_n]
+    lines = []
+    lines.append("── 按错误签名聚类（Top %d / 共 %d 组，--by-error）"
+                 % (len(groups), rep["by_error_groups_total"]))
+    lines.append("  %-4s %7s %9s %-12s %s" % ("#", "规模", "占失败面", "形态", "签名（截断 90 字符）｜ 样例"))
+    for i, g in enumerate(groups, 1):
+        sig = g["signature"]
+        if len(sig) > 90:
+            sig = sig[:87] + "..."
+        lines.append("  %-4d %7d %8s%% %-12s %s"
+                     % (i, g["size"], fmt(g["share_of_failures_pct"]),
+                        g["morph"], sig))
+        lines.append("       样例: %s" % ("; ".join(g["samples"])))
+    return lines
+
+
+def render_text(rep, src, by_error=False):
     cov = rep["coverage"]
     lines = []
     lines.append("test262 失败面聚类：%s" % src)
@@ -322,10 +395,13 @@ def render_text(rep, src):
             "%s %d" % (m["morph"], m["size"]) for m in it["morphologies"]))
     lines.append("  注：intl402 套件不在 runner 的 suiteDirs 内（需 i18n，Gox 未实现），"
                  "故上表只覆盖 built-ins/language 内部引用 Intl 的用例。")
+    if by_error:
+        lines.append("")
+        lines.extend(render_by_error(rep, rep["top_n"]))
     return "\n".join(lines) + "\n"
 
 
-def render_md(rep, src):
+def render_md(rep, src, by_error=False):
     cov = rep["coverage"]
     L = ["# test262 失败面聚类（自动生成，勿手改）", "",
          "生成命令：`python3 scripts/test262-cluster.py --results %s`" % src, "",
@@ -356,7 +432,31 @@ def render_md(rep, src):
              it["passed"], fmt(it["rate_pct"])),
           "",
           "注：intl402 套件不在 runner 的 `suiteDirs` 内（需 i18n，Gox 未实现），上表只覆盖 built-ins/language 内部引用 Intl 的用例。"]
+    if by_error:
+        L += ["", "## 按错误签名聚类（Top %d / 共 %d 组）" % (rep["top_n"], rep["by_error_groups_total"]), "",
+              "| # | 规模 | 占失败面 | 形态 | 签名 | 样例 |", "|---|---:|---:|---|---|---|"]
+        for i, g in enumerate(rep["by_error"][:rep["top_n"]], 1):
+            L.append("| %d | %d | %s%% | %s | `%s` | `%s` |"
+                     % (i, g["size"], fmt(g["share_of_failures_pct"]), g["morph"],
+                        g["signature"].replace("|", "\\|").replace("`", ""),
+                        "; ".join(g["samples"])))
     return "\n".join(L) + "\n"
+
+
+def write_error_paths_tsv(rep, path):
+    """全部签名组连完整用例路径写 TSV（--error-paths-out）。
+
+    列：签名 | 规模 | 形态 | 用例路径…（Tab 分隔）。
+    签名取自错误首行且已 strip，不含换行；Tab 做白替。
+    """
+    rows = rep["_err_paths"]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("signature\tsize\tmorph\tpaths\n")
+        for sig, size, morph, paths in rows:
+            sig = sig.replace("\t", "    ")
+            f.write("%s\t%d\t%s\t%s\n"
+                    % (sig, size, morph, "\t".join(paths)))
+    print("已写 %s（%d 组）" % (path, len(rows)))
 
 
 # ── 自检 ─────────────────────────────────────────────────────────────────────
@@ -382,6 +482,7 @@ def self_test():
         r("built-ins/Array/prototype/map/s.js", "runtime", "vm error: TypeError: x is not a function"),
         r("built-ins/Temporal/keys.js", "runtime", "vm error: Test262Error: nope"),
         r("built-ins/Array/prototype/map/pass.js", "pass", "", ok=True),
+        r("built-ins/Array/prototype/map/nomsg.js", "crashed", ""),
     ]
     got = {morph_of(c) for c in cases}
     want = {M_MISSING, M_SEMANTIC, M_FALSE_POSITIVE, M_HARNESS, M_CRASH}
@@ -400,11 +501,11 @@ def self_test():
           all(isinstance(morph_of(c), str) for c in cases))
 
     rep = analyze(cases, 3, 10)
-    check("失败面计数正确（9 条失败 / 1 条通过）",
-          rep["coverage"] == {"result_count": 10, "passed": 1, "failed": 9, "rate_pct": 10.0},
+    check("失败面计数正确（10 条失败 / 1 条通过）",
+          rep["coverage"] == {"result_count": 11, "passed": 1, "failed": 10, "rate_pct": 9.0909},
           str(rep["coverage"]))
     check("簇规模之和 = 失败总数",
-          sum(c["size"] for c in rep["clusters"]) == 9)
+          sum(c["size"] for c in rep["clusters"]) == 10)
 
     # 排序稳定：把输入逆序，Top 簇的顺序不许变
     rep2 = analyze(list(reversed(cases)), 3, 10)
@@ -417,6 +518,37 @@ def self_test():
     check("定向 filter 是合法正则片段",
           all(c["filter"].startswith("^") and c["filter"].endswith("/")
               for c in rep["clusters"]))
+
+    # --by-error 判据自检
+    check("签名组规模之和 = 失败总数",
+          sum(g["size"] for g in rep["by_error"]) == 10,
+          "实际 %s" % sum(g["size"] for g in rep["by_error"]))
+    check("签名剥离引擎前缀（vm error: 不出现在签名里）",
+          all(not g["signature"].startswith("vm error:")
+              for g in rep["by_error"]))
+    check("空消息落统一占位组",
+          any(g["signature"] == "(无错误消息)" for g in rep["by_error"]))
+    check("签名组排序稳定（输入逆序后顺序不变）",
+          [(g["signature"], g["size"]) for g in rep["by_error"]] ==
+          [(g["signature"], g["size"]) for g in rep2["by_error"]])
+    check("签名组样例路径非空且属于失败用例",
+          all(g["samples"] and all(p for p in g["samples"])
+              for g in rep["by_error"]))
+
+    # TSV 落盘自检：行数 = 组数 + 表头，每组路径数 = 组规模
+    import tempfile
+    with tempfile.NamedTemporaryFile("r", suffix=".tsv", delete=False) as tf:
+        tsv_path = tf.name
+    write_error_paths_tsv(rep, tsv_path)
+    tsv_lines = open(tsv_path, encoding="utf-8").read().splitlines()
+    check("TSV 行数 = 组数 + 表头",
+          len(tsv_lines) == rep["by_error_groups_total"] + 1,
+          "%d vs %d" % (len(tsv_lines), rep["by_error_groups_total"] + 1))
+    check("TSV 每组路径数 = 组规模",
+          all(len(line.split("\t")) - 3 ==
+              int(line.split("\t")[1])
+              for line in tsv_lines[1:]))
+    os.unlink(tsv_path)
     return 0 if ok else 1
 
 
@@ -462,6 +594,8 @@ def main():
             die("--top 必须 ≥ 1")
 
     json_out = md_out = None
+    tsv_out = None
+    by_error = "--by-error" in argv
     if "--json" in argv:
         i = argv.index("--json")
         if i + 1 >= len(argv):
@@ -472,6 +606,12 @@ def main():
         if i + 1 >= len(argv):
             die("--md 后面要跟输出路径")
         md_out = argv[i + 1]
+    if "--error-paths-out" in argv:
+        i = argv.index("--error-paths-out")
+        if i + 1 >= len(argv):
+            die("--error-paths-out 后面要跟输出路径")
+        tsv_out = argv[i + 1]
+        by_error = True  # 导出路径清单本身就是要按签名看的视图
 
     results, meta = load_results(path)
     if not results:
@@ -481,17 +621,23 @@ def main():
     if meta.get("suite"):
         rep["suite"] = meta["suite"]
 
-    sys.stdout.write(render_text(rep, os.path.basename(path)))
+    sys.stdout.write(render_text(rep, os.path.basename(path), by_error))
 
     if json_out:
+        err_paths = rep.pop("_err_paths", [])
         with open(json_out, "w", encoding="utf-8") as f:
             json.dump(rep, f, ensure_ascii=False, indent=2, sort_keys=True)
             f.write("\n")
+        rep["_err_paths"] = err_paths
         print("已写 %s" % json_out)
     if md_out:
+        err_paths = rep.pop("_err_paths", [])
         with open(md_out, "w", encoding="utf-8") as f:
-            f.write(render_md(rep, os.path.basename(path)))
+            f.write(render_md(rep, os.path.basename(path), by_error))
+        rep["_err_paths"] = err_paths
         print("已写 %s" % md_out)
+    if tsv_out:
+        write_error_paths_tsv(rep, tsv_out)
     return 0
 
 
