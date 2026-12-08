@@ -3849,3 +3849,89 @@ python3 scripts/bench/coldstart_phase_ab.py --base /tmp/gox-base --cand /tmp/gox
 go build -trimpath -ldflags="-buildid=" -o /tmp/gox-d ./cmd/gox && /tmp/gox-d version
 go test ./cmd/gox/ -run TestFilterArtifactNoise -count=1 -v
 ```
+
+### 12.31 T3-4 第二十八批：「闭包级 this memo」四次迭代后否掉（2026-12-09 凌晨批）
+
+#### 12.31.1 结论先说
+
+**没有收益，不进主干。** 最好的一版（v4）是 +0.77%（12/16 轮），而**完全不做缓存**
+的对照版本与它同速。也就是说这条优化在 fib28 上净收益 ≈ 0，按 §12.26 的纪律直接
+否掉，代码不落地，只留记录。
+
+否掉的**根因**值得写下来，因为它推翻了一个一直写在注释里的假设：
+
+> `callClosure` 里"省掉 globalThis 取值"这件事，自 §T3-4 热点优化二/四 给
+> `globalThisValue` 加了版本化 memo 之后，**已经没有价值了**。本次三份剖面里
+> `resolveFrameThis` 只占 flat 1.7%~3.25%、`Environment.Get` 在 v3/v4 上直接消失。
+> 拿掉它换来的东西，还不够付"读一次 memo 结构 + 一次 globalThis 比较"的账。
+
+#### 12.31.2 出发点与四次迭代
+
+| 版本 | 做法 | A/B 中位 | 胜率 | 判定 |
+|---|---|---|---|---|
+| A/A 标定 | 两侧同 commit | +0.03% ~ +0.91% | 7/16、5/16 | 支架正常，噪声底 ~1% |
+| v1 | 5 字段缓存挂 `*VM` | **−6.91%** | 0/16 | 否 |
+| v2 | 同样 5 字段挂 `Frame` | **−1.88%** | 3/16 | 否 |
+| v3 | 压到 24B（去掉 env/ver，改与 globalThis 现值比） | **−3.53%** | 1/16 | 否 |
+| v4 | 返回双值 `(this, constants)`，不返回结构体 | **+0.77%** | 12/16 | 未达 5% |
+| 对照 | 字段留着但**完全不用**（走原逻辑） | 与 v4 同速（中位 ~136ms） | — | 净收益 ≈ 0 |
+
+四处迭代各自排除掉一个猜测，这几条比结论本身更有用：
+
+- **v1 −6.91%**：`calleeCache` 放 VM 上时，`bindCalleeCache` 自己 5.36% flat，而
+  原本 `Environment.Get` 的 6.5% 非但没消失，反而升到 8.9% —— 每次调用都从 VM 的
+  冷段搬一整块结构进寄存器。**结论：热路径上的状态要贴着调用点放，不要远程访问。**
+- **v2 −1.88%**：挪到 Frame 上仍然慢。直接量了尺寸：`Frame` 224B → 280B（+25%）。
+  看起来是"帧变大"的锅，于是做了留痕实验：
+  - **对照实验**：给基线 `Frame` 加 `[40]byte` 填充（同样 264B），实测
+    136.4 / 137.3 / 137.7ms —— **与基线同速**。
+  - **结论：帧大小不是原因**，v2 的损失来自别处（后续 v4 证实是结构体值语义搬运）。
+    这一条很重要：如果不做这个实验，就会错把"帧别变大"当成设计约束一路带下去。
+- **v3 −3.53%**：为省字段把版本号换成"与当前 globalThis 比一次"。剖面显示
+  `bindCalleeCache` 仍有 2.25% flat，其中 1.06% 花在返回 `*m`（40B 结构体）上。
+- **v4 +0.77%**：改成返回 `(object.Value, *bytecode.ConstantPool)` 两个标量，
+  损失从 3.53% 收到 0.77%。**剩余部分就是缓存本身的固有成本。**
+
+#### 12.31.3 为什么"不做缓存"能追平
+
+v4 命中路径上做的事：读闭包指针比一次 → 读 rule 判一次 → 读 this 做一次
+`globalThisValue()` 比较 → 读常量池指针。而它省掉的：`resolveFrameThis` 的三次判断
++ `globalThisValue` 的两次整型比较 + `sameConstantSlice` 的三次比较。
+
+两边都是"几次比较"。前者多了一次**函数调用边界**（`bindCalleeCache` 不可内联，见
+`go build -gcflags=-m` 无相关输出）和一次跨函数的结构体读，把省下的那点又赔回去。
+fib28 的调用形态（一个 sloppy 裸调用点、同模块常量池）恰好是**最不利于缓存**的
+形态：原路径本身就是最便宜的那条。
+
+#### 12.31.4 顺带查清的一件旧账
+
+`vm/callfast.go` 的 `callClosureFromStack`（T3-4 第十二批写的 OP_CALL 栈上快路径）
+**全仓没有任何调用点** —— `grep -rn callClosureFromStack` 只命中它自己的定义。
+它是"两处必须同步改"的第二份装箱代码，却从未接进 OP_CALL。本轮没有动它（不属于
+本批范围，且删它需要单独确认是否有人计划接上），只在这里登记：
+**下一个想动 `callClosure` 的人会先看到它，请先确认它是活代码还是死代码。**
+
+#### 12.31.5 复现
+
+```bash
+# A/A 标定（噪声底）
+./scripts/perf-ab.sh --bench Fib28PureEval --runs 16 --benchtime 10x --outlier drop --no-gate --aa 16
+# 单侧快速取样（三次，看中位）
+go test ./tools/perf/ -run XXX -bench Fib28PureEval -benchtime 20x -count 3
+# 本文引用的结果 JSON
+ls bench-results/perf-ab-2026120*.json
+```
+
+#### 12.31.6 对下一步的影响
+
+既然"省 globalThis 取值"这条路已经封死，fib28 的下一步要往**真正的大头**上走：
+
+| 项 | 占比 | 为什么之前没动 |
+|---|---|---|
+| `runFrom` flat | 33%~38% | 解释器主循环，改动风险最大，要有逐指令预算才敢动 |
+| `NewNumber` | 7%~9% | 数字装箱；要动得先有 NaN-boxing 或对象池 |
+| `Stack.Pop` / `Push` | 5%+5% | 与 `runFrom` 耦合，单改栈没意义 |
+
+这三项都不是"加个缓存"能解决的，需要先有**逐指令成本**的尺子（当前只有函数级
+剖面）。建议把"每条 opcode 的平均成本表"列为引擎热点线的下一件前置工作 —— 没有
+它，任何 runFrom 内的改动都只能靠猜。

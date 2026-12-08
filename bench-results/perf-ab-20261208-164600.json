@@ -1,0 +1,96 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-08T16:46:00Z",
+  "label": "A/A 标定: calleeCache 前后分辨率 | A/A 对照 (两侧同 rev=HEAD)",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 16,
+  "base": {
+    "rev": "HEAD",
+    "commit": "05a9b51",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "05a9b51",
+    "dirty": false
+  },
+  "ns_per_op": {
+    "base_median": 139058426.5,
+    "candidate_median": 140322325.0,
+    "gain_pct": -0.9088974554159794
+  },
+  "b_per_op": {
+    "base_median": 10703150.5,
+    "candidate_median": 10703152.5
+  },
+  "allocs_per_op": {
+    "base_median": 402736.0,
+    "candidate_median": 402736.0
+  },
+  "rounds_candidate_faster": 5,
+  "rounds_counted": 16,
+  "outlier": "drop",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16
+  ],
+  "threshold_pct": 0.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      140750491.0,
+      141411708.0,
+      137815539.0,
+      138542368.0,
+      138716297.0,
+      141921212.0,
+      141751853.0,
+      138687477.0,
+      138927084.0,
+      139880360.0,
+      137786147.0,
+      138312184.0,
+      139795926.0,
+      139189769.0,
+      138880502.0,
+      142209606.0
+    ],
+    "candidate": [
+      140564928.0,
+      145876692.0,
+      139873872.0,
+      139889726.0,
+      141734881.0,
+      143401985.0,
+      140257966.0,
+      140386684.0,
+      140146292.0,
+      139067025.0,
+      139414786.0,
+      140752864.0,
+      138832974.0,
+      139897623.0,
+      142336113.0,
+      141965283.0
+    ]
+  }
+}
