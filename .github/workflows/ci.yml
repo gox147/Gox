@@ -456,6 +456,29 @@ jobs:
             exit 1
           fi
 
+      # 内建 length 表完整性（T3-5 第二十七批, 2026-12-08 夜批）。
+      #
+      # 为什么单列一步：这份表是 **557 条内建 length 的纯字面量字节流**
+      # （stdlib/builtin_lengths.go 的 builtinLengthBlob），搬表时少写一行字节、
+      # 改错一个 length、把路径写歪，`go test ./stdlib/` 里那 19 条语义探针
+      # 全都发现不了 —— 它们只抽查代表性样本。这里跑的是「全表一致性」：
+      # 展平后与冻结的旧平表快照逐条比对（缺失/多余/值变动三类差异一次全报），
+      # 外加字节流结构完整性（偏移单调 / 每组哨兵收尾 / 哨兵后无残留字节）与
+      # 组数钉死（71）。组数一条尤其重要：优化收益全靠"按根分组"，若哪天退化
+      # 回"一条一组"，语义探针照样全绿，只有 benchmark 会悄悄变慢。
+      #
+      # 这条不跑基准、判的是**结构**，所以三平台都跑（与分配预算闸门同一条理由）。
+      - name: 内建 length 表完整性（557 条全表 + 字节流结构 + 组数）
+        shell: bash
+        run: |
+          set -uo pipefail
+          go test ./stdlib/ -run 'TestBuiltinLength(GroupedTableParity|BlobWellFormed|GroupCountStable|SentinelNotColliding)' -count=1 -v 2>&1
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::内建 length 表被搬坏 —— 上面列了缺失/多余/值变动的具体条目。表体是纯字节字面量, 手工改值或搬行极易错位; 若确实要改规范值, 请同步改 builtin_lengths_grouped_test.go 的 legacyFlatLengths 冻结快照, 让差异成为一次显式决定（docs/performance.md §12.28.4）"
+            exit 1
+          fi
+
       # 局部槽寻址形态钉子（T3-4 第二十五批, 2026-11-20）。
       # 它守的不是毫秒数, 而是**解释器主循环这一条指令编译成什么**。起因: 本轮
       # 把 `frame.Locals[slot]` 改成指针表 (LocalPtrs) 寻址, 功能全绿但同机 A/B
