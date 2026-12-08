@@ -3958,3 +3958,155 @@ go test -race ./vm/ -count=1 -skip 'TestTemplateLiteralLengthLimit|TestStringCon
 是真闸门；要修得当它们改判据（例如直接把长度上限注入而不是真的分配），属于
 另一批的事。本节只登记"怎么在本地跑得过"，并提醒 CI 若将来给 vm 加 `-race`
 作业，会在这里稳定挂掉。
+
+### 12.32 T3-5 第二十九批：键盘映射惰性化 —— 建窗往返 3 → 2（2026-12-09 凌晨批）
+
+#### 12.32.1 结论先说
+
+§12.29.5 的靶子表里排第一的「键盘映射 `GetKeyboardMapping`」做掉了：
+
+| 段 | 改前 | 改后 | 判据 |
+|---|---|---|---|
+| 建窗同步往返**条数** | 3 | **2** | `TestWindowCreateRoundtripBudget`（预算 3 → 2，先红后绿） |
+| `props_done → randr_done`（原键盘映射往返所在的段） | 0.228ms | **0.128ms**（−43.9%，12/15） | 配对 A/B，中位 + 逐轮胜率 |
+| 建窗段 `mount.enter → create_done` | 0.782ms | **0.708ms**（−9.5%，10/15） | 同上 |
+| **首帧总量** | 21.0ms | 19.2ms（−8.7%，9/15） | **分不出**：同口径复跑第二轮是 +17.6%（5/15），两份结论相反 |
+| **首键增量**（首次按键补建） | — | **29~44µs**（命中路径 70~90ns） | 同进程同连接配对 |
+
+要引用的口径只有前两行。**首帧总量本轮不出数**：Xvfb 下的噪声底比这笔收益大得多，
+两份 A/B 结论相反就是证据（§12.21 对首帧口径的限制同样适用）。
+
+#### 12.32.2 先建闸门：预算 3 → 2，且它在旧代码上确实是红的
+
+顺序是"先改预算、看它红、再改代码"：
+
+1. 把 `roundtrip_gate_test.go` 的 `budget` 从 3 改成 2，**不动代码**跑一次 ⇒
+   `建窗用了 3 次同步往返, 超过预算 2` —— 负向验证过了，这条闸门不是空转；
+2. 改代码（`loadKeymap` → `ensureKeymap`），再跑 ⇒ `建窗同步往返 2 次 (预算 2)`；
+3. `scripts/check-bench.py` 的 `ROUNDTRIP_BUDGET` 与
+   `bench-results/coldstart-structural-baseline.json` 是**第二道墙**：只改测试里的
+   预算拦不住"顺手加一次往返"，这一层拦的是"基线 3、本次 4"。本批已把它一起
+   改成 2（`--coldstart-gate` 实跑 `ok 往返条数 2 ≤ 2`）。
+
+> 一条容易忽略的事实：**只把代码从 3 改成 2、不改预算，旧闸门不会红**（2 < 3）。
+> 所以"减了条数却没告警"不等于闸门有效，每次减条数都必须同步收紧预算，
+> 否则"没红"没有任何信息量。
+
+#### 12.32.3 改动：`ensureKeymap`（首次按键才建键名表）
+
+- 建窗路径不再调 `loadKeymap`；`translate` 的 `KeyPress/KeyRelease` 分支改调
+  `s.keyName(code)`，后者内联 `ensureKeymap()`。**调用点必须在读键名之前**，
+  这是"第一次按键不是哑键"的唯一保证。
+- `keyMapMu` 串行化建表：读协程（普通按键）与 VM 线程（事件泵兜到 IO 线程）都
+  可能是第一个，`-race` 下的并发用例 `TestKeymapConcurrentFirstUseOnce`（16
+  goroutine 同时首次取键名）钉住"只发 1 次往返"。
+- `keyNamesReady` 先置位再放锁；**失败也置位**（`TestKeymapFailureNotRetried`
+  用一条已关闭的连接顶替 `keyConn` 验证）——连接坏掉时每次按键重发一次必然失败
+  的往返，会把"没反应"拖成"卡"。
+- 回复长度加下界校验（`len(reply.Keysyms) < count*symsPer` 直接返回），
+  比原实现更保守：少一个越界面。
+- 采样点 `x11.keymap_done` 保留、挪到 `randr_done` 之前，A/B 脚本的 `keymap`
+  分段口径因此不用改；惰性化后该段只剩两次 `PhaseTrace` 的时间戳开销
+  （~0.13ms，两次 A/B 两边各自稳定在这个值），**不是零，也不是还有活可干**。
+
+#### 12.32.4 条件的代价与条件闸门 `TestKeymapDeferralBudget`
+
+惰性化把一个确定性成本（建窗必付）换成条件成本（首次按键才付），所以必须回答
+"首键要付多少"。`TestKeymapDeferralBudget` 的做法与阈值：
+
+- **分母取"同形态"**：裸 `GetKeyboardMapping` + 遍历建表，即惰性化之前在建窗路径
+  上做的全部事。**不用** `GetInputFocus` —— 实测同一连接上（25 轮 p10/p50/p90）：
+
+  | 请求 | p10 | p50 | p90 |
+  |---|---|---|---|
+  | `GetInputFocus`（小请求小回复） | 11.4µs | 16.5µs | 55.3µs |
+  | `GetKeyboardMapping`（请求 248B count、回复 1736B） | 16.7µs | 25.8µs | 74.0µs |
+  | `xproto.Setup`（纯内存解析） | 0.8µs | 2.8µs | 8.4µs |
+  | 遍历建表（248 键） | 3.7µs | 8.5µs | 15.2µs |
+
+  拿 `GetInputFocus` 当分母会把"协议本身的成本"误记成"惰性化引入的成本"，
+  第一版判据就是这么假红的（比值 1.02~2.43x 乱跳）。改成同形态分母后：
+  **1.02 / 1.14 / 1.23x**，上限 1.50x。
+- **判据**：补建 ≤ 1.5 × 同形态。依据是补建 = 同形态 + 一把无竞争锁 + 一次原子读，
+  这三样在 ~80µs（沙箱负载下同形态建表实测）尺度上占比 <10%。
+- 另一个必答的账：**首键增量 29~44µs**，而省下的是首帧链路上的一次往返
+  （~0.1ms 量级，见 12.32.1 的 `props→randr` 段）。多数会话的第一帧前没有按键，
+  所以这笔交易的方向是对的；但**它不是"免费"**，别写成"零成本"。
+
+#### 12.32.5 A/B 原始数据与方法
+
+两侧同一源码不同改动，`go build -trimpath -ldflags="-buildid="`，Xvfb 1024×768×24，
+`GOX_STARTUP_PHASE=1` 外部解析采样点，两侧交替取样 15 轮（脚本
+`scripts/bench/coldstart_phase_ab.py`，本轮给它加了 `keymap` 分段）：
+
+- 改动前的候选（实验注入版，已删）：`bench-results/coldstart-phase-ab-20261209-29批.json`
+- 最终提交态的候选：`bench-results/coldstart-phase-ab-20261209-29批-final.json`
+
+| 段 | A/B ① 改前→候选 | A/B ② 改前→最终态 |
+|---|---|---|
+| `keymap` | 0.225 → 0.117（−48.0%，14/15） | 0.228 → 0.128（−43.9%，12/15） |
+| `props` | 0.165 → 0.170（+3.0%，7/15，**分不出**） | 0.177 → 0.144（−18.6%，9/15，**分不出**） |
+| `create` | 0.798 → 0.664（−16.8%，12/15） | 0.782 → 0.708（−9.5%，10/15） |
+| `total` | 20.97 → 24.66（**+17.6%**，5/15） | 21.02 → 19.19（−8.7%，9/15） |
+
+`props` 两轮符号相反、`total` 两轮符号相反 —— 按 §12.26 的"分不出"纪律，这两行
+**不出数**。`keymap` 与 `create` 两轮同向且胜率都过半，这是本批唯一可以引用的两行。
+
+> 读数时的一个坑：`final` 那一轮的候选二进制 `gox version` 报 `(dirty)`，原因是
+> 第一轮的 `29批.json` 还没入库（§12.30 的 `(dirty, 仅跑批产物)` 只豁免
+> `bench-results/*.json`，而我给文件名带了中文批次号）。**它不影响二进制行为**
+> （`vcs.modified` 只是元数据），已在提交时入库；记下来是为了下一批别把
+> "A/B 时二进制是 dirty"误读成"A/B 测的不是候选代码"。本批两侧的分段采样已逐点
+> 核对过（候选版 `props_done` 与 `keymap_done` 之间量级 ≈0，基线 ≈0.11ms）。
+
+#### 12.32.6 顺带的一处既有失败（与本批无关，未修）
+
+本机把整包 `go test ./gfx/x11/` 跑下来，`TestInternAtoms2MatchesIndividual`
+在**干净工作树上同样失败**（已用 `git stash` 在基线上复跑确认），失败点是
+`internAtom` 返回 0：
+
+```
+internatoms_test.go:55: 逐个 intern 失败: "WM_PROTOCOLS"=0 "WM_DELETE_WINDOW"=0
+```
+
+它出现在 `TestKeymapDeferralBudget` 之前，属**同一进程内累积连接**触发的
+Xvfb 侧问题（§12.29.4 记录过本机 Xvfb 对 `InternAtom(onlyIfExists=false)`
+间歇性不回包），换一个全新 Xvfb 仍然复现。本批**没有动它**（不属于本批范围，
+且要修得先判定是 server 侧还是 xgb 侧）；只登记：**跑本轮闸门请用
+`-run 'TestKeymap|TestWindowCreateRoundtripBudget'`**，全包跑会在那条既有用例上红。
+
+#### 12.32.7 复现命令
+
+```bash
+Xvfb :98 -screen 0 1024x768x24 &
+# 1) 建窗往返条数（预算 2）+ 惰性化语义 + 并发 + 条件闸门
+DISPLAY=:98 go test ./gfx/x11/ -run 'TestKeymap|TestWindowCreateRoundtripBudget' -count=1 -v
+DISPLAY=:98 go test -race ./gfx/x11/ -run 'TestKeymap|TestWindowCreateRoundtripBudget' -count=1
+
+# 2) 第二道墙（基线 + 预算）
+DISPLAY=:98 go test ./gfx/x11/ -run TestWindowCreateRoundtripBudget -count=1 -v > /tmp/rt.log 2>&1
+python3 scripts/check-bench.py --coldstart-gate --json /tmp/rt.log
+
+# 3) 配对 A/B（两侧都要 -trimpath -buildid=）
+git stash push -- gfx/ && go build -trimpath -ldflags="-buildid=" -o /tmp/gox-base ./cmd/gox
+git stash pop && go build -trimpath -ldflags="-buildid=" -o /tmp/gox-opt ./cmd/gox
+python3 scripts/bench/coldstart_phase_ab.py --base /tmp/gox-base --cand /tmp/gox-opt \
+  --runs 15 --display :98 --out bench-results/coldstart-phase-ab-$(date -u +%Y%m%d-%H%M%S).json
+```
+
+#### 12.32.8 与上一批的关系 / 下一批
+
+§12.29 把建窗往返从 4 砍到 3（InternAtom 流水化，−40.6%），本批从 3 砍到 2
+（键盘映射惰性化）。建窗路径**已经没有可惰性化/可流水化的同步往返**：剩下的 1 次
+`internAtoms2` 是关闭按钮语义所需，1 次 `MapWindow + Sync` 是"窗口出现"的定义本身。
+
+下一批的靶子按 §12.29.5 剩余两项排：
+
+| 靶子 | 口径 | 备注 |
+|---|---|---|
+| `RandR.SelectInput` + `QueryExtension` | ~0.09ms | 真收益要等"屏表与建窗共用同一条连接"，属多屏渲染线（rdx7WK 之外的 rUUy12 侧） |
+| `NoteSurfaceCreated` 密度解析 | 首帧一次 `TranslateCoordinates + QueryVersion + GetMonitors` ≈36.6µs | 要动换屏事件作废时序，属多屏/高 DPI 正确性面 |
+| **首帧总量那 ~19ms** | — | 建窗只占 4%，大头在进程 exec + Go runtime + 字体 + Layout；本批与上批都碰不到它，要动得分段量 `exec → gfx init` 这一段 |
+
+引擎热点线（`runFrom` 33%~38% flat、`NewNumber` 7%~9%）仍缺"逐 opcode 成本表"
+这把尺子（§12.31.6），在补出它之前不建议动 `runFrom` 内部。

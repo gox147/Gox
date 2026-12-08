@@ -60,9 +60,9 @@ vm / compiler 的热路径，这正是最容易"悄悄引入每帧/每次调用�
 |---|---|---|
 | 命中预热连接 | 0 | xgb.NewConn 的 dial + 握手不计（§12.18 已优化） |
 | WM_PROTOCOLS + WM_DELETE_WINDOW | 1 | 两次 InternAtom 流水化，共用一次 Sync（§12.29） |
-| 键盘映射 | 1 | 首次按键才真正需要，留给下一批惰性化（§12.27.5） |
+| 键盘映射 | 0 | 已惰性化到首次按键（第二十九批，`ensureKeymap`；首键代价由 `TestKeymapDeferralBudget` 单独守） |
 | MapWindow + Sync | 1 | 必须等映射完成才能算"窗口出现" |
-| **合计** | **3** | 本轮之前是 4 |
+| **合计** | **2** | 4 → 3（第二十八批）→ 2（第二十九批） |
 
 数据来源：`go test ./gfx/x11 -run TestWindowCreateRoundtripBudget`（没有 DISPLAY
 时报 SKIP，此时本判据只记录不判红 —— 与其它闸门"缺数据不假红"同一条纪律）。
@@ -359,7 +359,7 @@ def main_check(path, github, update):
 # 落成基线的第二道：**测试里改了预算、却没人看见**时，基线比对会把它抓出来。
 COLDSTART_GATE_BASELINE = os.path.join(RESULTS, "coldstart-structural-baseline.json")
 ROUNDTRIP_RE = re.compile(r"建窗同步往返\s+(\d+)\s+次")
-ROUNDTRIP_BUDGET = 3
+ROUNDTRIP_BUDGET = 2  # 第二十九批: 4 → 3 (internAtoms2) → 2 (键盘映射惰性化)
 # 只记录不判红的形态（缺数据 / 无 X / 跳过），与其它闸门"缺数据不假红"一致。
 _SKIP_HINTS = ("SKIP", "no such host", "无 DISPLAY", "连不上")
 
