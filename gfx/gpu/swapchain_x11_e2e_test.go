@@ -34,6 +34,7 @@ package gpu
 import (
 	"image"
 	"image/color"
+	"image/draw"
 	"os"
 	"testing"
 	"time"
@@ -339,6 +340,72 @@ func TestSwapchainX11WindowE2E(t *testing.T) {
 	if !s.PresentsToWindow() {
 		t.Fatalf("Show 后 PresentsToWindow=false —— present 过程发生 swapchain 降级")
 	}
+
+	// ── 阶段 2: 脏区 ShowRegions 真窗口上屏 (2026-12-09 接入) ──
+	//
+	// 为什么必须钉这一段: 生产路径走的是 ShowRegions (脏矩形) 而非全帧
+	// Show。窗口化脏区路径的合成语义是「LoadOp:Load 保留交换链纹理旧内容 +
+	// 逐脏区 scissor 重绘」(backend_wgpu.go ShowRegions) —— 它隐含一个此前
+	// 真机口径下没人验过的假设: **Present 后交换链纹理的旧内容在下一帧
+	// acquire 时仍然有效**。GPU swapchain 多缓冲轮转下这个假设可能不成立
+	// (脏区外的区域会显示另一块 backbuffer 的陈旧内容)。离屏像素 A/B
+	// (TestGPUPresentPixelExact) 用的是稳定离屏 target, 钉不到这一层;
+	// 只有真窗口读回能验。
+	//
+	// 口径纪律同阶段 1: 钉接线正确性, 不产生性能数字; 软件适配器兜底口径。
+	// 失败表现如果是「脏区外像素陈旧」, 修复方向是把窗口化路径也走全帧
+	// 重绘 (或脏区前补一次全帧 blit), 而不是放宽本测试。
+	//
+	// 帧构造: 保持左上红/右上绿/左下蓝不变, 只把右下白→黄, 用脏区
+	// Rect(midX, midY, w, h) 呈现。真窗口上四个象限必须全部正确。
+	img2 := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(img2, img2.Bounds(), img, img.Bounds().Min, draw.Src) // 继承阶段 1 整帧
+	dirty := image.Rect(midX, midY, w, h)
+	yellow := color.RGBA{R: 0xFF, G: 0xFF, A: 0xFF}
+	fillRect(img2, dirty, yellow)
+	s.ShowRegions(img2, []image.Rectangle{dirty})
+
+	var got2 *image.RGBA
+	deadline2 := time.Now().Add(2 * time.Second)
+	for {
+		var ok bool
+		got2, ok = windowPixels(conn.lib, tgt.Display, tgt.Window, w, h)
+		if ok && frameEquals(got2, img2) {
+			break
+		}
+		if time.Now().After(deadline2) {
+			if got2 != nil {
+				t.Logf("阶段2窗口读回 @脏区中心(%d,%d): 窗口=%v 期望=%v",
+					(midX+w)/2, (midY+h)/2, got2.RGBAAt((midX+w)/2, (midY+h)/2),
+					yellow)
+				t.Logf("阶段2窗口读回 @未变更区(%d,%d): 窗口=%v 期望=红",
+					midX/2, midY/2, got2.RGBAAt(midX/2, midY/2))
+			}
+			t.Fatalf("脏区 ShowRegions 真窗口像素比对超时 (2s): ok=%v —— 脏区外陈旧内容 = swapchain LoadOp:Load 假设在多缓冲下不成立", ok)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !frameEquals(got2, img2) {
+		t.Fatalf("脏区 ShowRegions 真窗口像素不一致 (整帧见失败输出)")
+	}
+	if !s.PresentsToWindow() {
+		t.Fatalf("脏区 present 后 PresentsToWindow=false —— swapchain 降级")
+	}
+}
+
+// frameEquals 整帧逐像素相等 (RGBAAt, 含边界内全部点)。
+func frameEquals(a, b *image.RGBA) bool {
+	if a.Bounds() != b.Bounds() {
+		return false
+	}
+	for y := a.Bounds().Min.Y; y < a.Bounds().Max.Y; y++ {
+		for x := a.Bounds().Min.X; x < a.Bounds().Max.X; x++ {
+			if a.RGBAAt(x, y) != b.RGBAAt(x, y) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // fillRect 纯色填充 (不引 image/draw 的遮罩语义, 颜色逐字节确定)。

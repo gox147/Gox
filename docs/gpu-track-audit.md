@@ -707,3 +707,39 @@ go1.26.2，GOMAXPROCS=4），不进闸门、不对外，且与 11-08 基线（32
 GOMAXPROCS=4 同列）同口径可比。G-3 A 路径剩余与 G-1 收尾仍差硬件覆盖
 三项（三平台真机 audit+bench、swapchain 真机点亮对照数字），需真机
 runner（GPU_HARDWARE_RUNNER=true），不声称 A 路径完成。
+
+## 2026-12-09 00:00 执行窗口：e2e 补钉脏区 ShowRegions 真窗口上屏（Linux x86_64 沙箱，Xvfb + wgpu-software —— 兜底口径）
+
+### 背景（测试覆盖缺口）
+
+既有 `TestSwapchainX11WindowE2E`（2026-11-19 接入）只验了全帧 `Show` 路径。
+生产路径走的是 `ShowRegions`（脏矩形）：窗口化分支的合成语义是
+「LoadOp:Load 保留交换链纹理旧内容 + 逐脏区 scissor 重绘」，隐含假设是
+**Present 后交换链纹理的旧内容在下一帧 acquire 仍有效**——GPU 多缓冲轮转
+下该假设可能不成立（脏区外会显示另一块 backbuffer 的陈旧内容）。离屏像素
+A/B（TestGPUPresentPixelExact）用稳定离屏 target 钉不到这一层，只有真窗口
+读回能验。本窗口把这一接缝在 Xvfb 下补钉。
+
+### 变更（仅测试文件，不动运行时代码）
+
+- `gfx/gpu/swapchain_x11_e2e_test.go`：TestSwapchainX11WindowE2E 追加阶段 2
+  —— 阶段 1 四象限帧基础上，只把右下白→黄，用脏区 Rect(midX,midY,w,h)
+  走 `ShowRegions` 呈现，真窗口读回后**整帧逐像素**比对（含未变更的三个
+  象限）。失败信息直接指向病因：脏区外陈旧 = swapchain LoadOp:Load 假设
+  在多缓冲下不成立，修复方向是窗口化路径改全帧重绘，而不是放宽测试。
+- 新增辅助 `frameEquals`（整帧逐像素相等，含边界内全部点）。
+
+### 验证结果（本沙箱实测）
+
+- `go vet -tags gpu ./gfx/gpu` 干净；
+- `GOX_GPU_X11_E2E=1 xvfb-run -a -s "-screen 0 1280x800x24" go test -tags gpu
+  ./gfx/gpu -run TestSwapchainX11WindowE2E -count=5`：**5/5 全绿**（含阶段 2）；
+- 结论：wgpu-software 软件适配器（Xvfb 24 位真彩）下脏区路径 Load 语义成立，
+  真窗口整帧像素一致。CI（gpu-present.yml step 1.6，独立进程闸门）无需改动
+  即可覆盖新阶段——同一测试函数。
+
+### 口径声明
+
+本节数字为无硬件兜底口径（Linux x86_64 沙箱，Xvfb + wgpu-software，
+go1.26.2），钉的是接线正确性，不产生性能数字、不进闸门、不对外。
+真机三平台（win32/x11/cocoa）脏区路径对照仍属 G-3/G-1 硬件覆盖项。
