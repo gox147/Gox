@@ -42,6 +42,31 @@ vm / compiler 的热路径，这正是最容易"悄悄引入每帧/每次调用�
     python3 scripts/check-bench.py --update-baseline    # 把当前结果写成新基线
     python3 scripts/check-bench.py --github             # 失败时额外输出 ::error::
     python3 scripts/check-bench.py --self-test          # 负向自测（闸门自检）
+    python3 scripts/check-bench.py --coldstart-gate [--json <file>] [--update-baseline]
+                                                        # 冷启动**结构**判据（往返条数），
+                                                        # 见下方「结构化冷启动判据」
+
+## 结构化冷启动判据（T3-5 第二十八批，2026-12-09）
+
+冷启动闸门原来只有毫秒（check-coldstart.py：字体段 / 进程级首帧 / 进程内首帧），
+但毫秒在安静机器上会漂 —— §12.27 实测同一段建窗代码能测出 0.603ms 与 0.9ms，
+全落在 X server 的调度抖动里。而首帧链路上**最贵的恰恰是同步往返**（每次 ~11µs，
+台面上 1.248ms 里有 1.161ms 是它）。
+
+所以另立一条判据：**首次建窗的同步往返条数**。它由代码结构决定，与机器负载、
+布局运气无关，跨机器可比、可逐条追账：
+
+| 段 | 次数 | 说明 |
+|---|---|---|
+| 命中预热连接 | 0 | xgb.NewConn 的 dial + 握手不计（§12.18 已优化） |
+| WM_PROTOCOLS + WM_DELETE_WINDOW | 1 | 两次 InternAtom 流水化，共用一次 Sync（§12.29） |
+| 键盘映射 | 1 | 首次按键才真正需要，留给下一批惰性化（§12.27.5） |
+| MapWindow + Sync | 1 | 必须等映射完成才能算"窗口出现" |
+| **合计** | **3** | 本轮之前是 4 |
+
+数据来源：`go test ./gfx/x11 -run TestWindowCreateRoundtripBudget`（没有 DISPLAY
+时报 SKIP，此时本判据只记录不判红 —— 与其它闸门"缺数据不假红"同一条纪律）。
+预算的权威定义在 `gfx/x11/roundtrip_gate_test.go`，这里只是把它落成可追溯的基线。
 
 退出码：0 = 通过（或只有记录项）；1 = 存在回归；2 = 用法/数据错误。
 """
@@ -327,6 +352,123 @@ def main_check(path, github, update):
     return 1
 
 
+# ── 结构化冷启动判据（往返条数）────────────────────────────────────────────
+#
+# 见文件头「结构化冷启动判据」。预算的权威定义在
+# gfx/x11/roundtrip_gate_test.go（那里是按段可追账的完整说明），这里是
+# 落成基线的第二道：**测试里改了预算、却没人看见**时，基线比对会把它抓出来。
+COLDSTART_GATE_BASELINE = os.path.join(RESULTS, "coldstart-structural-baseline.json")
+ROUNDTRIP_RE = re.compile(r"建窗同步往返\s+(\d+)\s+次")
+ROUNDTRIP_BUDGET = 3
+# 只记录不判红的形态（缺数据 / 无 X / 跳过），与其它闸门"缺数据不假红"一致。
+_SKIP_HINTS = ("SKIP", "no such host", "无 DISPLAY", "连不上")
+
+
+def read_roundtrip_count(path):
+    """从 `go test -v` 的日志里取实际往返条数。取不到就是 None（=不判）。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError as e:
+        die("读不了 %s：%s" % (path, e))
+    hits = ROUNDTRIP_RE.findall(text)
+    if hits:
+        return int(hits[-1])
+    return None
+
+
+def coldstart_gate(count, update):
+    """判结构化冷启动指标。count=None 表示本次没有数据（跳过/无 X）。
+
+    判三件事：
+      1. 条数 = 预算（> 预算 ⇒ 红，点名是哪一段涨了）；
+      2. 与基线一致（基线 3，本次 4 ⇒ 红 —— 即便有人把测试里的预算也改了）；
+      3. 条数 > 0（0 意味着计数接口没接上，闸门在空转）。
+    """
+    if count is None:
+        print("coldstart-structural: 本次没有拿到往返条数（无 X / 被 SKIP），只记录不判红")
+        return 0
+
+    fails = []
+    if count <= 0:
+        fails.append("往返条数为 %d —— 计数接口没接上（PhaseRoundtrip），闸门空转比没有闸门更糟" % count)
+    if count > ROUNDTRIP_BUDGET:
+        fails.append("首次建窗用了 %d 次同步往返，超过预算 %d（每次 ~11µs，见 §12.27.2）"
+                     % (count, ROUNDTRIP_BUDGET))
+
+    base = None
+    if os.path.isfile(COLDSTART_GATE_BASELINE):
+        base = load(COLDSTART_GATE_BASELINE).get("roundtrips")
+        if isinstance(base, int) and count > base:
+            fails.append("往返条数从基线 %d 涨到 %d —— 有人改了预算或加了一次往返，必须显式说明" % (base, count))
+
+    if update:
+        doc = {"说明": "冷启动结构基线（首次建窗同步往返条数）。由 --coldstart-gate --update-baseline 生成。",
+               "生成方式": "python3 scripts/check-bench.py --coldstart-gate --update-baseline",
+               "roundtrips": count}
+        with open(COLDSTART_GATE_BASELINE, "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        print("已写入基线 %s：roundtrips=%d" % (os.path.relpath(COLDSTART_GATE_BASELINE, ROOT), count))
+        return 0
+
+    print("| 指标 | 现状 |")
+    print("|---|---|")
+    print("| 首次建窗同步往返 | %d 次（预算 %d%s）|"
+          % (count, ROUNDTRIP_BUDGET, "，基线 %d" % base if isinstance(base, int) else "，无基线"))
+    if fails:
+        print("coldstart-structural: %d 项回归" % len(fails))
+        for x in fails:
+            print("  ✗ %s" % x)
+        return 1
+    print("ok  冷启动结构判据通过（往返条数 %d ≤ %d）" % (count, ROUNDTRIP_BUDGET))
+    return 0
+
+
+def coldstart_gate_self_test():
+    """--coldstart-gate 的负向自测（无 X 也能跑：喂 count，不启 server）。"""
+    import tempfile
+    global COLDSTART_GATE_BASELINE
+    tmp = os.path.join(tempfile.mkdtemp(), "baseline.json")
+    old = COLDSTART_GATE_BASELINE
+    COLDSTART_GATE_BASELINE = tmp
+    cases = [
+        ("预算内 3 次必须绿", 3, False, True),
+        ("多一次往返 4 次必须红", 4, False, False),
+        ("计数为 0 必须红（接口没接上）", 0, False, False),
+        ("无数据只记录", None, False, True),
+    ]
+    ok = True
+    coldstart_gate(3, True)  # 先落一个 3 的基线
+    for name, count, update, want_ok in cases:
+        rc = coldstart_gate(count, update)
+        got = rc == 0
+        if got != want_ok:
+            ok = False
+            print("FAIL %s（期望%s，实际%s）" % (name, "绿" if want_ok else "红", "绿" if got else "红"))
+        else:
+            print("ok  %s" % name)
+    # 解析: 真实日志形态要能读出数, 缺行必须是 None 而不是 0。
+    p = os.path.join(os.path.dirname(tmp), "log.txt")
+    with open(p, "w") as f:
+        f.write("--- PASS: TestWindowCreateRoundtripBudget (0.00s)\n"
+                "    roundtrip_gate_test.go:80: 建窗同步往返 3 次 (预算 3)\n")
+    if read_roundtrip_count(p) != 3:
+        ok = False
+        print("FAIL 日志解析: 应读出 3")
+    else:
+        print("ok  日志解析读出 3")
+    with open(p, "w") as f:
+        f.write("--- SKIP: TestWindowCreateRoundtripBudget (0.00s)\n")
+    if read_roundtrip_count(p) is not None:
+        ok = False
+        print("FAIL 缺行应返回 None（不判），而不是 0")
+    else:
+        print("ok  缺行返回 None")
+    COLDSTART_GATE_BASELINE = old
+    return 0 if ok else 1
+
+
 def self_test():
     """负向自测：**一个从没失败过的闸门等于黑盒**。
 
@@ -426,7 +568,33 @@ def self_test():
 def main():
     argv = sys.argv[1:]
     if "--self-test" in argv:
-        return self_test()
+        rc = self_test()
+        if "--coldstart-gate" in argv:
+            print()
+            rc = max(rc, coldstart_gate_self_test())
+        return rc
+
+    if "--coldstart-gate" in argv:
+        # 只跑结构判据（不读 bench-*.json）。--json 给的是 go test -v 的日志。
+        path = None
+        if "--json" in argv:
+            i = argv.index("--json")
+            if i + 1 >= len(argv):
+                die("--json 后面要跟 go test -v 的日志路径")
+            path = argv[i + 1]
+        count = read_roundtrip_count(path) if path else None
+        if path and count is None:
+            text = ""
+            try:
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+            except OSError:
+                pass
+            # 跳过/无 X 只记录；其它情况（测试红了且没数）按数据缺失退出 2，
+            # 让 CI 看见"没拿到数"而不是静默绿。
+            if not any(h in text for h in _SKIP_HINTS):
+                die("%s 里既没有往返条数也不是 SKIP —— go test 自己失败了？" % path)
+        return coldstart_gate(count, "--update-baseline" in argv)
 
     update = "--update-baseline" in argv
     github = "--github" in argv

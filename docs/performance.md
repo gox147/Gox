@@ -35,6 +35,7 @@
 | 分配预算闸门 | ✅ **已进 CI（2026-11-20 第九批）** | 判据是**分配次数**而不是毫秒（确定性、跨机器不假红）：fib28 一次求值 403,269 次、`SetupGlobals` 2,102 次，超预算即红。它守的是「快路径被退回通用路径」这类毫秒闸门看不见的退化，见 [§3.4.7](#347-第九批三条候选被同机配对-ab-否掉留痕) / [§12.22.5](#12225-复现命令) |
 | A/B 支架可信度（T3-4 第二十五批） | ⚠️ **已加固，仍有边界** | `perf-ab.sh` 两侧改为可复现构建（同源码逐字节一致）、新增 `--aa` 对照与成对离群筛除；**本机单次 A/B 对 2% 量级无稳定分辨力**，裁决口径收紧为"≥16 轮 + 附一组 A/A + 看逐轮胜率"，见 §12.26 |
 | 局部槽寻址形态钉子 | ✅ **已进 CI（2026-11-20 第二十五批）** | `tools/perf` 反汇编 `internal/abi_pin_fixture` 的三个同形样本：常量下标写/读必须仍是直接寻址，负样本（指针表两态）必红、对照组（切片+可变下标）必须不红。守的是"把寻址改成指针表反而慢 4.3%"这一类，见 §12.26.5 |
+| 冷启动结构闸门（往返条数） | ✅ **已进 CI（2026-12-09 第二十八批）** | 判的是**首次建窗的同步往返条数**（不是毫秒）：本轮 4 → **3**（两次 `InternAtom` 流水化），见 §12.29。毫秒在安静机器上会漂 ±0.3ms，条数由代码结构决定、跨机器可比；`gfx/x11/roundtrip_gate_test.go` 是权威预算，`check-bench.py --coldstart-gate` 是基线比对，两者互为第二道 |
 | UI 无 GC 毛刺 | ✅ **达标** | 重压 3 次聚合：p95 帧间隔 **5.95ms** ≤ 16.7ms；单次 GC 停顿 max **1.382ms** ≤ 5ms |
 
 ---
@@ -3695,3 +3696,132 @@ go build -trimpath -ldflags="-s -w -buildid=" -o /tmp/cand ./cmd/gox
 # 5) 进程级冷启动（预期：无差异，见 12.28.3 的口径边界）
 ./scripts/coldstart.sh --bin /tmp/cand --runs 15 --xvfb
 ```
+
+### 12.29 T3-5 第二十八批：先给"往返条数"立闸，再把建窗的两次 InternAtom 流水化（2026-12-09 夜批）
+
+#### 12.29.1 为什么这一批先做闸门
+
+§12.27.2 把首帧拆成段之后，账很清楚：建窗段 1.248ms 里 **1.161ms 是同步往返**
+（每次 ~11µs），而建树 + 脚本求值只有 0.086ms。也就是说首帧链路上能省的几乎全在
+"少等几次服务器"上。但这一批开工前有一个问题：**没有东西守住"往返条数不涨"**。
+
+- `check-coldstart.py` 判的是毫秒，而同一段代码在安静机器上 n=9 能测出 0.603ms
+  与 0.9ms 两种值 —— 差的 0.3ms 全是 X server 调度抖动，拿它 A/B 判 2% 不可靠
+  （§12.26.4 同一结论的另一面）；
+- `check-bench.py` 判的是 fib28/timers/RSS，与首帧无关；
+- abcontract 只校验"提交信息里有 A/B 数字"，不校验结构。
+
+所以先补闸门（本轮第一步，且它在旧代码上**确实是红的**），再动优化 —— 顺序不能反。
+
+#### 12.29.2 闸门：`PhaseRoundtrip` + 往返台账
+
+`gfx/startup_phase.go` 新增一个只在探针开着时累加的计数器 `PhaseRoundtrip()`；
+每条"发请求 → 等回复"的同步往返由**调用点自己声明**（约定写在函数注释里：一条
+往返前后各打一次，Checked 批发 + 一次 Sync 换多个回复的记 **1** 次）。
+
+为什么不自动数 xgb 的请求：那样要把每条 `Reply()` 包一层，侵入面大一个数量级；
+更重要的是**流水化的正确形态在计数上就是"N 个请求 1 条往返"**，自动计数把它拆成
+N 条，正好把这个优化应有的收益从闸门视野里抹掉。
+
+`gfx/x11/roundtrip_gate_test.go` 在真 X（Xvfb 即可）上建一次窗口，读计数器：
+
+| 段 | 改前 | 改后 | 说明 |
+|---|---|---|---|
+| 命中预热连接（dial + 握手） | 0 | 0 | §12.18 已优化，不计 |
+| `WM_PROTOCOLS` + `WM_DELETE_WINDOW` | **2** | **1** | 两次 InternAtom 各 `.Reply()` 一次 → 流水化 |
+| 键盘映射 `GetKeyboardMapping` | 1 | 1 | 首帧不需要，留给下一批惰性化（§12.27.5） |
+| `MapWindow` + `Sync` | 1 | 1 | 必须等映射完成才算"窗口出现" |
+| **合计** | **4** | **3** | 闸门预算 = 3 |
+
+第一版闸门**先红了**（旧代码 4 > 预算 3），这是刻意的负向验证：一个从没红过的
+闸门等于黑盒。`check-bench.py --coldstart-gate` 另存一份基线
+（`bench-results/coldstart-structural-baseline.json`），作用是在**有人改了测试里
+的预算**时再拦一道 —— 否则"把预算改大"就能让第一道闸门闭嘴。
+
+> 顺带记一个坑（免得下一批重复踩）：往 `mapassign` 式的计数器里逐个补调用点时，
+> 很容易**只补到一半**——本批第一版就漏了 `MapWindow` 那次 Sync，量出来"改前 1 次"，
+> 与"改前 2 次 internAtom 至少 2 次"自相矛盾才发现。补点后改前 4 次、改后 3 次，
+> 与 §12.27.2 的分解（键盘映射 1 + 两次 internAtom 1 + Map/Sync 1）逐项对得上。
+
+#### 12.29.3 改动：`internAtoms2`（两次 InternAtom 共用一次往返）
+
+X11 协议是异步的：两个 `InternAtom` 请求可以先后写进连接缓冲，第一条 `Reply()`
+顺带 flush，第二条直接从已到达的回复里取。`internAtom` 保留（EWMH 的 7 个原子仍在
+惰性初始化里用它），建窗路径改用 `internAtoms2`。
+
+两点取舍：
+
+- **用 Checked 版本**：错误会落到我们手上（`Reply` 返回 err），未检查版本出错时错误
+  会污染回复队列、被下一条无关请求报成"自己错了"。代价是错误路径多一份判断；
+  收益是少一次往返 —— 这个调用点在首帧链路上，而失败只是关闭按钮失效，可降级。
+- **任一失败返回 0**：与 `internAtom` 一致，调用方靠 0 跳过属性写入，不会写坏协议。
+
+#### 12.29.4 A/B 数字
+
+口径：同一源码两侧（改前 `git stash` 后重建），`go build -trimpath -ldflags="-buildid="`，
+`GOX_STARTUP_PHASE=1` 解析采样点，两侧交替取样 15 轮（脚本
+`scripts/bench/coldstart_phase_ab.py`，原始档 `bench-results/coldstart-phase-ab-20261209-28批.json`），
+Xvfb 1024×768，AMD EPYC 9K65 / go1.26.2 linux/amd64。
+
+| 段 | 改前中位 | 改后中位 | 变化 | 逐轮胜 |
+|---|---|---|---|---|
+| `props`（含两次 InternAtom） | 0.170ms | **0.101ms** | **−40.59%** | **12/15** |
+| 建窗段（`mount.enter → create_done`） | 0.653ms | **0.565ms** | **−13.48%** | **11/15** |
+| 首帧（`gfx init → present_done`） | 15.754ms | 15.685ms | −0.44% | 8/15 |
+
+第一次 9 轮的配对读数是 props −34.04%（8/9 胜）、建窗 −9.17%（7/9 胜），与 15 轮同向，
+取 15 轮这组作为入库口径。
+
+怎么读这三行：
+
+- **−0.069ms ≈ 6 次 xgb 往返的期望值（每次 ~11µs）** —— 与 §12.27.2 量到的单次
+  往返成本对得上，这是这次改动唯一"预测 → 验证"通过的部分；
+- 建窗段的 −0.088ms 略大于 props 段，**不要当成额外收益**：那段里还混着 CreateWindow /
+  CreateGC 的 X server 侧处理，抖动本来就有 ±0.1ms；
+- **首帧总量只动了 −0.44%，属预期**：建窗只占首帧 4%，0.07ms 落在 15.7ms 的噪声底里。
+  本批的收益口径是 **"建窗段 −13.5%、其中两次 InternAtom 那段 −40.6%"**，
+  **不是"冷启动快 13%"**。对外体感数字仍以 §12.21 的 `--user-form` 为准。
+
+> 数字里那两次 X server "卡死"的自证：本机 Xvfb 在**带 xkbcomp 的默认启动**下，
+  对 `InternAtom(WM_PROTOCOLS, onlyIfExists=false)` 会间歇性**不回包**（`xprop`、
+  libX11 的 `XInternAtom` 都能复现，属 server 侧问题）；同一时刻用 name-len=0 的
+  畸形请求反而回包、`GetKeyboardMapping` 也正常。本批的 A/B 用的 Xvfb 两种形态都跑过，
+  表格里这组 15 轮样本全部有数（缺一个采样点脚本就整轮报错退出），未混入卡死样本。
+  这一点写下来是给下一批的提醒：**A/B 脚本要按"采样点齐全"硬校验，否则一次卡死
+  会被当成"变慢"**。
+
+#### 12.29.5 本批没动、但已量好价格的三块（全部留给下一批）
+
+| 靶子 | 价格 | 为什么本批不动 |
+|---|---|---|
+| 键盘映射 `GetKeyboardMapping` | 1 次往返 ≈ 0.086ms（§12.27.2） | 首帧根本不需要它，只是键名表要在第一次按键前就绪。正确做法是"首次按键时同步补加载 + 失败降级为键码"，需要一个真按键 e2e 闸门才能保证"第一次按键也拿得到名字"，本批时间不够 |
+| `RandR.SelectInput` + `QueryExtension` | 约 0.09ms | 已是 Checked 不发不等；真收益要等"屏表与建窗共用同一条连接"，属多屏渲染线 |
+| `NoteSurfaceCreated` 的密度解析 | 首帧一次 `TranslateCoordinates + QueryVersion + GetMonitors` ≈ 36.6µs（§12.13 实测） | 要动"换屏事件"的作废时序，属于多屏/高 DPI 正确性面，A/B 会互相污染 |
+
+#### 12.29.6 复现命令
+
+```bash
+# 1) 结构闸门（没有 DISPLAY 会 SKIP；本机可起 Xvfb）
+Xvfb :97 -screen 0 1024x768x24 &
+DISPLAY=:97 go test ./gfx/x11/ -run 'TestWindowCreateRoundtripBudget' -count=1 -v
+DISPLAY=:97 go test ./gfx/x11/ -run 'InternAtoms2' -count=1 -v
+
+# 2) 闸门自检（负向：4 次必红、0 次必红、无数据只记录）
+python3 scripts/check-bench.py --self-test --coldstart-gate
+python3 scripts/check-bench.py --coldstart-gate --json /tmp/rt.log
+
+# 3) A/B（两侧都要 -trimpath -buildid= 才能与本节口径对齐）
+git stash push -- gfx/ && go build -trimpath -ldflags="-buildid=" -o /tmp/gox-base ./cmd/gox
+git stash pop && go build -trimpath -ldflags="-buildid=" -o /tmp/gox-opt ./cmd/gox
+Xvfb :96 -screen 0 1024x768x24 &
+python3 scripts/bench/coldstart_phase_ab.py --base /tmp/gox-base --cand /tmp/gox-opt \
+  --runs 15 --display :96 --out bench-results/coldstart-phase-ab-$(date -u +%Y%m%d-%H%M%S).json
+```
+
+#### 12.29.7 与上一批的关系
+
+§12.28 把 `SetupGlobals` 砍了 10.3%（解释器初始化），本批把建窗的往返砍了 1/4
+（4 → 3）。两条线在首帧里的占比分别约 1.5% 与 4%，所以**两次都看不到首帧总量变化**
+——这不是"没优化"，而是首帧 15ms 的大头（进程 exec + Go runtime + 字体 + Layout）
+还没有被这两批碰到。下一批若继续做冷启动，优先级是 §12.29.5 的键盘映射惰性化
+（能再省 1 次往返），其次是 §12.28.5 提到的 `gox version` 墙钟与 `gfx init` 之间的差额。

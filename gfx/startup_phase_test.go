@@ -47,3 +47,29 @@ func TestStartupPhaseFormat(t *testing.T) {
 		t.Fatalf("格式漂移: %q", got)
 	}
 }
+
+// TestPhaseRoundtripOnlyCountsWhenEnabled 钉住往返计数器的两条形态:
+//  1. 探针关着时**不计数** (默认路径不该为一个没人看的数多做一次 atomic 写);
+//  2. 开着时逐次累加, 清零接口可用 (闸门每个用例都要从 0 起算)。
+//
+// 它守的不是精度, 而是"闸门有没有真的在数": 0 与"数不到"在闸门里长得一样,
+// 所以这两条必须能被测试区分开。
+func TestPhaseRoundtripOnlyCountsWhenEnabled(t *testing.T) {
+	ResetPhaseRoundtripCountForTest()
+	PhaseRoundtrip()
+	if n := PhaseRoundtripCount(); n != 0 {
+		t.Fatalf("探针关着时计数 = %d, 应为 0（默认路径不计数）", n)
+	}
+
+	EnableStartupPhase()
+	defer startupPhaseOn.Store(false)
+	PhaseRoundtrip()
+	PhaseRoundtrip()
+	if n := PhaseRoundtripCount(); n != 2 {
+		t.Fatalf("探针开着时计数 = %d, 应为 2", n)
+	}
+	ResetPhaseRoundtripCountForTest()
+	if n := PhaseRoundtripCount(); n != 0 {
+		t.Fatalf("清零后计数 = %d, 应为 0", n)
+	}
+}

@@ -156,8 +156,16 @@ func newSurface(cfg gfx.WindowConfig) (gfx.Surface, error) {
 		xproto.AtomString, 8, uint32(len(cfg.Title)), []byte(cfg.Title))
 
 	// WM_DELETE_WINDOW: 点关闭按钮发 ClientMessage 而不是硬断连接
-	s.wmProtocols = internAtom(conn, "WM_PROTOCOLS")
-	s.wmDelete = internAtom(conn, "WM_DELETE_WINDOW")
+	//
+	// 两次 InternAtom **流水化**成一次往返 (T3-5 第二十八批, 2026-12-09):
+	// 旧实现各 .Reply() 一次 = 2 次同步往返 (~22µs)。改成 Checked 批发的
+	// 形态后 xgb 先把两个请求都写进缓冲, 一次 Sync 同时取回两个回复。
+	// 选 Checked 版本的原因: 只有 Checked 才保证错误出现在我们手上 (Reply
+	// 返回 err), 未检查版本出错时错误会落到 xgb 的回复队列里, 下一条无关
+	// 请求的 Reply 把它报成"自己错了" —— 那是更难查的形态。错误代价 ×2
+	// vs 少一次往返 (~11µs): 这个调用点在首帧链路上, 而两次 atom 失败
+	// 只会让关闭按钮失效, 属可降级项。
+	s.wmProtocols, s.wmDelete = internAtoms2(conn, "WM_PROTOCOLS", "WM_DELETE_WINDOW")
 	if s.wmProtocols != 0 && s.wmDelete != 0 {
 		var delBuf [4]byte
 		binary.LittleEndian.PutUint32(delBuf[:], uint32(s.wmDelete))
@@ -178,6 +186,7 @@ func newSurface(cfg gfx.WindowConfig) (gfx.Surface, error) {
 
 	gfx.PhaseTrace("x11.randr_done")
 	xproto.MapWindow(conn, win)
+	gfx.PhaseRoundtrip()
 	conn.Sync() // 冲刷建窗请求并确认连接可用
 	gfx.PhaseTrace("x11.mapped")
 
@@ -216,6 +225,7 @@ func (s *surface) loadKeymap(setup *xproto.SetupInfo) {
 	if count == 0 {
 		return
 	}
+	gfx.PhaseRoundtrip()
 	reply, err := xproto.GetKeyboardMapping(s.conn, setup.MinKeycode, count).Reply()
 	if err != nil {
 		return
@@ -276,11 +286,40 @@ func KeysymName(ks uint32) string {
 }
 
 func internAtom(conn *xgb.Conn, name string) xproto.Atom {
+	gfx.PhaseRoundtrip()
 	r, err := xproto.InternAtom(conn, true, uint16(len(name)), name).Reply()
 	if err != nil {
 		return 0
 	}
 	return r.Atom
+}
+
+// internAtoms2 把两个 InternAtom 流水化成**一次**同步往返 (T3-5 第二十八批)。
+//
+// 做法就是 x11 协议的常规流水化: 两个 Checked 请求先都发出去 (xgb 写进
+// 连接缓冲), 第一条的 Reply() 会顺带 flush, 第二条 Reply() 直接从已到达
+// 的回复里取 —— 整段只有一次"客户端等服务器"的时间 (实测 ~11µs)。
+//
+// 为什么不用 Sync() 手动冲刷: xgb 的 Sync 只是 Send 一个零长度请求再等它
+// 回复, 语义上等价, 但多一个请求与一次错误面; 用 Reply() 的隐式 flush 更直接。
+//
+// 任一失败返回 0 (与 internAtom 一致: 调用方靠 0 判断"没有这个原子"并跳过
+// 对应的属性/消息, 不会写坏协议)。
+func internAtoms2(conn *xgb.Conn, a, b string) (xproto.Atom, xproto.Atom) {
+	gfx.PhaseRoundtrip()
+	ca := xproto.InternAtom(conn, true, uint16(len(a)), a)
+	cb := xproto.InternAtom(conn, true, uint16(len(b)), b)
+	// 顺序调 Reply: 第一条触发 flush 并等回复, 第二条此时通常已到。
+	ra, errA := ca.Reply()
+	rb, errB := cb.Reply()
+	var atomA, atomB xproto.Atom
+	if errA == nil && ra != nil {
+		atomA = ra.Atom
+	}
+	if errB == nil && rb != nil {
+		atomB = rb.Atom
+	}
+	return atomA, atomB
 }
 
 func (s *surface) Events() <-chan gfx.Event { return s.events }
