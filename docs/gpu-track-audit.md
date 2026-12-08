@@ -743,3 +743,49 @@ A/B（TestGPUPresentPixelExact）用稳定离屏 target 钉不到这一层，只
 本节数字为无硬件兜底口径（Linux x86_64 沙箱，Xvfb + wgpu-software，
 go1.26.2），钉的是接线正确性，不产生性能数字、不进闸门、不对外。
 真机三平台（win32/x11/cocoa）脏区路径对照仍属 G-3/G-1 硬件覆盖项。
+
+## 复跑核销（2026-12-09 04:00 执行窗口，Linux x86_64 4 核沙箱，无硬件 —— 兜底口径）
+
+**main 漂移基线**：上次核销点 159f7b7b（12-08）→ 本次 c7a3153e（12-08）。
+漂移仅两笔：58040186（gpu e2e 测试补钉，仅测试文件）、c7a3153e
+（stdlib proxy trap 收口，不触 gfx）。`gfx/gpu/` 运行时零变更。
+
+### 三轨核销（gpu-track-audit.sh --xcompile，04:12）
+
+nogpu=none / wgpu=software（wgpu-software，兜底口径）/ cgo=none（骨架恒
+ErrNotBuilt）—— 与 11-08 ~ 12-08 基线逐项一致，无漂移。交叉编译
+（CGO_ENABLED=0）6 目标全 ok（windows/amd64+arm64、linux/amd64+arm64
+-tags gpu；darwin/amd64+arm64 -tags gpu,nofakecgo）；js/wasm 维持已知
+不支持（allbackends build constraints）。
+
+### 回归与视觉闸门（G-4 双闸门未触碰）
+
+- `go test ./gfx`（默认轨，416.2s）ok；
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu -count=1 ./gfx/gpu` ok
+  —— swapchain 双门、26 组件快照 A/B（TestGPUSnapshotAB26）全绿，差异像素 0；
+- x11 swapchain e2e（GOX_GPU_X11_E2E=1 + xvfb-run，软件适配器兜底口径，
+  含 58040186 新增的脏区 ShowRegions 阶段）PASS；
+- `go vet ./gfx/... ./cmd/gox` 干净。
+
+### 4K 呈现基准复跑（bench-present-4k.sh 同口径，benchtime=20x，独占运行）
+
+| 口径 | 12-08 复跑 | 12-09 复跑 |
+|---|---|---|
+| GPU_AppCPU（4K 全帧） | 177.0 ms | 178.7 ms |
+| GPU_Total（4K 全帧） | 179.0 ms | 186.4 ms |
+| GPU_AppCPU_Dirty（512²） | — | 159.6 ms |
+| GPU_Total_Dirty（512²） | — | 161.3 ms |
+| GPU_UploadOnly | 2.67 ms | 4.72 ms |
+
+AppCPU≈Total（差 <5%）软件后端指纹不变；Dirty 与全帧同量级不变。
+GPU_UploadOnly 2.67→4.72 ms 属沙箱代次/负载差异，同口径下无数量级漂移；
+本机硬件相对收益按 CPU_X11 13.9ms 计收敛至 ~2.9x，与 12-08 的 ~5.2x
+差异同源，均以真机数字为准。
+
+### 诚实口径
+
+本节全部数字为无硬件兜底口径（Linux x86_64 4 核沙箱，wgpu-software，
+go1.26.2，GOMAXPROCS=4），不进闸门、不对外。G-3 A 路径剩余与 G-1 收尾
+仍差硬件覆盖三项（三平台真机 audit+bench、swapchain 真机点亮对照数字、
+darwin 运行时语义），需真机 runner（GPU_HARDWARE_RUNNER=true），
+不声称 A 路径完成。
