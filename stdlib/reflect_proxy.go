@@ -258,6 +258,21 @@ func setupReflectProxy(env *runtime.Environment) {
 		if res, handled, errVal := reflectProxyTrap(target, "deleteProperty", args[1]); errVal != nil {
 			return errVal
 		} else if handled {
+			// [[Delete]] 不变量 (10.5.7 step 14-15): trap 报 true 但 target
+			// 自有属性不可配置 → TypeError。
+			if p, isP := target.(*object.Proxy); isP && object.IsTruthyValue(res) {
+				if sym, isSym := args[1].(*object.Symbol); isSym {
+					if sp, ok2 := p.Target.(object.SymbolPropertyStore); ok2 {
+						if td, found := sp.GetSymbolPropertyDescriptor(sym); found && !td.Configurable {
+							return object.NewTypeError("proxy 'deleteProperty': target property is non-configurable")
+						}
+					}
+				} else if store, ok2 := p.Target.(object.OwnPropertyStore); ok2 {
+					if td, found := store.OwnDescriptor(toPropKey(args[1])); found && !td.Configurable {
+						return object.NewTypeError("proxy 'deleteProperty': target property is non-configurable")
+					}
+				}
+			}
 			return object.NewBoolean(object.IsTruthyValue(res))
 		}
 		if p, ok := target.(*object.Proxy); ok {

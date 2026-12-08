@@ -338,7 +338,10 @@ func (o *Object) DeleteProperty(name string) bool {
 		o.removeKey(name)
 		return true
 	}
-	return false
+	// 规范 OrdinaryDelete (9.1.9): 自有属性不存在 → [[Delete]] 仍成功返回
+	// true (delete p.notThere / Proxy deleteProperty trap-is-undefined 族,
+	// 此前误回 false)。
+	return true
 }
 
 // DeleteSymbolProperty 删除以 Symbol 为键的自有属性。

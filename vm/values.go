@@ -453,11 +453,24 @@ func (vm *VM) getIndex(obj, index object.Value) object.Value {
 			return object.UndefinedSingleton
 		}
 		// 数字等其他键型按 ToPropertyKey 语义转字符串 (o[2] === o["2"])
-		val, found := o.GetProperty(toJSString(index))
+		name := toJSString(index)
+		if !protoChainHasProxy(o) {
+			val, found := o.GetProperty(name)
+			if !found {
+				return object.UndefinedSingleton
+			}
+			return val
+		}
+		// 原型链上有 Proxy: [[Get]] 经其 get trap 分发 (receiver = o)
+		v, found, gerr := vm.getPropProtoAware(o, name)
+		if gerr != nil {
+			object.SetCallbackError(gerr)
+			return object.UndefinedSingleton
+		}
 		if !found {
 			return object.UndefinedSingleton
 		}
-		return val
+		return v
 
 	case *object.Closure, *object.BuiltinFunction, *object.BuiltinMethod:
 		// 函数对象: 数字等键型按 ToPropertyKey 转字符串 (f[1] === f["1"])。
@@ -844,14 +857,26 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 		// String 包装的 length/索引只读 (PrimitiveObject.SetProperty 内部拦截)
 		o.SetProperty(toJSString(index), val)
 	case *object.Object:
-		if s, ok := index.(*object.String); ok {
-			o.SetProperty(s.Value, val)
-		} else if sym, ok := index.(*object.Symbol); ok {
+		if sym, ok := index.(*object.Symbol); ok {
 			o.SetSymbolProperty(sym, val)
-		} else {
-			// 数字等其他键型按 ToPropertyKey 语义转字符串 (o[2] === o["2"])
-			o.SetProperty(toJSString(index), val)
+			return nil
 		}
+		// 原型链上有 Proxy: [[Set]] 经其 set trap 分发 (receiver 保持 obj;
+		// set/trap-is-null-receiver、set/trap-is-missing-receiver-multiple-
+		// calls 族)。
+		name := ""
+		if s, isStr := index.(*object.String); isStr {
+			name = s.Value
+		} else {
+			name = toJSString(index)
+		}
+		if err := vm.setPropProtoAware(o, name, val); err != nil {
+			return err
+		}
+		// setter 的回调桥错误由调用方 (OP_SET_INDEX 之后的 checkCallbackErr
+		// + rethrowBridgeError) 消费 —— 这里提前 return 会绕过 try/catch 桥,
+		// setter 内抛错变成顶层未捕获 (dstr/*-user-err 族退潮)。
+		return nil
 	case *object.Closure, *object.BuiltinFunction, *object.BuiltinMethod:
 		// 函数对象: Symbol 键落各自的符号键槽 (SymbolPropertyStore); 字符串键与
 		// 数字等键型 (f[1] === f["1"]) 统一走 SetProperty + 转可枚举。

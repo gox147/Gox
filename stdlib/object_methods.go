@@ -173,10 +173,7 @@ func setupObjectGlobal() *object.BuiltinFunction {
 				return object.NewTypeError("'preventExtensions' trap returned false")
 			}
 		}
-		freezeTarget := args[0]
-		if p, ok := args[0].(*object.Proxy); ok && p.Target != nil {
-			freezeTarget = p.Target
-		}
+		freezeTarget := innermostTargetOf(args[0])
 		object.FreezeProperties(freezeTarget, true)
 		return args[0]
 	}))
@@ -206,10 +203,7 @@ func setupObjectGlobal() *object.BuiltinFunction {
 				return object.NewTypeError("'preventExtensions' trap returned false")
 			}
 		}
-		sealTarget := args[0]
-		if p, ok := args[0].(*object.Proxy); ok && p.Target != nil {
-			sealTarget = p.Target
-		}
+		sealTarget := innermostTargetOf(args[0])
 		object.FreezeProperties(sealTarget, false)
 		return args[0]
 	}))
@@ -324,6 +318,16 @@ func setupObjectGlobal() *object.BuiltinFunction {
 				}
 			}
 			return res
+		}
+		// 无 trap: proxy 沿 target 链取最内层真实对象的 [[Prototype]]
+		// (getPrototypeOf/trap-is-undefined 族: type-switch 不识别 *Proxy,
+		// 此前误回 null)。
+		if _, isP := args[0].(*object.Proxy); isP {
+			proto, ev := targetProtoOf(args[0])
+			if ev != nil {
+				return ev
+			}
+			return proto
 		}
 		if g, ok := args[0].(*object.GlobalObject); ok {
 			if g.Proto != nil {
@@ -824,6 +828,12 @@ func setupObjectGlobal() *object.BuiltinFunction {
 			}
 			return args[0]
 		}
+		// 无 trap: 沿 target 链落地到最内层真实对象再走普通路径
+		// (setPrototypeOf/trap-is-null|undefined-target-is-proxy 族: 此前
+		// *Proxy 不满足 *object.Object 分支, 静默返回不转发)。
+		if _, isP := args[0].(*object.Proxy); isP {
+			args[0] = innermostTargetOf(args[0])
+		}
 		obj, ok := args[0].(*object.Object)
 		if !ok {
 			return args[0]
@@ -999,10 +1009,10 @@ func setupObjectGlobal() *object.BuiltinFunction {
 			}
 			return object.NewBoolean(r)
 		}
-		// 无 trap: 解包 target 取真实 Extensible 状态 (此前 *Proxy 不被
-		// IsExtensible 识别, 无 trap 也误报 false)。
-		if p, ok := args[0].(*object.Proxy); ok && p.Target != nil {
-			return object.NewBoolean(object.IsExtensible(p.Target))
+		// 无 trap: 沿 target 链落到最内层真实对象取 Extensible
+		// (嵌套 proxy 只解一层会拿到 *Proxy, IsExtensible 恒 true)。
+		if _, isP := args[0].(*object.Proxy); isP {
+			return object.NewBoolean(object.IsExtensible(innermostTargetOf(args[0])))
 		}
 		return object.NewBoolean(object.IsExtensible(args[0]))
 	}))
@@ -1030,9 +1040,11 @@ func setupObjectGlobal() *object.BuiltinFunction {
 				}
 				return args[0]
 			}
-			// 无 trap: 解包 target 落地 PreventExtensions
-			if p, ok := args[0].(*object.Proxy); ok && p.Target != nil {
-				object.PreventExtensions(p.Target)
+			// 无 trap: 沿 target 链落到最内层真实对象落地
+			// PreventExtensions (嵌套 proxy 只解一层时 *Proxy 无
+			// extensibility 槽位, 状态不会变)。
+			if _, isP := args[0].(*object.Proxy); isP {
+				object.PreventExtensions(innermostTargetOf(args[0]))
 				return args[0]
 			}
 			object.PreventExtensions(args[0])
@@ -2065,6 +2077,21 @@ func proxyTrapDispatch(v object.Value, trapName string, args ...object.Value) (o
 	}
 }
 
+// innermostTargetOf 沿 [[ProxyTarget]] 链解到最内层非 proxy 的真实对象。
+// 规范语义: trap 缺失时 target.[[内部方法]]() 会沿 target 链逐层递归 ——
+// proxyTrapDispatch 已在 trap 查找层递归过, 但各 builtin 的"无 trap 回落
+// 分支"此前只解包一层, 嵌套 proxy 的最终落地对象不是真实 target
+// (trap-is-null/undefined/missing-target-is-proxy 全族, T5 r8dXes)。
+func innermostTargetOf(v object.Value) object.Value {
+	for {
+		p, ok := v.(*object.Proxy)
+		if !ok || p.Target == nil {
+			return v
+		}
+		v = p.Target
+	}
+}
+
 // targetProtoOf 取任意值的实际 [[Prototype]] (支持嵌套 proxy: 无 trap 时沿
 // target 转发, 有 trap 时结果必须是对象或 null)。返回 (proto, errVal)。
 func targetProtoOf(v object.Value) (object.Value, object.Value) {
@@ -2081,10 +2108,12 @@ func targetProtoOf(v object.Value) (object.Value, object.Value) {
 			v = p.Target
 			continue
 		}
-		if res == nil || res == object.UndefinedSingleton || res == object.NullSingleton {
+		if res == nil || res == object.NullSingleton {
 			return object.NullSingleton, nil
 		}
-		if !object.IsObjectLike(res) {
+		if res == object.UndefinedSingleton || !object.IsObjectLike(res) {
+			// 规范 10.5.4: trap 返回 undefined 也要 TypeError
+			// (trap-result-neither-object-nor-null-throws-undefined 族)。
 			return nil, object.NewTypeError("'getPrototypeOf' trap must return an object or null")
 		}
 		return res, nil
@@ -2645,14 +2674,34 @@ func proxyDefinePropertyInvariant(p object.Value, key object.Value, parsed parse
 	if !ok2 {
 		return p
 	}
-	if _, exists := store.OwnDescriptor(keyStr); !exists {
+	// settingConfigFalse: Desc 显式给出 configurable:false
+	// (10.5.6 不变量的关键判据, 与 ValidateAndApplyOwnPropertyDescriptor
+	// 的 settingConfigFalse 参数同义)。
+	settingConfigFalse := parsed.hasConfigurable && !parsed.desc.Configurable
+	td, exists := store.OwnDescriptor(keyStr)
+	if !exists {
 		if !object.IsExtensible(pxy.Target) {
 			return object.NewTypeError("Proxy 'defineProperty': trap reported a new property on a non-extensible target")
 		}
+		if settingConfigFalse {
+			return object.NewTypeError("Proxy 'defineProperty': trap reported a new non-configurable property on an extensible target")
+		}
 		return p
 	}
+	if settingConfigFalse && td.Configurable {
+		return object.NewTypeError("Proxy 'defineProperty': trap reported configurable false for a configurable target property")
+	}
+	// settingConfigFalse 特例 (ValidateAndApply 6.2.6.1 step 2.c.v.2):
+	// target 数据属性不可配置但可写时, Desc 显式把 writable 降为 false 仍
+	// 是被禁的兼容性变更 (targetdesc-not-configurable-writable-desc-not-
+	// writable 族)。
 	if _, errVal := validateAndApplyDesc(pxy.Target, store, keyStr, parsed); errVal != nil {
 		return object.NewTypeError("Proxy 'defineProperty': trap result is incompatible with the target property descriptor")
+	}
+	if settingConfigFalse {
+		if _, tdIsAcc := td.Value.(*object.Accessor); !tdIsAcc && !td.Configurable && td.Writable && parsed.hasWritable && !parsed.desc.Writable {
+			return object.NewTypeError("Proxy 'defineProperty': trap result is incompatible with the target property descriptor")
+		}
 	}
 	return p
 }

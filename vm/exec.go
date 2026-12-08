@@ -1286,7 +1286,13 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				vm.stack.Push(val)
 				continue
 			}
-			val, found := obj.GetProperty(propName)
+			val, found, gerr := vm.getPropProtoAware(obj, propName)
+			if gerr != nil {
+				if terr := vm.rethrowBridgeError(gerr); terr != nil {
+					return terr
+				}
+				continue
+			}
 			// getter 可能经回调桥执行用户代码并抛出异常: 立即消费
 			// 挂起的错误信号并走抛出流程，避免残留到之后的内建调用点
 			if err := vm.checkCallbackErr(); err != nil {
@@ -1429,7 +1435,12 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				}
 				continue
 			}
-			obj.SetProperty(propName, val)
+			if err := vm.setPropProtoAware(obj, propName, val); err != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
+					return terr
+				}
+				continue
+			}
 			// 函数对象: 普通赋值/class 静态字段转可枚举 (静态方法/访问器保持不可枚举)。
 			vm.markAssignmentEnumerable(obj, propName, val, vm.inStaticInitFrame(frame))
 			// setter 可能经回调桥执行用户代码并抛出异常: 立即消费
