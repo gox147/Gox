@@ -153,42 +153,81 @@ func setupJSON() *object.Object {
 	return j
 }
 
+// jsonReviverIsArray 按规范 IsArray (7.2.2) 判定 reviver 内部化路径:
+// Proxy 沿 [[ProxyTarget]] 链解包, 任一层已撤销 ([[ProxyHandler]] 为 null /
+// IsRevoked) 抛 TypeError —— InternalizeJSONProperty step 2a 的 `? IsArray`
+// 是 revoked proxy 在 revive 路径上的唯一出口
+// (JSON/parse/revived-proxy-revoked 族, T5 r8dXes 残差收口)。
+// 返回 (是否数组, 最终解包到的底层值, 抛出的错误值)。
+func jsonReviverIsArray(v object.Value) (bool, object.Value, object.Value) {
+	for {
+		if p, ok := v.(*object.Proxy); ok {
+			if p.IsRevoked || p.Handler == nil {
+				return false, nil, object.NewErrorWithName("TypeError",
+					"Cannot perform 'IsArray' on a proxy that has been revoked")
+			}
+			v = p.Target
+			continue
+		}
+		_, isArr := v.(*object.Array)
+		return isArr, v, nil
+	}
+}
+
 // applyReviver 递归应用 reviver 函数。
-func applyReviver(reviver object.Value, holder *object.Object, key string) object.Value {
+// 规范 InternalizeJSONProperty (24.3.1.1): 数组路径 holder 是数组本身
+// (this = 数组, 用例靠 this[1] = proxy 注入后下一轮 Get 读取), 不是
+// 每元素新建 holder —— 旧实现的临时 holder 会让注入落空。
+func applyReviver(reviver object.Value, holder object.Value, key string) object.Value {
 	val, _ := holder.GetProperty(key)
 
-	// 如果是对象，递归处理每个属性
-	if obj, ok := val.(*object.Object); ok {
+	// 规范 step 2: val 是对象时先 ? IsArray(val) —— 对 revoked proxy
+	// 在此抛 TypeError, 对 proxy 链沿 target 决定走数组还是对象路径
+	// (revived-proxy / revived-proxy-revoked 族)。
+	isArr, unwrapped, errVal := jsonReviverIsArray(val)
+	if errVal != nil {
+		return errVal
+	}
+
+	if isArr {
+		if arr, ok := unwrapped.(*object.Array); ok {
+			// 数组路径: val 自身是 holder, reviver 返回 undefined 时
+			// 元素置 undefined (而非删除)。
+			for i := 0; i < len(arr.Elements); i++ {
+				k := strconv.Itoa(i)
+				childVal := applyReviver(reviver, arr, k)
+				// 子递归抛错 (如 revoked proxy 的 IsArray TypeError) 必须
+				// 原样向上传播, 不能被当成子值写回数组。
+				if err, isErr := childVal.(*object.Error); isErr {
+					return err
+				}
+				if childVal == nil || childVal == object.UndefinedSingleton {
+					arr.Elements[i] = object.UndefinedSingleton
+				} else {
+					arr.Elements[i] = childVal
+				}
+			}
+		}
+	} else if obj, ok := unwrapped.(*object.Object); ok {
+		// 对象路径: 沿解包后的 target 对象递归; reviver 返回 undefined
+		// ⇒ 删除该属性 (含 InsertOrder 维护)。
 		for _, k := range obj.EnumerableKeys() {
 			childVal := applyReviver(reviver, obj, k)
+			// 同数组路径: 子递归的错误值原样向上传播。
+			if err, isErr := childVal.(*object.Error); isErr {
+				return err
+			}
 			if childVal == object.UndefinedSingleton {
-				// reviver 返回 undefined ⇒ 删除该属性 (含 InsertOrder 维护)。
 				obj.DeleteProperty(k)
 			} else {
 				obj.SetProperty(k, childVal)
 			}
 		}
 	}
-	// 如果是数组，递归处理每个元素
-	// 注意 holder 必须用与查询时相同的键存放元素。旧实现用 "" 存入、
-	// 却用索引字符串取出，导致 reviver 收到的值永远是 nil。
-	if arr, ok := val.(*object.Array); ok {
-		for i, elem := range arr.Elements {
-			h := object.NewObject()
-			k := strconv.Itoa(i)
-			h.SetProperty(k, elem)
-			childVal := applyReviver(reviver, h, k)
-			// reviver 返回 undefined 时数组元素变为 undefined (而非删除)
-			if childVal == nil || childVal == object.UndefinedSingleton {
-				arr.Elements[i] = object.UndefinedSingleton
-			} else {
-				arr.Elements[i] = childVal
-			}
-		}
-	}
 
-	// 调用 reviver(key, value)
-	return object.CallFunction(reviver, nil, object.NewString(key), val)
+	// 调用 reviver(key, value) —— this 绑定为 holder (规范
+	// Call(reviver, holder, key, val))。
+	return object.CallFunction(reviver, holder, object.NewString(key), val)
 }
 
 // jsonValueWithToJSON 若值带有可调用的 toJSON 方法，先用它替换自身。
