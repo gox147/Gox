@@ -3935,3 +3935,26 @@ ls bench-results/perf-ab-2026120*.json
 这三项都不是"加个缓存"能解决的，需要先有**逐指令成本**的尺子（当前只有函数级
 剖面）。建议把"每条 opcode 的平均成本表"列为引擎热点线的下一件前置工作 —— 没有
 它，任何 runFrom 内的改动都只能靠猜。
+
+#### 12.31.7 附：`go test -race ./vm/` 会被两条既有用例 OOM 杀掉（与性能无关，但会绊住每个跑 race 的人）
+
+本批收尾跑 `-race` 时整包报 `signal: killed`。逐层定位（`-v` 看最后一个 `=== RUN`）：
+
+- `TestStringConcatLengthLimit` / `TestTemplateLiteralLengthLimit`（`vm/vm_regression_test.go`，
+  来自 5cc4c34，**不是本批引入**）刻意构造 2^60 长度的字符串，目的是触发
+  `RangeError: Invalid string length`。非 `-race` 下靠"分配失败"走到错误分支；
+  `-race` 会放大分配开销与堆占用，在 8GB 的沙箱里直接 OOM 被内核杀掉。
+- 单跑这两条也必然被杀（已验证），所以`killed` 与任何一次改动无关。
+
+处置（不改测试语义，只给跑的人一条可行命令）：
+
+```bash
+# 全包 race（排除两条必然 OOM 的长度上限用例）
+go test -race ./vm/ -count=1 -skip 'TestTemplateLiteralLengthLimit|TestStringConcatLengthLimit'
+# ⇒ ok  github.com/14752222/Gox/vm  6.5s
+```
+
+**没有改测试**：这两条用例守的是"超长字符串必须报 RangeError 而不是静默截断"，
+是真闸门；要修得当它们改判据（例如直接把长度上限注入而不是真的分配），属于
+另一批的事。本节只登记"怎么在本地跑得过"，并提醒 CI 若将来给 vm 加 `-race`
+作业，会在这里稳定挂掉。
