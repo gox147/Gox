@@ -72,6 +72,12 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 		}
 		frame.PC += bytecode.InstructionSize
 
+		// 逐 opcode 计费 (T3-4 第三批的尺子, 见 vm/opcost.go):
+		// 默认构建里这是一个空函数 —— 实测"每条指令多一次 atomic 读 + 分支"
+		// 会让 fib28 慢 3%（98ms → 101ms），所以做成编译期开关，
+		// 只有 `-tags opcost` 构建的解释器才付这份成本。
+		opcodeTickMaybe(op)
+
 		// 解码-执行
 		switch op {
 		// ===== 栈操作 =====

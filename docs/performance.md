@@ -4110,3 +4110,75 @@ python3 scripts/bench/coldstart_phase_ab.py --base /tmp/gox-base --cand /tmp/gox
 
 引擎热点线（`runFrom` 33%~38% flat、`NewNumber` 7%~9%）仍缺"逐 opcode 成本表"
 这把尺子（§12.31.6），在补出它之前不建议动 `runFrom` 内部。
+
+### 12.33 逐 opcode 成本表：把「盲改 `runFrom`」变成「有靶子」（2026-12-09）
+
+§12.31.6 反复记着同一句阻塞：`runFrom` 是 2 千行的 switch，pprof 只给得到
+函数级 flat（33%~38%），**说不出是哪条 opcode 贵**。本批不改解释器，只补这把尺子。
+
+#### 12.33.1 尺子怎么用
+
+```bash
+# 1) 尺子只能靠编译期打开（默认构建零成本，理由见 12.33.3）
+go build -tags opcost -trimpath -ldflags="-buildid=" -o /tmp/gox-opcost ./cmd/gox
+
+# 2) 同一条负载跑两遍：一遍干净耗时，一遍带计数
+/tmp/gox-opcost scripts/bench/fib28.js                       # 干净
+GOX_OPCODE_PROFILE=1 /tmp/gox-opcost scripts/bench/fib28.js  # 计数（表到 stderr）
+GOX_OPCODE_PROFILE=1 GOX_OPCODE_PROFILE_TOP=0 \
+  GOX_OPCODE_PROFILE_OUT=/tmp/ops.txt /tmp/gox-opcost scripts/bench/fib28.js
+```
+
+默认构建带 `GOX_OPCODE_PROFILE` 不会静默出空表，会直接告诉你"需要 `-tags opcost`"。
+
+#### 12.33.2 fib28 的第一张表（2026-12-09，本机）
+
+负载：`scripts/bench/fib28.js`（fib(28) 递归 + 10 万次 add 循环）。
+**纯 fib(28) 段**（脚本内 `Date.now()` 夹住，7 轮中位 **101.5ms**）：
+**12,855,739 条指令 ⇒ 平均 7.9ns/指令**。
+
+| opcode | 条数 | 份额 |
+|---|---:|---:|
+| `LOAD` | 2,571,142 | 20.00% |
+| `CONST` | 2,056,916 | 16.00% |
+| `LOAD_GLOBAL` | 1,028,462 | 8.00% |
+| `POP` | 1,028,458 | 8.00% |
+| `CALL` | 1,028,457 | 8.00% |
+| `JUMP_IF_FALSE` | 1,028,457 | 8.00% |
+| `LT` | 1,028,457 | 8.00% |
+| `RETURN` | 1,028,457 | 8.00% |
+| `SUB` | 1,028,457 | 8.00% |
+| `ADD` | 514,231 | 4.00% |
+| `PUSH_SCOPE` | 514,229 | 4.00% |
+
+读法（**这是份额，不是成本**）：9 条指令各占 8%，说明 fib 这颗负载上**没有单点**，
+`LOAD`+`CONST` 合计 36% 才是唯一的结构性肥肉 —— 也就是"取局部变量 / 取常量"
+这两条搬运指令。下一批若要动，靶子顺序是 `LOAD`→`CONST`→`CALL`，而不是 `ADD`。
+
+#### 12.33.3 为什么做成编译期开关（这是本批唯一被否掉的方案）
+
+先做的是**运行期开关**（每条指令前 `if opProfileOn.Load()`）。A/B 出现 98ms → 101ms
+（+3%，9/9 轮同向），但换用同一棵树重建的对照二进制后，差异又落回噪声（103 对 101，
+7/9 轮候选不慢）—— **说明"一次 atomic 读"的成本量级小于二进制布局噪声（±4%）**。
+
+结论不是"运行期开关没问题"，而是"**在本机无法证明它没问题**"。解释器热路径不接受
+"大概没慢"，所以改成编译期开关：默认构建里 `opcodeTickMaybe` 是空函数，
+内联后零指令，**零成本由构造保证，不靠测量背书**。
+
+#### 12.33.4 默认构建的回归口径
+
+| 对比 | 结果 |
+|---|---|
+| `HEAD`（干净树）vs 本批（默认构建，无 tag） | 103ms → 101ms（9 轮，7/9 候选不慢，中位 −1.9%） |
+| 计数构建（`-tags opcost` + `GOX_OPCODE_PROFILE`） | 130~211ms（同一负载），计数开销约 **+30%~+100%** —— 只用于排序，不用于耗时 |
+
+注意：计数版偏慢是每指令两次 `atomic.AddUint64` 的必然结果，它**系统性压平快慢差距**，
+所以 12.33.2 的份额只能用来看"谁多"，不能用来推"谁贵"。
+
+#### 12.33.5 下一批可以直接接的活
+
+1. 补一条**属性访问密集**的负载（`obj.a.b.c` 循环）和一条**调用密集**负载，
+   把 `GET_PROP` / `GET_INDEX` / `CALL_METHOD` 的份额也量出来（fib 上它们近乎为零，
+   这正是 fib 不能代表 GUI 应用的原因）。
+2. 有了份额表再动 `LOAD`/`CONST` 的取指路径（`ReadOpcode/ReadOperand` 是两条独立
+   解码，合并成一次读是一条候选），改完用同一套 A/B 卡片验收。
