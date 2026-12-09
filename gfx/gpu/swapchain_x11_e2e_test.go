@@ -32,6 +32,7 @@ package gpu
 // CI 无 X 环境时本测试不存在, 有 Xvfb 的 job 才算数。
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -390,6 +391,99 @@ func TestSwapchainX11WindowE2E(t *testing.T) {
 	}
 	if !s.PresentsToWindow() {
 		t.Fatalf("脏区 present 后 PresentsToWindow=false —— swapchain 降级")
+	}
+
+	// ── 阶段 3: resize 重配真窗口上屏 (2026-12-09 接入) ──
+	//
+	// 为什么必须钉这一段: 窗口化路径的 resize 语义是两段联动的——
+	// ① ensureTargets 按 img 新尺寸重建帧缓冲纹理镜像与合成目标
+	//    (backend_wgpu.go, 旧 targetView 释放 → 新视图交接);
+	// ② acquireSwap 发现 swapW/swapH 与请求尺寸不一致 → Unconfigure +
+	//    Configure 重建交换链 (backend_wgpu.go acquireSwap)。
+	// ②这条分支此前的真窗口验证从未触达: 阶段 1/2 全程同一尺寸,
+	// swapchain 只 Configure 过一次。运行期 resize 是生产窗口的常态
+	// (拖拽边缘 / 编程式 ResizeClient), 这条分支若坏了, 表现是 resize
+	// 后窗口黑屏或陈旧帧 —— 只能靠真窗口读回验出。
+	//
+	// 路径: x11 surface 实现 windowController.ResizeClient (ConfigureWindow
+	// → ConfigureNotify → s.w/s.h 更新); 事件泵确认新尺寸落地后, Show 一帧
+	// 新尺寸图 → swapchain 必须走重配分支 (而非降级) → 真窗口读回整帧。
+	//
+	// 口径纪律同阶段 1/2: 钉接线正确性, 不产生性能数字; 软件适配器兜底口径。
+	// 失败表现若是「PresentsToWindow 变 false」= 重配分支炸了走永久降级
+	// (swapBroken), 修复方向是修 acquireSwap 重配, 不许放宽本测试。
+	type resizer interface {
+		ResizeClient(w, h int)
+	}
+	resz, ok := inner.(resizer)
+	if !ok {
+		t.Fatalf("平台 surface 未实现 ResizeClient (windowController) —— x11 接线回归")
+	}
+	const newW, newH = 200, 150
+	resz.ResizeClient(newW, newH)
+	// 事件泵: ConfigureNotify 只在有人消费 x11 事件队列时才落到 s.w/s.h
+	// (读协程只进 evch, 翻译要等主循环的 waitEvents)。测试没有 gfx 主循环,
+	// 自己驱动 WaitEventsWake (waker 可选能力, x11 surface 实现)。
+	wkr, hasWaker := inner.(interface {
+		WaitEventsWake(time.Duration, <-chan struct{}) bool
+	})
+	// 等 ConfigureNotify 落地 (x11 事件泵维护 s.w/s.h); 超时说明事件链断了,
+	// 是 x11 后端回归, 不是本测试的耐心问题。
+	deadline3 := time.Now().Add(2 * time.Second)
+	for {
+		if hasWaker {
+			wkr.WaitEventsWake(2*time.Millisecond, nil)
+		}
+		cw, ch := inner.Size()
+		if cw == newW && ch == newH {
+			break
+		}
+		if time.Now().After(deadline3) {
+			t.Fatalf("ResizeClient(%d,%d) 后 inner.Size() 仍是 (%d,%d) —— ConfigureNotify 链路断",
+				newW, newH, cw, ch)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// 新尺寸整帧: 上半 青 / 下半 品红 (与阶段 1/2 的四象限颜色区分开,
+	// 读回比对不可能被旧帧内容恰好蒙混)。
+	img3 := image.NewRGBA(image.Rect(0, 0, newW, newH))
+	cyan := color.RGBA{R: 0x00, G: 0xFF, B: 0xFF, A: 0xFF}
+	magenta := color.RGBA{R: 0xFF, G: 0x00, B: 0xFF, A: 0xFF}
+	fillRect(img3, image.Rect(0, 0, newW, newH/2), cyan)
+	fillRect(img3, image.Rect(0, newH/2, newW, newH), magenta)
+	s.Show(img3) // 新尺寸 → ensureTargets 重建 + acquireSwap 重配分支
+
+	var got3 *image.RGBA
+	deadline4 := time.Now().Add(2 * time.Second)
+	for {
+		var ok bool
+		got3, ok = windowPixels(conn.lib, tgt.Display, tgt.Window, newW, newH)
+		if ok && frameEquals(got3, img3) {
+			break
+		}
+		if time.Now().After(deadline4) {
+			if got3 != nil {
+				t.Logf("阶段3窗口读回 @(%d,%d): 窗口=%v 期望=青",
+					newW/2, newH/4, got3.RGBAAt(newW/2, newH/4))
+				t.Logf("阶段3窗口读回 @(%d,%d): 窗口=%v 期望=品红",
+					newW/2, newH-newH/4, got3.RGBAAt(newW/2, newH-newH/4))
+			}
+			t.Fatalf("resize 后真窗口像素比对超时 (2s): ok=%v, 读回尺寸=%v",
+				ok, func() string {
+					if got3 == nil {
+						return "nil"
+					}
+					b := got3.Bounds()
+					return fmt.Sprintf("%dx%d", b.Dx(), b.Dy())
+				}())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !frameEquals(got3, img3) {
+		t.Fatalf("resize 后真窗口像素不一致 (整帧见失败输出)")
+	}
+	if !s.PresentsToWindow() {
+		t.Fatalf("resize 后 PresentsToWindow=false —— swapchain 重配分支炸了走永久降级 (swapBroken)")
 	}
 }
 

@@ -789,3 +789,28 @@ go1.26.2，GOMAXPROCS=4），不进闸门、不对外。G-3 A 路径剩余与 G-
 仍差硬件覆盖三项（三平台真机 audit+bench、swapchain 真机点亮对照数字、
 darwin 运行时语义），需真机 runner（GPU_HARDWARE_RUNNER=true），
 不声称 A 路径完成。
+
+## 2026-12-09 第二窗口（08:00）—— A 路径接线硬化：resize 重配真窗口验证补钉
+
+变更：`gfx/gpu/swapchain_x11_e2e_test.go` 仅测试追加**阶段 3**（运行时代码零变更）。
+背景：`TestSwapchainX11WindowE2E` 阶段 1/2（全帧 Show / 脏区 ShowRegions）全程同一
+窗口尺寸，`acquireSwap` 的运行期 resize 重配分支（swapW/swapH 变化 → Unconfigure +
+Configure）与 `ensureTargets` 的按新尺寸重建（旧 targetView 释放 → 新视图交接）从未在
+真窗口上触达；该分支若坏，表现是 resize 后黑屏/陈旧帧或静默永久降级（swapBroken）。
+
+阶段 3 路径：x11 surface `ResizeClient`（windowController）→ ConfigureWindow →
+ConfigureNotify → s.w/s.h 更新（测试用 WaitEventsWake 自驱事件泵）→ Show 一帧新尺寸
+（200x150，上青下品红，与阶段 1/2 颜色区分）→ 真窗口 XGetImage 读回整帧逐点比对 →
+Present 后仍须 PresentsToWindow=true（不许重配炸了走永久降级）。
+
+验证（环境口径：Linux x86_64 4 核沙箱，Xvfb + wgpu-software，go1.26.2 —— 兜底口径，
+钉接线正确性，不产生性能数字、不进闸门、不对外）：
+- `go vet -tags gpu ./gfx/gpu` / 默认轨 `go vet ./gfx/gpu` + `go build ./gfx/...` 干净；
+- `GOX_GPU_X11_E2E=1 xvfb-run ... -run TestSwapchainX11WindowE2E`：1/1 绿，
+  `-count=5` 连跑 5/5 全绿（resize 重配分支在软件适配器 24 位真彩下接线正确）；
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu -count=1` 全包绿
+  （swapchain gate / 两段式提交 / 像素精确 / 26 组件快照 A/B 未触碰）。
+
+诚实口径：A 路径剩余（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin
+运行时语义）仍是硬件覆盖项，需 GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。
+B 路径（字形图集等）按 C 路径拍板口径未触碰。
