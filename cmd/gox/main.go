@@ -42,6 +42,10 @@ func main() {
 	// 信号路径由 pprof.go 里的信号处理器兜底。
 	defer initPprof()()
 
+	// 逐 opcode 成本表 (T3-4 第三批的尺子): 同样只覆盖正常返回路径,
+	// 且默认关闭 —— 关闭时解释循环只多一次 atomic 读。
+	defer initOpcodeProfile()()
+
 	// 开发模式诊断: 由 CLI 边界读环境变量并显式传给 gfx (为什么不让 gfx 自己
 	// 读, 见 gfx/devmode.go 的说明 —— 库不该因为"被链接进某个进程"就改变行为)。
 	initDevMode()
