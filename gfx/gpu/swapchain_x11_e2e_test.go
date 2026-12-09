@@ -485,6 +485,68 @@ func TestSwapchainX11WindowE2E(t *testing.T) {
 	if !s.PresentsToWindow() {
 		t.Fatalf("resize 后 PresentsToWindow=false —— swapchain 重配分支炸了走永久降级 (swapBroken)")
 	}
+
+	// ── 阶段 4: swapBroken 运行期永久降级后续帧真窗口 CPU blit 持续出图 ──
+	//
+	// 为什么必须钉这一段: 4b80e27 的接线硬化承诺「swapBroken 置位后, 之后
+	// 每一帧都整帧委托 inner (CPU blit), 不许走离屏渲染 + 空 present 把真
+	// 窗口冻在陈旧帧上」。单测 TestSwapchainBrokenFallback 用伪 inner 钉
+	// 的是**委托语义** (帧数/帧缓冲同一/脏区无损); 本阶段把同一承诺钉到
+	// **真窗口像素**上: 置位降级后连续推两帧内容互换的图, XGetImage 必须
+	// 读到后一帧 —— 若降级后续帧没有真上屏, 读回的会是降级前残留或零帧
+	// 更新, 逐像素比对必炸。
+	//
+	// 注入方式: 测试与 backend 同包, 直接置 s.swapBroken = true 并调
+	// degradeSwapchain —— 与 acquireSwap 失败分支完全等价 (该分支除置位 +
+	// 降级收拾外不做任何其它状态变更; x11 无 NativeWindowCommit,
+	// degradeSwapchain 是 no-op, 为语义完整仍调用)。
+	//
+	// 口径纪律同阶段 1~3: 钉接线正确性, 不产生性能数字; 软件适配器兜底口径。
+	s.swapBroken = true
+	s.degradeSwapchain()
+	if !s.PresentsToWindow() {
+		t.Fatalf("降级后 PresentsToWindow=false —— swapBroken 语义是「每帧委托 inner」" +
+			"而非拆除 swapchain (回归: wgpuSurf 被意外置 nil)")
+	}
+	// 降级帧 1: 左半 橙 / 右半 黑; 降级帧 2: 左右互换 —— 两帧内容互换,
+	// 排除「读回的恰好是降级前残留 (阶段 3 的青/品红或阶段 2 的黄)」的
+	// 蒙混: 只有降级后 CPU blit 真的持续出图, 读回才会等于帧 2。
+	// 两半都填**不透明**实色 (A=0xFF): XGetImage 读回窗口像素恒不透明,
+	// 若帧缓冲留 alpha=0 透明黑, 逐像素比对会被自家帧构造炸掉 (既有
+	// 阶段 1~3 的 quads/fillRect 全部整帧铺满同款纪律)。
+	orange := color.RGBA{R: 0xFF, G: 0xA5, A: 0xFF}
+	black := color.RGBA{A: 0xFF}
+	img4 := image.NewRGBA(image.Rect(0, 0, newW, newH))
+	fillRect(img4, image.Rect(0, 0, newW/2, newH), orange)
+	fillRect(img4, image.Rect(newW/2, 0, newW, newH), black)
+	img5 := image.NewRGBA(image.Rect(0, 0, newW, newH))
+	fillRect(img5, image.Rect(0, 0, newW/2, newH), black)
+	fillRect(img5, image.Rect(newW/2, 0, newW, newH), orange)
+	s.Show(img4) // 降级帧 1: 早退分支委托 inner
+	s.Show(img5) // 降级帧 2: 同上, 且内容与帧 1 互换
+
+	var got4 *image.RGBA
+	deadline5 := time.Now().Add(2 * time.Second)
+	for {
+		var ok bool
+		got4, ok = windowPixels(conn.lib, tgt.Display, tgt.Window, newW, newH)
+		if ok && frameEquals(got4, img5) {
+			break
+		}
+		if time.Now().After(deadline5) {
+			if got4 != nil {
+				t.Logf("阶段4窗口读回 @左半(%d,%d): 窗口=%v 期望=橙",
+					newW/4, newH/2, got4.RGBAAt(newW/4, newH/2))
+				t.Logf("阶段4窗口读回 @右半(%d,%d): 窗口=%v 期望=黑",
+					newW-newW/4, newH/2, got4.RGBAAt(newW-newW/4, newH/2))
+			}
+			t.Fatalf("降级后真窗口像素比对超时 (2s): ok=%v —— swapBroken 后续帧没有经 CPU blit 真上屏, 窗口冻在陈旧帧", ok)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !frameEquals(got4, img5) {
+		t.Fatalf("降级后真窗口像素不一致 (整帧见失败输出) —— 后续帧未持续出图")
+	}
 }
 
 // frameEquals 整帧逐像素相等 (RGBAAt, 含边界内全部点)。

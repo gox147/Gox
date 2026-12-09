@@ -893,3 +893,34 @@ swapBroken 置位后连发 3 帧（全帧×2 + 脏区×1），逐帧断言 inner
 （三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），
 属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。
 B 路径按 C 路径拍板口径未触碰。
+
+## 2026-12-10 第五窗口（04:00）—— A 路径接线硬化收尾：swapBroken 永久降级的真窗口 e2e 钉住（阶段 4）
+
+缺口（本窗口补钉，纯测试，零生产代码改动）：4b80e27 修复的「swapBroken 置位后
+每帧整帧委托 inner」此前只有**伪 inner 单测**（TestSwapchainBrokenFallback 钉
+委托语义：帧数/帧缓冲同一/脏区无损）——真窗口像素层从未验证过「降级后窗口仍
+持续出图」。若降级后续帧偷偷走离屏渲染 + 空 present，单测抓不到（伪 inner 照
+样被委托），只有真窗口 XGetImage 能抓。
+
+补钉：`gfx/gpu/swapchain_x11_e2e_test.go` 新增 e2e 阶段 4 —— 与 acquireSwap
+失败分支完全等价注入（同包置 `s.swapBroken = true` + `degradeSwapchain()`），
+断言降级后 `PresentsToWindow()` 仍 true（swapBroken 语义是「每帧委托 inner」
+而非拆 swapchain），随后连推两帧**内容互换**的不透明整帧（左橙右黑 ↔ 左黑右
+橙，互换设计排除「读到降级前残留」的蒙混），XGetImage 逐像素比对必须等于帧 2。
+
+验证（环境口径：Linux x86_64 4 核沙箱，无 GPU 硬件，go1.26.2，Xvfb + wgpu-
+software 适配器 —— 全部为兜底口径：不进闸门、不对外）：
+- `go vet ./gfx/...` + `go vet -tags gpu ./gfx/gpu` 双轨干净；
+- `GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1` 全绿
+  （26 组件快照 A/B 零差异、像素精确、swapchain gate、swapBroken 委托单测）；
+- `TestSwapchainX11WindowE2E` PASS，独立进程连跑 5/5 全绿（阶段 1~4 全覆盖）；
+- 首跑曾 FAIL，根因是**测试自身帧构造缺陷**（帧缓冲半帧留 alpha=0 透明黑，
+  XGetImage 读回窗口像素恒不透明）—— 已改为两半全填不透明实色（与阶段 1~3
+  整帧铺满同款纪律），非生产代码回归；
+- 交叉编译抽检：windows/amd64（`-tags gpu`）、darwin/amd64（`-tags gpu,
+  nofakecgo`）编译期 ok（CGO_ENABLED=0）。
+
+诚实口径：本窗口为测试钉住（接线硬化收尾），无性能数字、无生产代码改动；A
+路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、
+darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，不
+声称 A 路径完成。B 路径按 C 路径拍板口径未触碰。
