@@ -4182,3 +4182,116 @@ GOX_OPCODE_PROFILE=1 GOX_OPCODE_PROFILE_TOP=0 \
    这正是 fib 不能代表 GUI 应用的原因）。
 2. 有了份额表再动 `LOAD`/`CONST` 的取指路径（`ReadOpcode/ReadOperand` 是两条独立
    解码，合并成一次读是一条候选），改完用同一套 A/B 卡片验收。
+
+### 12.34 T3-5 第三十批：给 mount.enter 之前那段立尺子 —— 顺手证明 §12.32 的「首帧总量」不是引擎的数（2026-12-09 夜批）
+
+§12.32 末尾留了两个靶子：`NoteSurfaceCreated` 的密度解析（36.6µs）与「首帧总量那 ~19ms」。
+后者一直只有一个总数：`mount.enter` 之前有**读文件 / 编译 / 装全局 / 执行入口**四件事，
+却没有任何采样点能说清谁占多少。本批先把这段拆开 —— 拆完发现它压根不该按"引擎成本"记。
+
+#### 12.34.1 尺子：五个点，编译期零成本
+
+`vm` 包新增 `SetPhaseHook(func(string))`（`vm/phasehook.go`），在入口求值的关键边界上报时刻；
+CLI 边界在 `GOX_STARTUP_PHASE` 打开时把它接到 `gfx.PhaseTrace`（同一个零点、同一个输出流，
+因此与 `x11.*` / `frame.*` 能并排看）。默认钩子是 nil，`phaseMark` 内联后只剩一次 nil 判断。
+
+| 采样点 | 含义 |
+|---|---|
+| `cli.assets_done` | 内建资源装载完，准备读脚本 |
+| `script.read_done` | `os.ReadFile` 返回 |
+| `script.compile_done` | 词法/语法/字节码完成（**含静态 import 的模块解析**） |
+| `stdlib.globals_done` | `SetupGlobals` 返回 |
+| `vm.ready` | 入口帧装好，即将执行 |
+| `script.exec_done` | 入口脚本执行完毕（随后进消息泵） |
+
+```bash
+go build -trimpath -ldflags="-buildid=" -o /tmp/gox-ruler ./cmd/gox
+DISPLAY=:98 GOX_STARTUP_PHASE=1 /tmp/gox-ruler scripts/bench/coldstart_gui.js
+```
+
+#### 12.34.2 分段表：同一二进制、两种口径（各 12 轮中位，ms）
+
+| 采样点 | 有 `DISPLAY`（Xvfb :98） | 无 `DISPLAY` |
+|---|---:|---:|
+| `cli.assets_done` | 0.146 | 0.108 |
+| `script.read_done` | 0.198 | 0.149 |
+| `script.compile_done` | **13.082** | **0.309** |
+| `stdlib.globals_done` | 13.564 | 0.667 |
+| `vm.ready` | 13.584 | 0.681 |
+| `mount.enter` | 13.633 | 0.716 |
+| `mount.create_done` | 14.203 | —（无显示，建窗失败） |
+| `frame.present_done` | 15.553 | — |
+| `mount.first_frame_done` | **15.554** | — |
+
+读法：**同一个二进制、同一份脚本**，唯一差别是有没有 `DISPLAY`。
+`read → compile` 这一段从 **0.16ms 变成 12.88ms**；其余各段两侧一致（globals 0.36~0.48ms、
+`vm.ready→mount.enter` 0.02~0.05ms、`mount.enter→首帧` 1.92ms）。
+
+#### 12.34.3 那 12.9ms 是 X 的首次握手，不是引擎
+
+`gx/gfx` 的静态 import 会触发显示连接预热（§12.18），所以这一次握手恰好落在
+"编译段"里。三组对照把它钉死：
+
+| 对照 | 结果 | 说明 |
+|---|---|---|
+| 二十行 `xgb.NewConn()` 独立程序（与 gox 无关） | 进程内**首连** 13.4~14.8ms，同进程第二/三次 40~190µs；**空闲后第一个进程** 224µs | 双峰与客户端代码无关 |
+| 纯 CPU 自旋程序（同机 6 次） | 12.7~13.0ms，无第一/后续差异 | 排除 CPU 配额节流 |
+| 无 `DISPLAY` 跑同一脚本 | 整段前导 0.716ms | 排除引擎侧 |
+
+所以：本机 Xvfb 对"每个进程的首次握手"存在 **0.2ms / 14ms 双峰**（何时落在哪一侧取决于
+上一次连接的间隔）。这是**测得环境**的属性，不是 Gox 的属性。
+
+#### 12.34.4 直接后果：`total` 不能当 A/B 判定指标（回溯解释 §12.32）
+
+§12.32 的 A/B 里 `total` 两次结论相反（−8.7%，9/15 vs +17.6%，5/15），而 `keymap`/`create`
+两段稳定为 −43.9% / −9.5% —— 现在有了解释：`total` 的方差主要来自这段与改动无关的
+X 握手抖动（13ms 量级），它把 1ms 量级的改动淹掉了。
+
+**口径修正**：冷启动 A/B 只认 `keymap` / `props` / `create` 这类**段内数字**与往返**条数**；
+`total` 只在报告里作为"用户体感"参考值出现，不参与胜负判定。回看 §12.32.4 的判定表，
+三段的结论不需要改，需要改的是当时对 `total` "分不出"的困惑 —— 它不是分辨率不够，是指标选错了。
+
+#### 12.34.5 三个被数字否掉的候选（都是 §12.33.5 点名的方向）
+
+同机交替 16 轮，`scripts/bench/fib28.js`，基线 = `1222149` 干净树构建，两侧同为
+`-trimpath -ldflags="-buildid="`。A/A 对照：**+0.73%（5/16）**，即本机噪声底 ≈ ±1%。
+
+| 候选 | 中位差 | 胜轮 | 判定 |
+|---|---:|---:|---|
+| 取指融合：`ins[pc:pc+3:pc+3]` 一次判界取代 `ReadOpcode+ReadOperand` | **+13.38%** | 0/16 | 否 |
+| 去掉主循环每指令 3 次 `dbg*` store（诊断改为 panic 时现算） | **+3.96%** | 1/16 | 否 |
+| 循环头提升 `ins := frame.Instructions` | **+2.61%** | 1/16 | 否 |
+| 布局对照：多加一个**从未被调用**的函数文件 | +1.34% | 2/12 | 噪声标定 |
+| 本批尺子本身（`vm` 钩子 + 采样点） | −0.70% | 11/16 | 中性（在噪声底内） |
+
+三条否掉的候选都不是"写错了"：`fetchOp` 已确认可内联、且 BCE 报告只剩**一次**切片判界
+（`Found IsSliceInBounds`），理论上更短，实测却慢 13%。与 §12.26.4 的结论一致 ——
+**这个循环的耗时由工具链的寄存器分配与代码布局决定，源码层面的"更少指令"不保证更快**；
+任何改动都必须过同机 A/B，并且先跑 A/A 标定噪声底。三个候选的补丁与 JSON 留在
+`bench-results/`（`t3-4-batch30-*`），复现命令见 12.34.6。
+
+#### 12.34.6 复现
+
+```bash
+# 尺子（需要 Xvfb；本机 :98）
+Xvfb :98 -screen 0 1024x768x24 &
+DISPLAY=:98 GOX_STARTUP_PHASE=1 /tmp/gox-ruler scripts/bench/coldstart_gui.js   # 含 X 首连
+DISPLAY= GOX_STARTUP_PHASE=1 /tmp/gox-ruler scripts/bench/coldstart_gui.js       # 纯引擎段
+
+# 闸门（采样点名字与顺序是契约）
+go test ./vm/ -run 'TestPhaseHook' -count=1 -v
+
+# A/B（交替、逐轮比胜负；先跑 A/A 标噪声底）
+cp /tmp/gox-b0 /tmp/gox-b0c
+python3 scripts/bench/ab_alternate.py --rounds 16 --label aa   /tmp/gox-b0 /tmp/gox-b0c
+python3 scripts/bench/ab_alternate.py --rounds 16 --label cand /tmp/gox-b0 /tmp/gox-cand
+```
+
+#### 12.34.7 下一批
+
+1. **别再用 `total` 当冷启动指标**；要谈用户体感就单独跑 `scripts/coldstart.sh` 的进程墙钟，
+   并在报告里注明是否含 X 首连。
+2. 引擎侧前导已到 **0.72ms**（读 0.05 + 编译 0.16 + 装全局 0.36 + 装帧 0.02）：
+   `SetupGlobals` 仍是最大一块（0.36ms），但它前面五批已连砍三次，收益递减。
+3. 引擎热点线（§12.33）该换靶子：fib 上 `LOAD`+`CONST` 占 36% 但**取指路径已验证没有免费午餐**
+   （12.34.5 第一条），下一步应按 §12.33.5 补属性访问/调用密集负载，先看 `GET_PROP` 份额再动手。

@@ -1,0 +1,19 @@
+{
+  "label": "ab-nofetch",
+  "script": "scripts/bench/fib28.js",
+  "rounds": 12,
+  "bins": {
+    "/tmp/gox-b0": {
+      "median_ms": 140.467,
+      "min_ms": 137.307,
+      "p25_ms": 138.794
+    },
+    "/tmp/gox-v0b": {
+      "median_ms": 142.347,
+      "min_ms": 140.706,
+      "p25_ms": 141.611,
+      "wins_vs_ref": "2/12",
+      "delta_pct_vs_ref": 1.34
+    }
+  }
+}
