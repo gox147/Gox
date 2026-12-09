@@ -105,6 +105,28 @@ jobs:
           pattern: test262-results-*
           path: results
           merge-multiple: true
+      # [T3-4 第三十二批 · PR #29 实测踩的坑] 文件名对不上：
+      #   上游 `upload-artifact` 的 name 是 `test262-results-${{ matrix.suite }}`，
+      #   suite 取值为 `built-ins`（带连字符）；而下面闸门读的是
+      #   `results/test262-results-builtins.json`（不带连字符）。产物下载成功后
+      #   这一行仍报 `No such file or directory`，exit 2 让整个合并地板红 ——
+      #   与合规率无关，也与本 PR 改动无关。
+      #
+      #   这里不改闸门参数（另一处 built-ins 单套件步骤用的是同一套命名，
+      #   改晚了容易顾此失彼），而是下载后统一归一再交给闸门：
+      #   找到 `*-built-ins.json` 就复制成 `*-builtins.json`（已存在则跳过）。
+      - name: 归一化产物文件名（built-ins → builtins）
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for f in results/*-built-ins.json; do
+            dst="${f/-built-ins.json/-builtins.json}"
+            if [ "$f" != "$dst" ] && [ ! -e "$dst" ]; then
+              cp "$f" "$dst"
+              echo "归一化 $f -> $dst"
+            fi
+          done
+          ls -1 results/
       - name: 全量合并地板闸门
         if: ${{ !inputs.refresh_baseline }}
         run: |
