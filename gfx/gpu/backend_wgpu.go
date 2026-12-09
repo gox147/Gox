@@ -511,6 +511,15 @@ func (s *Surface) ShowRegions(img *image.RGBA, rects []image.Rectangle) {
 	if w <= 0 || h <= 0 {
 		return
 	}
+	// 运行期永久降级 (swapBroken): 之后每一帧都整帧委托 inner (CPU blit),
+	// 不许走离屏渲染 + 空 present 把真窗口冻在陈旧帧上 —— 「降级而非失败,
+	// 窗口不许因为 GPU 疯掉而停更」的承诺覆盖的是后续所有帧, 不止失效
+	// 当帧 (失效当帧的委托在下方 acquireSwap 失败分支里)。放在
+	// ensureTargets 之前: 降级帧不再需要任何 GPU 目标纹理。
+	if s.swapBroken && s.inner != nil {
+		s.inner.ShowRegions(img, rects)
+		return
+	}
 	if err := s.ensureTargets(w, h); err != nil {
 		return // 尺寸异常时静默跳过本帧 (与平台后端对 closed 的处理同风格)
 	}

@@ -859,3 +859,37 @@ InternAtom 流水化、键盘映射惰性化 —— 触及 gfx/x11，需复验�
 闸门、不对外，不构成硬件成果。A 路径剩余真机项不变（三平台真机
 audit+bench、swapchain 真机点亮对照数字），属 G-1 硬件覆盖三项，需
 GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。B 路径按 C 路径拍板口径未触碰。
+
+## 2026-12-10 第四窗口（00:00）—— A 路径接线硬化：swapBroken 运行期永久降级的后续帧真回退 CPU blit（补洞 + 测试钉住）
+
+缺口（本轮修复）：`ShowRegions` 里 swapBroken 置位后只有**失效当帧**在 acquireSwap
+失败分支里委托 inner；后续帧因 `wgpuSurf != nil && !swapBroken` 恒为假，走**离屏
+渲染 + 空 present** —— 真窗口从降级那一刻起冻在陈旧帧上（x11/win32 无
+NativeWindowCommit 收拾载体，连"恢复原载体"都没有），违反「降级而非失败、窗口
+不许因为 GPU 疯掉而停更」铁律。x11 e2e 阶段 3 的断言（resize 后仍
+PresentsToWindow=true）只拦"不该降级时降级"，拦不住"该降级后持续出图"。
+
+修复：`gfx/gpu/backend_wgpu.go` `ShowRegions` 在 `ensureTargets` 之前增加
+swapBroken 早退分支 —— 降级后每一帧整帧委托 `inner.ShowRegions(img, rects)`
+（CPU blit），脏区原样交回；降级帧不再需要任何 GPU 目标纹理。
+
+测试：`gfx/gpu/commit_gate_test.go` 新增 `TestSwapchainBrokenFallback`：
+swapBroken 置位后连发 3 帧（全帧×2 + 脏区×1），逐帧断言 inner 恰好被委托、
+帧缓冲指针同一、脏区信息无损。
+
+验证（环境口径：Linux x86_64 4 核沙箱，无 GPU 硬件，go1.26.2 —— 全部为兜底
+口径：不进闸门、不对外）：
+- `go vet` 默认轨 + `-tags gpu` 双轨干净；`go build ./gfx/...` 干净；
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu -count=1` 全包绿
+  （swapchain gate / 两段式提交 / 像素精确 / 26 组件快照 A/B / x11 e2e 未触碰）；
+- 26 组件 CPU vs GPU 快照 A/B（`TestGPUSnapshotAB26`，软件适配器兜底口径）PASS，
+  抽样差异像素 0 —— Prism 视觉一致性零退化（G-4 闸门未触碰）；
+- `GOX_GPU_X11_E2E=1 xvfb-run ... -run TestSwapchainX11WindowE2E` PASS（Xvfb +
+  软件适配器，真窗口建链 + XGetImage 逐点比对，resize 分支复绿）；
+- 交叉编译抽检：windows/amd64（`-tags gpu`）、darwin/amd64（`-tags gpu,nofakecgo`）
+  编译期 ok（CGO_ENABLED=0）。
+
+诚实口径：本窗口为接线硬化 + 测试钉住，无性能数字；A 路径剩余真机项不变
+（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），
+属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。
+B 路径按 C 路径拍板口径未触碰。
