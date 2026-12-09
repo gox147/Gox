@@ -814,3 +814,48 @@ Present 后仍须 PresentsToWindow=true（不许重配炸了走永久降级）�
 诚实口径：A 路径剩余（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin
 运行时语义）仍是硬件覆盖项，需 GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。
 B 路径（字形图集等）按 C 路径拍板口径未触碰。
+
+## 2026-12-09 第三窗口（20:07）—— 漂移复跑核销（基线 d545f7a → 60895e6，9 笔漂移，Linux x86_64 32 核沙箱，无 GPU 硬件 —— 全部为兜底口径：不进闸门、不对外）
+
+### 漂移面
+
+main 自上次核销 d545f7a（2026-12-09 04:00 窗口）漂移 9 笔至 60895e6（0.29.0）：
+44a8d1e（gpu/e2e resize 补钉，本已自带验证）、4ca653c / a14a287（T3-5 启动性能：
+InternAtom 流水化、键盘映射惰性化 —— 触及 gfx/x11，需复验）、1222149 / 8c12ef3 /
+4b0b6bc（T3-4 vm 侧与文档）、0faab64 / 8afa94e（buildinfo / 跑批产物）、60895e6
+（版本号同步）。本窗口为纯核销运行，不改任何 Go 渲染代码。
+
+### 三轨复跑（gpu-track-audit.sh）
+
+| 轨 | BackendKind | Backend | 结论 |
+|---|---|---|---|
+| nogpu | none | none | 恒 ErrNotBuilt，CPU blit |
+| wgpu | software | wgpu-software | 无硬件兜底口径：不进闸门、不对外 |
+| cgo | none | cgo | 骨架阶段恒 ErrNotBuilt |
+
+与 11-08 ~ 12-09 04:00 基线逐项一致，无漂移。
+
+### 回归与交叉编译矩阵
+
+- `go test ./gfx/...`（nogpu 轨全包）零失败（gfx 包 415s 长跑在内全部 ok）；
+  `go test -tags gpu ./gfx/gpu ./gfx/x11`（wgpu 轨）均绿。
+- `--xcompile` 矩阵（CGO_ENABLED=0）：windows/amd64+arm64、linux/amd64+arm64
+  （`-tags gpu`）、darwin/amd64+arm64（`-tags gpu,nofakecgo`）共 6 目标全 `ok`；
+  js/wasm 维持已知不支持（wgpu hal/allbackends 无 wasm 构建），诚实输出。
+
+### 视觉与 e2e 闸门（Xvfb + wgpu-software，兜底口径）
+
+- `TestGPUSnapshotAB26` PASS（阈值 0）—— Prism 视觉一致性零退化；
+- `TestGPUPresentPixelExact` PASS：差异像素 0 / 120000（软件适配器兜底口径）；
+- `TestSwapchainGate` PASS（降级 gate 语义全绿）；
+- `TestSwapchainX11WindowE2E` PASS（`GOX_GPU_X11_E2E=1` + xvfb-run 独立进程，
+  真窗口建链 + XGetImage 逐点比对）—— 44a8d1e 补钉的 resize 分支核销复绿。
+  补充口径记录：该测试 skip 条件需 `GOX_GPU_X11_E2E=1` 环境变量 + 独立进程，
+  同进程常规跑批恒 SKIP 属设计语义，非遗漏。
+
+### 诚实口径
+
+本窗口全部数字为无硬件兜底口径（Linux x86_64 沙箱，wgpu-software），不进
+闸门、不对外，不构成硬件成果。A 路径剩余真机项不变（三平台真机
+audit+bench、swapchain 真机点亮对照数字），属 G-1 硬件覆盖三项，需
+GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。B 路径按 C 路径拍板口径未触碰。
