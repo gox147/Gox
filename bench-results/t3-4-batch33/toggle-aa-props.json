@@ -1,0 +1,14 @@
+{
+  "tool": "ab_swapped.py",
+  "script": "props_hot.js",
+  "a": "/tmp/ab/base",
+  "b": "/tmp/ab/base-again",
+  "rounds": 10,
+  "env": "GOX_SUPERINSN=1",
+  "delta_ab_pct": 0.88,
+  "delta_ba_pct": -0.41,
+  "delta_mean_pct": 0.24,
+  "b_faster_rounds": "9/20",
+  "note": "开关开到两侧的 A/A",
+  "generated_at": "2026-12-09T20:25:22Z"
+}

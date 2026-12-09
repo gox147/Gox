@@ -79,6 +79,10 @@ type surface struct {
 	// keyNamesReady 表示表已建过 (含"建失败, 表为空"的终态)。原子读: 没有按键
 	// 的帧不碰锁; 失败也置位, 否则每次按键都白付一次必然失败的往返。
 	keyNamesReady atomic.Bool
+	// randrProbed 是"这条连接能不能用 RANDR"的结论 (T3-5 第三十一批)。
+	// 挂在 surface 上而不是包级 map: 结论只对这条连接有效, 窗口关掉就该跟它
+	// 一起消失 —— 见 display.go 的 ensureRandr。
+	randrProbed randrProbe
 
 	mu     sync.Mutex
 	closed bool
@@ -161,6 +165,9 @@ func newSurface(cfg gfx.WindowConfig) (gfx.Surface, error) {
 		w:      w, h: h,
 		keyConn: conn, // 首次按键时 ensureKeymap 补建键名表用
 	}
+	// T3-5 第三十一批: 连接 → surface 反查 (ensureRandr 拿到的是连接, DisplayOf
+	// 拿到的是 surface)。生命周期与连接绑定, markClosed 里退订。
+	surfacesByConn.Store(conn, s)
 
 	// 标题 (WM_NAME)
 	xproto.ChangeProperty(conn, xproto.PropModeReplace, win, xproto.AtomWmName,
@@ -619,8 +626,12 @@ var _ interface {
 // markClosed 关闭标记 (连接已不可用)。
 func (s *surface) markClosed() {
 	s.mu.Lock()
+	already := s.closed
 	s.closed = true
 	s.mu.Unlock()
+	if !already {
+		randrProbed.drop(s.conn)
+	}
 }
 
 // translate 把 X 事件翻译为 gfx.Event; 返回 false 表示应关闭。

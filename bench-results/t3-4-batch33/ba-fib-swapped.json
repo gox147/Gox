@@ -1,0 +1,12 @@
+{
+  "tool": "ab_swapped.py",
+  "script": "fib28.js",
+  "a": "/tmp/ab/cand",
+  "b": "/tmp/ab/base",
+  "rounds": 10,
+  "delta_ab_pct": -0.86,
+  "delta_ba_pct": 1.17,
+  "delta_mean_pct": 0.16,
+  "b_faster_rounds": "6/20",
+  "generated_at": "2026-12-09T20:25:22Z"
+}

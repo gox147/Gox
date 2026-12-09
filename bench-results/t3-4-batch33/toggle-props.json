@@ -1,0 +1,10 @@
+{
+  "tool": "ab_swapped",
+  "script": "props_hot.js",
+  "a": "/tmp/ab/base (关)",
+  "b": "/tmp/ab/base (开)",
+  "rounds": 10,
+  "delta_mean_pct": -1.6,
+  "b_faster_rounds": "16/20",
+  "generated_at": "2026-12-09T20:25:22Z"
+}

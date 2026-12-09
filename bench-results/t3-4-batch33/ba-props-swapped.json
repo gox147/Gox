@@ -1,0 +1,13 @@
+{
+  "tool": "ab_swapped.py",
+  "script": "props_hot.js",
+  "a": "/tmp/ab/cand",
+  "b": "/tmp/ab/base",
+  "rounds": 8,
+  "delta_ab_pct": -3.27,
+  "delta_ba_pct": -2.25,
+  "delta_mean_pct": -2.76,
+  "b_faster_rounds": "11/16",
+  "note": "角色互换",
+  "generated_at": "2026-12-09T20:25:22Z"
+}

@@ -1,0 +1,14 @@
+{
+  "tool": "ab_swapped.py",
+  "script": "calls_hot.js",
+  "a": "/tmp/ab/base",
+  "b": "/tmp/ab/base-again",
+  "rounds": 10,
+  "env": "GOX_SUPERINSN=1",
+  "delta_ab_pct": 3.23,
+  "delta_ba_pct": 2.47,
+  "delta_mean_pct": 2.85,
+  "b_faster_rounds": "2/20",
+  "note": "calls_hot 的 A/A 噪声底 2.85% —— 该负载无判 3% 能力",
+  "generated_at": "2026-12-09T20:25:22Z"
+}

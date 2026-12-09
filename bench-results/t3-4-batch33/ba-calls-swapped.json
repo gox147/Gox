@@ -1,0 +1,13 @@
+{
+  "tool": "ab_swapped.py",
+  "script": "calls_hot.js",
+  "a": "/tmp/ab/cand",
+  "b": "/tmp/ab/base",
+  "rounds": 8,
+  "delta_ab_pct": 3.53,
+  "delta_ba_pct": 2.34,
+  "delta_mean_pct": 2.93,
+  "b_faster_rounds": "2/16",
+  "note": "符号翻转 ⇒ 噪声",
+  "generated_at": "2026-12-09T20:25:22Z"
+}

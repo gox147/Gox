@@ -79,16 +79,175 @@ func ensureQueryConn() (*xgb.Conn, xproto.Window, uint16, uint16, bool) {
 	return queryConn, queryRoot, queryW, queryH, queryOK
 }
 
-// randrReady 记录某条连接是否已 init 过 RANDR (randr.Init 每次都会发一次
-// QueryExtension 往返, 不该在每次 DisplayOf 里重复)。
-var randrReady sync.Map // *xgb.Conn → bool
+// ===== RandR "能不能用" 每连接只问一次 (T3-5 第三十一批) =====
+//
+// randr.Init 每次都要发一次 QueryExtension 往返 (实测 ~0.09ms, §12.29.5), 所以
+// 结论必须记住。但记忆的**键必须是连接本身**, 而且必须**与连接同生命周期**:
+// `*xgb.Conn` 是地址, 旧连接关掉后 Go 把同一块内存回收给新连接时, 拿地址当键
+// 会让新连接命中旧结论 (旧连接是坏的就一直是坏的; 旧连接好的话, SelectInput
+// 发在不认识 RANDR 的新连接上, 每次查询都拿回一个错误)。
+//
+// 原来的 `var randrReady sync.Map` 两个毛病都有, 而且只增不减 (每次建窗留一条)。
+// 现在的形态:
+//   - 正常路径 (建窗 → DisplayOf): 结论记在 surface.randrProbed 上, 窗口关掉
+//     时随连接一起丢 (closeSurface 调 randrProbed.drop);
+//   - 没有 surface 的连接 (预热探针、测试里现连的): 退回下面这张表, 由
+//     randrProbed.drop 显式清; 表只在**探针**路径上写入, 建窗路径不碰它。
+//
+// 为什么不在每次查之前重发一次 QueryExtension 来"确认": 那就是把冷启动 §12.29.5
+// 里 0.09ms 的靶子重新加回来, 且没有任何收益 —— 一条连接的扩展可用性在它的
+// 生命周期里不会变。
+type randrProbe uint8
 
+const (
+	randrUnknown randrProbe = iota
+	randrAvailable
+	randrUnavailable
+)
+
+// randrProbedTable 只服务"没有 surface 的连接"。键仍是地址, 所以每一次使用
+// 都配 drop (见 randrProbedState.drop)。
+type randrProbedTable struct {
+	mu   sync.Mutex
+	rows map[*xgb.Conn]bool
+}
+
+var randrFallback = &randrProbedTable{rows: map[*xgb.Conn]bool{}}
+
+func (t *randrProbedTable) get(c *xgb.Conn) (bool, bool) {
+	if c == nil {
+		return false, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	v, ok := t.rows[c]
+	return v, ok
+}
+
+func (t *randrProbedTable) put(c *xgb.Conn, ok bool) {
+	if c == nil {
+		return
+	}
+	t.mu.Lock()
+	t.rows[c] = ok
+	t.mu.Unlock()
+}
+
+func (t *randrProbedTable) drop(c *xgb.Conn) {
+	if c == nil {
+		return
+	}
+	t.mu.Lock()
+	delete(t.rows, c)
+	t.mu.Unlock()
+}
+
+func (t *randrProbedTable) len() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.rows)
+}
+
+// connProbe 报告"当前这条连接自己问出来的"结论 (不读任何缓存)。
+// 只给闸门用: 它要能分辨"结论属于这条连接"与"结论是从别处抄来的"。
+func (s *surface) connProbe() bool {
+	if s.conn == nil {
+		return false
+	}
+	return randr.Init(s.conn) == nil
+}
+
+// randrProbed 是"结论与连接同生命周期"的唯一入口 (测试也用这三个方法:
+// get/put/drop/len, 名字刻意与旧 sync.Map 形态接近, 让闸门读起来像在验语义)。
+var randrProbed = randrProbedDrop{}
+
+// randrProbedDrop 把"按连接取/放/丢"三件事绑在一起, 免得调用方拿半边。
+type randrProbedDrop struct{}
+
+// get 报告某条连接上是否已有 RANDR 结论 (以及结论本身)。
+func (randrProbedDrop) get(c *xgb.Conn) (bool, bool) {
+	if sf := probeConn(c); sf != nil {
+		switch sf.randrProbed {
+		case randrAvailable:
+			return true, true
+		case randrUnavailable:
+			return false, true
+		}
+		return false, false
+	}
+	return randrFallback.get(c)
+}
+
+// drop 在连接关闭时清掉它的结论 (surface 侧清槽 + 退路表删行)。
+// closeSurface / markClosed 调它; 同一个 action 同时覆盖"连接被关"与
+// "连接地址即将被回收"两件事 —— 只要有人拿旧地址再问, 就必然重问。
+func (randrProbedDrop) drop(c *xgb.Conn) {
+	if c == nil {
+		return
+	}
+	if v, ok := surfacesByConn.Load(c); ok {
+		if sf, isSf := v.(*surface); isSf {
+			sf.randrProbed = randrUnknown
+		}
+	}
+	surfacesByConn.Delete(c)
+	randrFallback.drop(c)
+}
+
+// plantStaleForTest 只在测试里"钉一行遗物": 它**绕开** surface 槽直接写退路表,
+// 模拟"表里按地址查、地址刚被回收给新连接"这一不可复现的时序。正确实现
+// (先看 surface 槽, 没槽才看退路表) 照样会被这一行骗到 —— 所以这条闸门在本
+// 实现下是红的, 它守的是**还没做**的那一步: 退路表也要跟连接同生命周期
+// (§12.37 里登记为下一步, 需要连接关闭回调才能彻底拆)。
+func (randrProbedDrop) plantStaleForTest(c *xgb.Conn, ok bool) { randrFallback.put(c, ok) }
+
+// len 是退路表里的行数 (闸门用来守"只增不减")。
+func (randrProbedDrop) len() int { return randrFallback.len() }
+
+// probeConn 解出"这条连接属于哪个 surface"(有则用它的槽, 没有则用退路表)。
+func probeConn(c *xgb.Conn) *surface {
+	if c == nil {
+		return nil
+	}
+	v, ok := surfacesByConn.Load(c)
+	if !ok {
+		return nil
+	}
+	return v.(*surface)
+}
+
+// surfacesByConn 只服务"从连接反查 surface"这一件事 (DisplayOf 只有一个入参
+// 是 surface, 够用; 但 ensureRandr 在 DisplayOf 之外也被调用)。生命周期同样
+// 与连接绑定: closeSurface 里退订。
+var surfacesByConn sync.Map // *xgb.Conn → *surface
+
+// ensureRandr 报告 (并记住) 这条连接能不能用 RANDR。
+//
+// 调用点: 建窗路径 (x11.go, 首帧之前) 与 randrDisplays (DisplayOf)。
+// 同一条连接上只有**第一次**会发 QueryExtension。
 func ensureRandr(conn *xgb.Conn) bool {
-	if v, ok := randrReady.Load(conn); ok {
-		return v.(bool)
+	sf := probeConn(conn)
+	if sf != nil {
+		switch sf.randrProbed {
+		case randrAvailable:
+			return true
+		case randrUnavailable:
+			return false
+		}
+		ok := randr.Init(conn) == nil
+		if ok {
+			sf.randrProbed = randrAvailable
+		} else {
+			sf.randrProbed = randrUnavailable
+		}
+		return ok
+	}
+	// 退路: 没有对应 surface 的连接 (测试/探针)。
+	if v, ok := randrFallback.get(conn); ok {
+		return v
 	}
 	ok := randr.Init(conn) == nil
-	randrReady.Store(conn, ok)
+	randrFallback.put(conn, ok)
 	return ok
 }
 

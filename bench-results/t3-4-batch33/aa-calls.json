@@ -1,0 +1,12 @@
+{
+  "tool": "ab_swapped.py",
+  "script": "calls_hot.js",
+  "a": "/tmp/ab/base",
+  "b": "/tmp/ab/base-copy",
+  "rounds": 8,
+  "a_median": 1026.2,
+  "b_median": 1010.6,
+  "delta_mean_pct": -2.08,
+  "note": "A/A 噪声底",
+  "generated_at": "2026-12-09T20:25:22Z"
+}

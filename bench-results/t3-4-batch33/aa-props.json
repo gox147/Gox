@@ -1,0 +1,12 @@
+{
+  "tool": "ab_swapped.py",
+  "script": "props_hot.js",
+  "a": "/tmp/ab/base",
+  "b": "/tmp/ab/base-copy",
+  "rounds": 8,
+  "a_median": 3731.3,
+  "b_median": 3582.3,
+  "delta_mean_pct": -3.84,
+  "note": "A/A 噪声底 (同一二进制两份)",
+  "generated_at": "2026-12-09T20:25:22Z"
+}

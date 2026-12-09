@@ -4489,3 +4489,179 @@ python3 scripts/bench/ab_swapped.py /tmp/sz/spin_n.js /tmp/gox-sic /tmp/gox-base
    否则任何 calls 类结论都会被它吃掉。
 3. 属性/调用线的真正瓶颈是搬运指令（47.6% / 27.5%），下一步应评估"超指令融合"
    （`LOAD_GLOBAL+DUP+GET_PROP` 这类固定三元组），而不是继续在单条 opcode 上找。
+
+### 12.37 T3-4 第三十三批：超指令「存储自消配对 POP」—— 闸门立起来、默认仍关着（2026-12-10 夜批，执行窗口 04:00）
+
+§12.36.8 第 3 条点名的方向是"超指令融合"。本批只做了**最小、可判**的那一格：
+`存储指令 + 紧邻的配对 POP`（`DUP → STORE_xxx → POP` 的收尾）。结论先说：
+
+- **闸门立住了**：`vm/superinsn_gate_test.go` 10 组语料 + 变异自检（故意少做一次
+  TDZ 检查的形态必须被判红）；
+- **数字分不出**：开/关旋钮的同机角色对调 A/B，props_hot −1.6%、calls_hot −0.2%，
+  而**同一份二进制开旋钮的 A/A 自己就能测出 +2.85%** —— 噪声比效应大，不出数；
+- **因此默认关闭**（`GOX_SUPERINSN=1` 才打开），不进默认路径。
+
+#### 12.37.1 为什么选这一格，而不是 `LOAD_GLOBAL+DUP+GET_PROP`
+
+那一组三元组跨了**属性查找**（getter、代理、原型链、`this` 绑定），语义面比栈搬运
+大一个量级，而 §12.35.1 的份额表说得很清楚：属性查找本身只占 5.78%，量在搬运上。
+`存储 + 配对 POP` 这一格只碰"这次存储有没有改栈顶"一个判断，判断不了就退回逐条执行，
+最坏情况与改前等价 —— 这是"可以先用闸门守住、再用数字谈收益"的最小形态。
+
+#### 12.37.2 实现（三处，形态一致）
+
+```go
+pairNext := superInsnOn && bytecode.IsPairedStorePop(frame.Instructions, frame.PC)
+… // 原有写入语义，一行未动
+if pairNext && vm.pairOk(val) {          // 写入后栈顶仍是留的那份副本
+    vm.stack.Pop()
+    frame.PC += bytecode.InstructionSize // 跨过那条 POP
+}
+```
+
+- `bytecode.IsPairedStorePop`（新文件 `bytecode/pairs.go`）：判"紧邻 + 配对 POP 不是
+  任何跳转的落点"（`ContainsJumpTarget` 线性扫一遍该函数体，调用点在编译产物的固定
+  几处，不在热循环里）；
+- `vm.pairOk`：写入后 `Peek()` 与留副本做**接口比较**（Identity），不是 `Inspect`——
+  访问器 setter、内建副作用只要改了绑定，这里必然不相等，自动退回逐条执行；
+- 三处接线：`OP_STORE_GLOBAL` / `OP_STORE_LEXICAL` / `OP_STORE_LEXICAL_GLOBAL`。
+  把 §12.35.3 被否掉的"跳过 TDZ 检查"原样留在原路径上 —— **省的是 POP，不是检查**。
+
+命中率（`bcdump` 口径，两负载的函数体）：props_hot 5/7、calls_hot 4/6、fib28 2/3。
+
+#### 12.37.3 闸门（先红后绿）
+
+`vm/superinsn_gate_test.go`：同一段脚本开/关旋钮，**stdout 与错误文本逐字节相同**。
+两侧都是**同一棵源码**编出来的同一个二进制，开关由环境变量 `GOX_SUPERINSN` 控制 ——
+这样 A/B 的差异只剩"旋钮"本身，不会夹带两次构建之间的代码布局差。
+语料覆盖顶 let 读改写、顶层 const 赋值 TypeError、sloppy TDZ、循环里读未定义名、
+局部 let + 闭包、逐迭代闭包、全局访问器、循环内 throw/catch、属性读改写、`debugger`。
+另有自检：注入 `suppressTDZForTest`（本轮为闸门新增的唯一测试钩子）让 TDZ 检查被跳过，
+parity 口径必须判红 —— 证明这条闸门测得到"少抛一次异常"。
+
+`go test ./vm/ -run 'TestSuperInsn' -count=1` → 全绿（10/10 + 自检）。
+
+#### 12.37.4 数字（同机角色对调协议，`scripts/bench/ab_swapped.py`）
+
+| 对照 | 负载 | delta_mean | 胜轮 | 判定 |
+|---|---|---:|---:|---|
+| A/A（同一二进制两份） | props_hot | −3.84% | — | 噪声底 |
+| A/A | calls_hot | −2.08% | — | 噪声底 |
+| 候选（开旋钮）vs 基线二进制 | props_hot | **−0.94%** / 互换 −2.76% | 9/16、11/16 | **分不出** |
+| 候选 vs 基线 | calls_hot | −2.61% / 互换 +2.93% | 16/16、2/16 | 符号翻转 = **噪声** |
+| 候选 vs 基线 | fib28 | −0.64% / 互换 +0.16% | 13/20、6/20 | 中性 |
+| **开关本身的 A/A**（同一二进制，开 vs 开） | props_hot | +0.24% | 9/20 | 噪声 |
+| 开关本身 | calls_hot | **+2.85%** | 2/20 | **该负载的 A/A 就有 3%** |
+| 开关前后（同一二进制，关 vs 开） | props_hot | −1.60% | 16/20 | 弱信号，不出数 |
+| 开关前后 | calls_hot | −0.15% | 8/20 | 分不出 |
+
+最后两行是本批最重要的方法论产出：**calls_hot 的 A/A 噪声底（+2.85%）大于任何一次
+测量想抓的效应**。§12.36.8 第 2 条早就说要给它补一次"布局敏感度"基线 —— 现在有了，
+结论是：这个负载在当前二进制布局下**不具备判 3% 以内差异的能力**，任何 calls 类结论
+都得先过这张表。
+
+#### 12.37.5 复现
+
+```bash
+# 闸门
+go test ./vm/ -run 'TestSuperInsn' -count=1 -v
+# 开关 A/B（两侧二进制都带开关，差异只在环境变量）
+go build -trimpath -ldflags="-buildid=" -o /tmp/gox-x ./cmd/gox
+GOX_SUPERINSN=1 python3 scripts/bench/ab_swapped.py scripts/bench/props_hot.js /tmp/gox-x /tmp/gox-x aa 10
+GOX_SUPERINSN=1 python3 scripts/bench/ab_swapped.py scripts/bench/props_hot.js /tmp/gox-base /tmp/gox-x ab 10
+GOX_SUPERINSN=1 python3 scripts/bench/ab_swapped.py scripts/bench/props_hot.js /tmp/gox-x /tmp/gox-base ba 10
+```
+
+#### 12.37.6 下一步
+
+1. 旋钮转默认的前提：某条**噪声底 < 1%** 的负载上能稳定测到收益（props_hot 接近，
+   calls_hot 不行）。建议先给 props_hot 做一次"同源不同链接顺序"的布局基线。
+2. 同一机制的自然延伸是 `CONST + DUP`（加载常量后立刻复制）—— `IsPairedConstLoad`
+   已按同一形态写好，但语义面（CONST 没有"写入后判等"这一步）要先想清楚再动。
+3. `uncaughtError` 在错误路径上不重新跑合成（合成只进 execute 主循环），这一点由
+   parity 闸门的 ③④⑧ 三组语料守着，后续改错误渲染时别绕开它。
+
+### 12.38 T3-5 第三十一批：RandR「能不能用」的结论跟着连接走（2026-12-10 夜批，执行窗口 04:00）
+
+§12.29.5 靶子表第二行的备注是"真收益要等屏表与建窗共用同一条连接"。本批没做
+"共用连接"（那是多屏渲染线的结构性改动），只做它的**前置**：RandR 的可用性结论
+不再挂在包级 `sync.Map` 上。
+
+#### 12.38.1 原来的毛病（三个，一个比一个贵）
+
+```go
+var randrReady sync.Map // *xgb.Conn → bool
+func ensureRandr(conn *xgb.Conn) bool {
+	if v, ok := randrReady.Load(conn); ok { return v.(bool) }
+	ok := randr.Init(conn) == nil
+	randrReady.Store(conn, ok)
+	return ok
+}
+```
+
+1. **键是地址**：`*xgb.Conn` 被回收后复用给新连接，新连接会命中上一代连接的结论；
+2. **结论不可重建**：旧连接是坏连接（`randr.Init` 失败）留下 `false`，新连接明明可用也
+   永远被当不可用 —— 屏表退化单屏、`SelectInput` 不发；反过来更糟：旧连接可用、新连接
+   不可用，`SelectInputChecked(...).Check()` 每次都拿回一个错误；
+3. **只增不减**：每建一次窗留一行，长会话或反复开关窗口的宿主里是泄漏。
+
+#### 12.38.2 形态
+
+- `surface.randrProbed`（`randrUnknown/Available/Unavailable`）：建窗路径的结论落在
+  **窗口自己**身上，窗口关掉就跟着消失（`markClosed` → `randrProbed.drop`）；
+- `surfacesByConn`：`*xgb.Conn → *surface`（`ensureRandr` 只拿得到连接），同样随连接退订；
+- 退路表 `randrFallback`：只服务**没有 surface** 的连接（探针、测试里现连的），
+  建窗路径一行都不写。
+
+> **已知边界（不隐瞒）**：没有 surface 的连接关闭时本仓拿不到回调，退路表里那一行
+> 要等 `drop` 才会清。它只影响"独立探针连接反复新建"这一形态，不影响建窗路径
+> （闸门 `TestWindowCreateRandRPendingDrop` 钉住了"建窗不许往退路表写"）。
+> 要彻底拆掉需要给 xgb 连接挂关闭钩子，留给下一批。
+
+#### 12.38.3 闸门（负向复核过）
+
+`gfx/x11/randr_oneshot_test.go`（Xvfb :98/:99 全绿，含 `-race`）：
+
+| 闸门 | 守什么 | 旧实现下 |
+|---|---|---|
+| `TestRandrStateIsPerConn` | 建窗后结论必须在这条连接上；`DisplayOf` 复用它不再问 | 红 |
+| `TestRandrNotProbedBeforeFirstFrame` | 新连接不许带着旧结论 | — |
+| `TestRandrReconnectsReprobe` | 同一个面换连接 ⇒ 结论必须等于新连接自己的答案 | 红 |
+| `TestWindowCreateRandRPendingDrop` | 建窗不许让退路表增长（旧实现每建一次留一行） | **红（0→1 行）** |
+
+负向复核做法：把 `ensureRandr` / `drop` / `get` 临时退回旧形态，跑同一组闸门 →
+`TestWindowCreateRandRPendingDrop` 报"建窗让退路表从 0 行涨到 1 行"，恢复后全绿。
+（过程中另试过"两条同时存活的连接"的 W 形态，它在旧实现下也可能是绿的 —— 已删掉，
+留下的是**确定**会红的形态。）
+
+`TestWindowCreateRoundtripBudget` 仍是 **2 次**（本批没有增加也没有减少同步往返：
+`randr.Init` 的 QueryExtension 在建窗路径上本来就只发一次）。
+
+#### 12.38.4 冷启动数字：分不出（如实记录）
+
+`coldstart_phase_ab.py --runs 15`，Xvfb 1024×768×24，两侧 `-trimpath -ldflags="-buildid="`：
+
+| 段 | base | cand | Δ | 胜轮 | 判定 |
+|---|---:|---:|---:|---:|---|
+| keymap（props→randr 之间的空段） | 0.104ms | 0.095ms | −8.65% | 9/15 | 分不出（±0.05ms 门槛内） |
+| props | 0.104ms | 0.119ms | +14.42% | 6/15 | 分不出 |
+| **create（建窗整段）** | 0.524ms | 0.551ms | **+5.15%** | 7/15 | 分不出 |
+| total | 15.847ms | 15.879ms | +0.20% | 10/15 | 分不出 |
+
+结论按纪律写：**本批没有可引用的正向收益数字**。理由不是"改动没生效"（闸门证明形态
+变了），而是这一格在 Xvfb 上本来就没有时间量：结论落到 surface 字段上之后，建窗路径不再
+做 `sync.Map` 的哈希写，省下的是一条 map 写（<1µs 量级），远小于 X server 的调度
+抖动（建窗段 ±0.3ms，§12.32）。**正确性/泄漏面的收益是确定的，性能面的收益在这台机器
+上测不出来** —— 对外不许把这个改动当性能项引用。
+
+样张：`bench-results/coldstart-phase-ab-20261210-t3-5-batch31-randr.json`。
+
+#### 12.38.5 复现
+
+```bash
+Xvfb :98 -screen 0 1024x768x24 &
+DISPLAY=:98 go test ./gfx/x11/ -run 'TestRandr|TestWindowCreate|TestKeymap' -count=1 -v
+DISPLAY=:98 go test -race ./gfx/x11/ -run 'TestRandr|TestWindowCreate|TestKeymap' -count=1
+python3 scripts/bench/coldstart_phase_ab.py --base HEAD二进制 --cand 本批二进制 \
+  --runs 15 --display :98 --out bench-results/<名字>.json
+```

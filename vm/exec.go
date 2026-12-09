@@ -12,6 +12,42 @@ import (
 	"github.com/14752222/Gox/stdlib"
 )
 
+// ===== 超指令: 存储自消配对 POP (T3-4 第三十三批) =====
+//
+// ## 为什么
+//
+// §12.35.1 / §12.36.8: props_hot 上 `LOAD_GLOBAL`+`DUP`+`POP`+`CONST` 合计
+// 47.6%、calls_hot 上 `LOAD`+`POP` 合计 27.5% —— 大头是"把值搬来搬去"。
+// 其中 `DUP → 存储 → POP` 这一组里, POP 的唯一作用是把存储指令"留下来给
+// 表达式结果"的那个副本丢掉。既然存储指令自己知道这次有没有真的消费掉栈
+// 顶 (值有没有变), 那么"值没变 ⇒ 紧邻的配对 POP 是多余的"就可以在**存储
+// 指令自身**里判定并顺带前进 PC, 省一次取指 + 一次 switch + 一次栈弹出。
+//
+// ## 为什么默认关闭
+//
+// 它改变的是"哪条指令负责弹栈", 任何漏判都是**安静的栈失衡**(比慢 5% 严重
+// 得多)。所以先进旋钮, 用过闸门 (vm/superinsn_gate_test.go: 同一段脚本
+// 开/关两侧 stdout 与错误文本必须逐字节相同) 与同机角色对调 A/B 再谈默认开。
+//
+// ## 正确性的三条前提 (bytecode.IsPairedStorePop 保证形态, 这里保证语义)
+//
+//  1. 配对 POP 必须**紧邻**, 且前面没有任何跳转落到它头上 (中间不是跳转目标);
+//  2. 存储指令这次**真的没改栈顶** —— 写入后重新读回绑定/槽位, 与留副本做
+//     Identity 比较; 访问器 (getter/setter) 与内建副作用一律视为"变了";
+//  3. 只在 execute 这条主循环里启用 (状态随 VM 走)。
+var superInsnOn = os.Getenv("GOX_SUPERINSN") != ""
+
+// suppressTDZForTest 只在 superinsn_gate_test.go 的自检里打开: 让
+// STORE_LEXICAL_GLOBAL 跳过 TDZ 的存量检查, 用来证明闸门能抓到"少抛一次
+// ReferenceError"这类退化。生产路径恒为 false。
+var suppressTDZForTest = false
+
+// pairOk 报告 vm.stack 顶部是否仍是 before (与存储前的值相同)。
+// 用接口比较 (Identity 语义) 而不是 Inspect: 后者对对象会递归。
+func (vm *VM) pairOk(before object.Value) bool {
+	return vm.stack.Len() > 0 && vm.stack.Peek() == before
+}
+
 func (vm *VM) execute() error {
 	defer state.swap(vm)()
 	return vm.runProtected(func() error {
@@ -289,6 +325,7 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 					frame.Locals = append(frame.Locals, object.UndefinedSingleton)
 				}
 			}
+			pairNext := superInsnOn && bytecode.IsPairedStorePop(frame.Instructions, frame.PC)
 			frame.Locals[slot] = val
 			if slot < len(frame.SharedCells) {
 				frame.SharedCells[slot] = val
@@ -313,6 +350,10 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				frame.ModifiedSlots = make(map[int]bool)
 			}
 			frame.ModifiedSlots[slot] = true
+			if pairNext && vm.pairOk(val) {
+				vm.stack.Pop()
+				frame.PC += bytecode.InstructionSize
+			}
 		case bytecode.OP_LOAD_GLOBAL:
 			name := frame.Constants.Get(operand)
 			if s, ok := name.(*object.String); ok {
@@ -395,8 +436,14 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 					}
 					continue
 				}
+				pairNext := superInsnOn && bytecode.IsPairedStorePop(frame.Instructions, frame.PC)
 				if err := vm.storeGlobalBinding(s, val); err != nil {
 					return err
+				}
+				// 超指令: 值没变 ⇒ 紧邻的配对 POP 是多余的, 由本条一并吃掉。
+				if pairNext && vm.pairOk(val) {
+					vm.stack.Pop()
+					frame.PC += bytecode.InstructionSize
 				}
 			}
 		case bytecode.OP_STORE_LEXICAL_GLOBAL:
@@ -405,7 +452,11 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			name := frame.Constants.Get(operand)
 			if s, ok := name.(*object.String); ok {
 				val := vm.stack.Pop()
-				if _, exists := vm.globals.Get(s.Value); !exists {
+				exists := true
+				if !suppressTDZForTest {
+					_, exists = vm.globals.Get(s.Value)
+				}
+				if !exists {
 					if err := vm.throwJSError(&jsThrow{
 						"ReferenceError",
 						"Cannot access lexical declaration before initialization",
@@ -420,8 +471,13 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 					}
 					continue
 				}
+				pairNext := superInsnOn && bytecode.IsPairedStorePop(frame.Instructions, frame.PC)
 				if err := vm.storeGlobalBinding(s, val); err != nil {
 					return err
+				}
+				if pairNext && vm.pairOk(val) {
+					vm.stack.Pop()
+					frame.PC += bytecode.InstructionSize
 				}
 			}
 		case bytecode.OP_STORE_UNDECLARED:

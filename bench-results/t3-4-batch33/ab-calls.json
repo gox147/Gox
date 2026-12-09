@@ -1,0 +1,12 @@
+{
+  "tool": "ab_swapped.py",
+  "script": "calls_hot.js",
+  "a": "/tmp/ab/base",
+  "b": "/tmp/ab/cand",
+  "rounds": 8,
+  "delta_ab_pct": -2.13,
+  "delta_ba_pct": -3.08,
+  "delta_mean_pct": -2.61,
+  "b_faster_rounds": "16/16",
+  "generated_at": "2026-12-09T20:25:22Z"
+}
