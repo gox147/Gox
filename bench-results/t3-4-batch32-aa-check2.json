@@ -1,0 +1,11 @@
+{
+  "label": "aa-check2",
+  "script": "/tmp/sz/calls_big.js",
+  "rounds_each_order": 6,
+  "a_median": 4504.8,
+  "b_median": 4376.8,
+  "delta_ab_pct": -3.46,
+  "delta_ba_pct": -3.63,
+  "delta_mean_pct": -3.55,
+  "b_faster_rounds": "9/12"
+}

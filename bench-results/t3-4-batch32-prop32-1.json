@@ -1,0 +1,11 @@
+{
+  "label": "prop32-1",
+  "script": "scripts/bench/props_hot.js",
+  "rounds_each_order": 4,
+  "a_median": 3595.4,
+  "b_median": 3667.3,
+  "delta_ab_pct": 1.58,
+  "delta_ba_pct": 2.11,
+  "delta_mean_pct": 1.85,
+  "b_faster_rounds": "3/8"
+}
