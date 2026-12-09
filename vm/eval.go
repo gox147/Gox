@@ -226,6 +226,7 @@ func evalFileVM(path string, moduleEE, t262 bool) (*VM, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot read file: %v", err)
 	}
+	phaseMark("script.read_done")
 	// TS 家族 (.ts/.tsx/...) 先过类型剥离; code 是进编译管线的 JS, orig 是
 	// 用户原文 (源码帧展示的是它 —— M2: 报错定位到 .ts 源码行)。
 	code := orig
@@ -250,10 +251,13 @@ func evalFileVM(path string, moduleEE, t262 bool) (*VM, error) {
 		return nil, evalEntryError(err)
 	}
 
+	phaseMark("script.compile_done")
+
 	globals := stdlib.SetupGlobals()
 	if t262 {
 		stdlib.SetupTest262Globals(globals)
 	}
+	phaseMark("stdlib.globals_done")
 	vm := NewWithGlobals(c.Bytes(), c.Constants(), c.NumLocals(), globals)
 	vm.SetModuleBase(filepath.Dir(path))
 	// T05/M2 源码帧: 注入原文 + 行映射 + 语句位置表, 未捕获异常渲染出错行。
@@ -262,9 +266,11 @@ func evalFileVM(path string, moduleEE, t262 bool) (*VM, error) {
 		vm.SetTranspileMap(lineMap, string(code))
 	}
 	vm.SetStmtPositions(c.StmtPositions())
+	phaseMark("vm.ready")
 	if err := vm.RunCompiled(c); err != nil {
 		return nil, vm.uncaughtError(err)
 	}
+	phaseMark("script.exec_done")
 
 	return vm, nil
 }

@@ -1,0 +1,19 @@
+{
+  "label": "ab-ruler",
+  "script": "scripts/bench/fib28.js",
+  "rounds": 16,
+  "bins": {
+    "/tmp/gox-b0": {
+      "median_ms": 144.057,
+      "min_ms": 139.469,
+      "p25_ms": 140.721
+    },
+    "/tmp/gox-v4": {
+      "median_ms": 143.044,
+      "min_ms": 139.74,
+      "p25_ms": 141.448,
+      "wins_vs_ref": "11/16",
+      "delta_pct_vs_ref": -0.7
+    }
+  }
+}

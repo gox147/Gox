@@ -33,6 +33,7 @@ import (
 const version = "0.29.0"
 
 func main() {
+	gfx.PhaseTrace("cli.main_enter")
 	// 启动窗口的兜底还原: 正常路径在 runFile / startREPL 的终点已经还过,
 	// 这里覆盖 "命令走到一半返回" 的其余分支 (幂等, 见 startup.go)。
 	defer endStartupWindow()
@@ -59,6 +60,10 @@ func main() {
 	// 库不自己读, 否则"被链接进某进程"就会改变它的 stderr。
 	if os.Getenv("GOX_STARTUP_PHASE") != "" {
 		gfx.EnableStartupPhase()
+		// 入口求值的分段钩子 (T3-5 第三十批): 首帧探针的第一个采样点在
+		// mount.enter, 此前 13~16ms 的读文件/编译/装全局/执行入口 各占多少
+		// 此前无从得知。接到同一个探针上, 两侧口径一致 (零点同是 gfx 包初始化)。
+		vm.SetPhaseHook(gfx.PhaseTrace)
 	}
 	// 建窗用的显示连接提前建好 (T3-5 第十八批): 必须排在字体预取之前生效 ——
 	// 两者都在"脚本 import gx/gfx"那一刻触发, 顺序见 gfx/display_prewarm.go。
@@ -373,6 +378,7 @@ func runFile(path string) {
 	// 首帧已上屏之后的一小段, 由窗口自己到点还原)。
 	beginStartupWindow()
 	initBundledAssets()
+	gfx.PhaseTrace("cli.assets_done")
 	vm, err := vm.EvalFileVM(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
