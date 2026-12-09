@@ -104,14 +104,25 @@ func isInf(f float64) bool {
 	return math.IsInf(f, 0)
 }
 
+// SmallIntCacheMax 是整数装箱缓存的上界（含）。
+//
+// T3-4 第三十二批（2026-12-10）: 上界从 256 提到 65535。
+// 依据: 空循环 `for (let i = 0; i < n; i++) {}` 实测 48B/迭代、含全局写的
+// 循环 56B/迭代（docs/performance.md §12.36.1），全部是 `i > 256` 之后
+// 每次 INC 的一次 `&Number{}`。256 这个旧上界只覆盖了"前 256 次迭代"，
+// 而 GUI 应用与基准脚本的循环计数几乎全部落在 10^3~10^6。
+//
+// 代价: 65537 个常驻 Number ≈ 1MB，进程生命周期内只分配一次。
+const SmallIntCacheMax = 65535
+
 // NewNumber 创建数字值的便捷函数
 func NewNumber(v float64) *Number {
-	// 小整数缓存: 循环计数器/索引是最常见的装箱来源 ([-1, 256])。
+	// 小整数缓存: 循环计数器/索引是最常见的装箱来源 ([-1, SmallIntCacheMax])。
 	// 命中时零分配, 显著降低解释循环的 GC 压力。
 	// 注意: -0 必须绕过缓存 —— int64(-0) 截断成 +0, 缓存命中会把 -0
 	// 归一化成 +0, 于是 Object.is(-0, 0) / defineProperty 的 ±0 SameValue
 	// 校验全线失效 (T6: 15.2.3.6-4-x ±0 族)。
-	if v == float64(int64(v)) && v >= -1 && v <= 256 && !(v == 0 && math.Signbit(v)) {
+	if v == float64(int64(v)) && v >= -1 && v <= SmallIntCacheMax && !(v == 0 && math.Signbit(v)) {
 		return &smallIntCache[int(v)+1]
 	}
 	return &Number{Value: v}
@@ -119,14 +130,14 @@ func NewNumber(v float64) *Number {
 
 // NewInt 从整数创建数字值
 func NewInt(v int64) *Number {
-	if v >= -1 && v <= 256 {
+	if v >= -1 && v <= SmallIntCacheMax {
 		return &smallIntCache[v+1]
 	}
 	return &Number{Value: float64(v)}
 }
 
 // smallIntCache 由包初始化填充。
-var smallIntCache [258]Number
+var smallIntCache [SmallIntCacheMax + 2]Number
 
 func init() {
 	for i := range smallIntCache {

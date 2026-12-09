@@ -1,0 +1,11 @@
+{
+  "label": "fib32-2",
+  "script": "scripts/bench/fib28.js",
+  "rounds_each_order": 6,
+  "a_median": 139.7,
+  "b_median": 139.7,
+  "delta_ab_pct": -1.07,
+  "delta_ba_pct": 1.42,
+  "delta_mean_pct": 0.17,
+  "b_faster_rounds": "6/12"
+}

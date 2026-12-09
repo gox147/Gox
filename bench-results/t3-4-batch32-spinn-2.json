@@ -1,0 +1,11 @@
+{
+  "label": "spinn-2",
+  "script": "/tmp/sz/spin_n.js",
+  "rounds_each_order": 5,
+  "a_median": 4439.0,
+  "b_median": 4579.7,
+  "delta_ab_pct": 2.91,
+  "delta_ba_pct": 3.43,
+  "delta_mean_pct": 3.17,
+  "b_faster_rounds": "1/10"
+}

@@ -1,0 +1,114 @@
+{
+ "with_display": {
+  "cli.assets_done": {
+   "n": 12,
+   "median": 0.146,
+   "min": 0.12,
+   "max": 0.167
+  },
+  "script.read_done": {
+   "n": 12,
+   "median": 0.198,
+   "min": 0.175,
+   "max": 0.218
+  },
+  "script.compile_done": {
+   "n": 12,
+   "median": 13.082,
+   "min": 10.286,
+   "max": 13.608
+  },
+  "stdlib.globals_done": {
+   "n": 12,
+   "median": 13.564,
+   "min": 10.74,
+   "max": 14.127
+  },
+  "vm.ready": {
+   "n": 12,
+   "median": 13.584,
+   "min": 10.757,
+   "max": 14.159
+  },
+  "mount.enter": {
+   "n": 12,
+   "median": 13.633,
+   "min": 10.799,
+   "max": 14.227
+  },
+  "x11.conn_ready": {
+   "n": 12,
+   "median": 13.639,
+   "min": 10.803,
+   "max": 14.233
+  },
+  "mount.create_done": {
+   "n": 12,
+   "median": 14.203,
+   "min": 12.289,
+   "max": 14.803
+  },
+  "frame.layout_done": {
+   "n": 12,
+   "median": 15.075,
+   "min": 13.362,
+   "max": 15.79
+  },
+  "frame.draw_done": {
+   "n": 12,
+   "median": 15.276,
+   "min": 13.547,
+   "max": 15.992
+  },
+  "frame.present_done": {
+   "n": 12,
+   "median": 15.553,
+   "min": 13.799,
+   "max": 16.245
+  },
+  "mount.first_frame_done": {
+   "n": 12,
+   "median": 15.554,
+   "min": 13.8,
+   "max": 16.246
+  }
+ },
+ "no_display": {
+  "cli.assets_done": {
+   "n": 12,
+   "median": 0.108,
+   "min": 0.1,
+   "max": 0.133
+  },
+  "script.read_done": {
+   "n": 12,
+   "median": 0.149,
+   "min": 0.141,
+   "max": 0.178
+  },
+  "script.compile_done": {
+   "n": 12,
+   "median": 0.309,
+   "min": 0.278,
+   "max": 0.359
+  },
+  "stdlib.globals_done": {
+   "n": 12,
+   "median": 0.667,
+   "min": 0.594,
+   "max": 0.744
+  },
+  "vm.ready": {
+   "n": 12,
+   "median": 0.681,
+   "min": 0.629,
+   "max": 0.759
+  },
+  "mount.enter": {
+   "n": 12,
+   "median": 0.716,
+   "min": 0.668,
+   "max": 0.797
+  }
+ }
+}

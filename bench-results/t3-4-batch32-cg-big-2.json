@@ -1,0 +1,11 @@
+{
+  "label": "cg-big-2",
+  "script": "/tmp/sz/calls_big.js",
+  "rounds_each_order": 5,
+  "a_median": 4390.8,
+  "b_median": 4254.3,
+  "delta_ab_pct": -3.29,
+  "delta_ba_pct": -3.61,
+  "delta_mean_pct": -3.45,
+  "b_faster_rounds": "8/10"
+}

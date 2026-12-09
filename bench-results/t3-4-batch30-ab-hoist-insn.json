@@ -1,0 +1,19 @@
+{
+  "label": "ab-hoist",
+  "script": "scripts/bench/fib28.js",
+  "rounds": 16,
+  "bins": {
+    "/tmp/gox-b0": {
+      "median_ms": 139.437,
+      "min_ms": 136.791,
+      "p25_ms": 138.685
+    },
+    "/tmp/gox-v3": {
+      "median_ms": 143.07,
+      "min_ms": 140.782,
+      "p25_ms": 141.671,
+      "wins_vs_ref": "1/16",
+      "delta_pct_vs_ref": 2.61
+    }
+  }
+}

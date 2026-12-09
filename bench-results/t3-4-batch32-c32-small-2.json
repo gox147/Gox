@@ -1,0 +1,11 @@
+{
+  "label": "c32-small-2",
+  "script": "/tmp/sz/calls_small.js",
+  "rounds_each_order": 6,
+  "a_median": 270.3,
+  "b_median": 273.4,
+  "delta_ab_pct": 0.37,
+  "delta_ba_pct": 1.48,
+  "delta_mean_pct": 0.92,
+  "b_faster_rounds": "4/12"
+}
