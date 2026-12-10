@@ -66,6 +66,12 @@ type Environment struct {
 	// DeclareLazy/materialize) 都自增; 无名字参数的整体复制 (CopyTo)
 	// 无条件自增兜底。
 	globalThisVer uint64
+
+	// bindingValueVer 是「绑定槽纪元」(T3-4 第三十三批): 只在可能整槽覆写
+	// 既有绑定的写路径上自增。VM 的 const 直读缓存以 ValueEpoch() 做失效
+	// 判据 —— 判据口径见 bumpValueVer 注释。热循环的 let 写 (Set) 不在
+	// 失效面上, 这是它区别于全量 version 的关键。
+	bindingValueVer uint64
 }
 
 // globalThisBindingName 是 globalThis 绑定在全局环境里的名字。
@@ -90,6 +96,38 @@ func (e *Environment) Version() uint64 { return e.version }
 // bumpVersion 在任何写路径后自增版本。不导出: 失效判据只要求
 // "写入后版本单调变化"。
 func (e *Environment) bumpVersion() { e.version++ }
+
+// bindingValueVer 是「绑定槽纪元」: 只在**可能整槽覆写既有绑定**的写路径上
+// 自增 (T3-4 第三十三批)。VM 的 const 直读缓存 (OP_LOAD_GLOBAL) 以它做失效
+// 判据 —— const 绑定的值不能用普通 Set 改 (必抛 TypeError)，只能被
+// defineProperty / globalThis.x= / eval 赋值这类走 Declare*/define* 整槽
+// 覆写的路径改变，而这些路径都是冷路径。全量 version 会被热循环里的 let
+// 写每轮 bump (props_hot 每迭代 2 次)，拿它判失效会让 const 缓存命中率
+// 归零 —— 与 globalThisVer 的收窄理由同源 (见上)。
+//
+// 判据口径 (与 bumpValueVer 的调用点一一对应):
+//   - DeclareLazy / materialize / Declare / DeclareGlobal / DeclareGlobalVar /
+//     DeclareImplicit / SetGlobalBindingValue / DefineGlobalBinding /
+//     DeleteGlobalBinding: 自增 (都可能覆写或重建一个 const 槽)。
+//   - Set: 不自增 —— 对 const 绑定必抛 (值未变)，对非 const 绑定的修改
+//     只影响未被缓存的名字 (const 直读缓存只缓存 IsConst 名字)。
+//     这是本纪元区别于全量 version 的关键: 热循环的 let 写从此不 ∈ 失效面。
+//   - CopyTo: 目标环境无条件自增兜底。
+//
+// 块作用域环境 (outer != nil) 不自增: OP_LOAD_GLOBAL 只从全局环境读，
+// 子环境上的这些写不可能改变全局 const 绑定 (Declare 在子环境上只建新绑定)。
+
+// ValueEpoch 返回绑定槽纪元 (见 bindingValueVer 注释)。
+func (e *Environment) ValueEpoch() uint64 { return e.bindingValueVer }
+
+// bumpValueVer 在「可能整槽覆写既有绑定」的写路径上自增纪元。
+// 只在全局环境 (outer == nil) 自增 —— OP_LOAD_GLOBAL 只读全局环境，
+// 子环境上的写不影响其 const 直读缓存。
+func (e *Environment) bumpValueVer() {
+	if e.outer == nil {
+		e.bindingValueVer++
+	}
+}
 
 // NewEnvironment 创建全局环境。
 func NewEnvironment() *Environment {
@@ -128,6 +166,29 @@ func (e *Environment) Get(name string) (object.Value, bool) {
 	return nil, false
 }
 
+// GetBindingValue 是 Get 的三值版 (T3-4 第三十三批): 一次 map 查找同时
+// 返回 (值, 是否存在, 是否 const 绑定)。OP_LOAD_GLOBAL 的重填路径用它 ——
+// 若先 Get 再 IsConst 就是两次字符串哈希, 在「每迭代都重填的非 const 名字」
+// (calls_hot 的 `add`) 上把 const 缓存的收益吃回去。惰性绑定物化后重读,
+// 与 Get 逐字节同语义。
+func (e *Environment) GetBindingValue(name string) (val object.Value, found bool, isConst bool) {
+	obj, ok := e.store[name]
+	if ok {
+		if obj.lazy != nil {
+			e.materialize(name)
+			obj, ok = e.store[name]
+			if !ok {
+				return nil, false, false
+			}
+		}
+		return obj.Value, true, obj.IsConst
+	}
+	if e.outer != nil {
+		return e.outer.GetBindingValue(name)
+	}
+	return nil, false, false
+}
+
 // DeclareLazy 声明惰性全局绑定 (T3-5 冷启动惰性化)。
 //
 // name 立即出现在 BindingNames / hasOwnProperty / 作用域解析里 —— 可见性
@@ -146,6 +207,7 @@ func (e *Environment) DeclareLazy(name string, factory func() object.Value) {
 	e.store[name] = Binding{lazy: factory}
 	e.bumpVersion()
 	e.noteGlobalThisWrite(name)
+	e.bumpValueVer()
 }
 
 // IsLazyName 报告 name 是否为尚未物化的惰性绑定。
@@ -176,6 +238,7 @@ func (e *Environment) materialize(name string) {
 	}
 	e.bumpVersion()
 	e.noteGlobalThisWrite(name)
+	e.bumpValueVer()
 }
 
 // Set 修改变量值。
@@ -219,6 +282,7 @@ func (e *Environment) Declare(name string, val object.Value, isConst bool) {
 	}
 	e.bumpVersion()
 	e.noteGlobalThisWrite(name)
+	e.bumpValueVer()
 }
 
 // DeclareGlobal 执行顶层声明并写入全局环境，同时实现全局重声明检查:
@@ -250,6 +314,7 @@ func (e *Environment) DeclareGlobal(name string, val object.Value, isConst, isFn
 		IsFnDecl:  isFnDecl,
 	}
 	e.noteGlobalThisWrite(name)
+	e.bumpValueVer()
 	return nil
 }
 
@@ -272,6 +337,7 @@ func (e *Environment) DeclareGlobalVar(name string, val object.Value) error {
 	e.store[name] = Binding{Value: val, IsVar: true}
 	e.bumpVersion()
 	e.noteGlobalThisWrite(name)
+	e.bumpValueVer()
 	return nil
 }
 
@@ -282,6 +348,7 @@ func (e *Environment) DeclareImplicit(name string, val object.Value) {
 	e.store[name] = Binding{Value: val, IsImplicit: true}
 	e.bumpVersion()
 	e.noteGlobalThisWrite(name)
+	e.bumpValueVer()
 }
 
 // BindingNames 返回全局环境中全部绑定名 (字典序，保证确定性)。
@@ -332,6 +399,7 @@ func (e *Environment) SetGlobalBindingValue(name string, val object.Value, desc 
 	e.store[name] = b
 	e.bumpVersion()
 	e.noteGlobalThisWrite(name)
+	e.bumpValueVer()
 	return true
 }
 
@@ -349,6 +417,7 @@ func (e *Environment) DefineGlobalBinding(name string, desc object.PropertyDescr
 	e.store[name] = b
 	e.bumpVersion()
 	e.noteGlobalThisWrite(name)
+	e.bumpValueVer()
 	return nil
 }
 
@@ -371,6 +440,7 @@ func (e *Environment) DeleteGlobalBinding(name string) bool {
 	delete(e.store, name)
 	e.bumpVersion()
 	e.noteGlobalThisWrite(name)
+	e.bumpValueVer()
 	return true
 }
 
@@ -446,4 +516,5 @@ func (e *Environment) CopyTo(target *Environment) {
 	}
 	target.bumpVersion()
 	target.globalThisVer++
+	target.bumpValueVer()
 }

@@ -340,11 +340,41 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 					vm.globalICFound[idx] = found
 					vm.globalICVer[idx] = ver
 				} else {
-					val, found = vm.globals.Get(s.Value)
+					// T3-4 第三十三批: const 绑定直读。判据是绑定槽纪元
+					// (ValueEpoch, 只被覆写类冷路径 bump)，不被热循环的 let
+					// 写打穿 —— 语义边界见 vm/global_const_ic_gate_test.go
+					// 与 vm/vm.go 的字段注释。
+					//
+					// 位置纪律 (同批 A/B 实测): const 检查**必须放在
+					// version-IC 与 lastStore 都 miss 的分支内**。顶置时
+					// 所有 LOAD_GLOBAL 都要先付一次 epoch 解引用 + 键比较，
+					// calls_hot 实测从 −14% 回退到 −8%; 放在这里, 只有
+					// 本来就要走 map 哈希 (~20ns+) 的读才多付 ~2ns 的
+					// 纪元检查 —— 命中即免哈希，miss 才进 Get。
+					if epoch := vm.globals.ValueEpoch(); vm.globalConstICVer[idx] == epoch && vm.globalConstICKey[idx] == s {
+						vm.stack.Push(vm.globalConstICVal[idx])
+						continue
+					}
+					var isConstB bool
+					val, found, isConstB = vm.globals.GetBindingValue(s.Value)
 					vm.globalICKey[idx] = s
 					vm.globalICVal[idx] = val
 					vm.globalICFound[idx] = found
 					vm.globalICVer[idx] = ver
+					// const 绑定入直读缓存。只缓存 found (TDZ not-found 永不
+					// 入缓存: 初始化前抛、初始化后同函数再读必须得值) 且非
+					// Accessor (getter 每次照常执行) 的读。IsConst 经
+					// GetBindingValue 与 Get 同一次查找带出 —— 重填路径零
+					// 额外 map 开销 (第三十三批第二次迭代修正: 初版 Get 后
+					// 补 IsConst, 在 calls_hot 的 add 每迭代重填上多付一次
+					// 字符串哈希, 实测 −6%)。
+					if found && isConstB {
+						if _, isAcc := val.(*object.Accessor); !isAcc {
+							vm.globalConstICKey[idx] = s
+							vm.globalConstICVal[idx] = val
+							vm.globalConstICVer[idx] = vm.globals.ValueEpoch()
+						}
+					}
 				}
 				if !found {
 					if err := vm.throwNamedError("ReferenceError", "%s is not defined", s.Value); err != nil {

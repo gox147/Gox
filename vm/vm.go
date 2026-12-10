@@ -196,6 +196,21 @@ type VM struct {
 	globalICVal   [256]object.Value
 	globalICFound [256]bool
 
+	// const 直读缓存 (T3-4 第三十三批): OP_LOAD_GLOBAL 对 IsConst 绑定的
+	// 免校验直读。const 绑定的值只能被「整槽覆写」类冷路径改变
+	// (defineProperty / globalThis.x= / eval 赋值 → Environment 的
+	// Declare*/define* 系列)，普通 Set 对 const 必抛 TypeError —— 因此
+	// 失效判据用 Environment.ValueEpoch()（绑定槽纪元，只在覆写路径自增），
+	// 而不是全量 version: props_hot 里热循环每轮的 let 写把 version 打穿，
+	// T2-4 读缓存在循环段命中率归零，const 名字（`const v = new Vec(...)`
+	// 的 v）每次读都退回 map 哈希。缓存只填 found && IsConst && 非
+	// Accessor 的读 —— TDZ 场景（not-found）永不入缓存，初始化后同函数
+	// 再读照常生效；Accessor 永不入缓存（getter 每次照常执行）。
+	// 语义闸门: vm/global_const_ic_gate_test.go（基线上先行落库）。
+	globalConstICVer [256]uint64
+	globalConstICKey [256]*object.String
+	globalConstICVal [256]object.Value
+
 	// globalThis 缓存 (T3-4 热点优化二): sloppy 裸调用 (fib(n-1) 这类无接收者
 	// 调用) 的 this 归一要取 globalThis，此前每次 normalizedThis 都走
 	// globals.Get("globalThis") 的字符串 map 查找 —— fib28 剖面里
