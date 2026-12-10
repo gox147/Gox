@@ -1,0 +1,13 @@
+{
+  "label": "ab-swapped",
+  "script": "scripts/bench/calls_hot.js",
+  "rounds_each_order": 8,
+  "a_median": 844.1,
+  "b_median": 878.3,
+  "delta_ab_pct": 3.29,
+  "delta_ba_pct": 5.64,
+  "delta_mean_pct": 4.46,
+  "b_faster_rounds": "1/16",
+  "bins": { "a": "/tmp/gox-cand @817cce8", "b": "/tmp/gox-base @27e65f1" },
+  "note": "stdout 归档复建 (label 同名覆盖); b_faster 1/16 即候选在角色对调下 15/16 更快"
+}
