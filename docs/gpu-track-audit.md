@@ -924,3 +924,26 @@ software 适配器 —— 全部为兜底口径：不进闸门、不对外）：
 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、
 darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，不
 声称 A 路径完成。B 路径按 C 路径拍板口径未触碰。
+
+## 2026-12-10 第六窗口（08:00）—— 漂移核销：main 自 60895e6 漂移 2 笔（4b80e27 动了 ShowRegions 生产代码 + 7c317e3 e2e），全量复跑无漂移
+
+核销范围：4b80e27（swapBroken 置位后每帧整帧委托 inner —— 本窗口唯一生产
+代码变更）+ 7c317e3（e2e 阶段 4，纯测试）。逐项复跑：
+
+- `go build ./...` + `go vet ./gfx/... ./cmd/gox` 与 `-tags gpu` 双轨：干净
+  （Ubuntu 22.04 / go1.26.2，Linux x86_64 沙箱，无 GPU 硬件）；
+- `-tags gpu` 回归：gfx/gpu 全包 ok（swapchain gate 5 道 / 两段式提交 4 例 /
+  swapBroken 委托单测 / 像素精确 / 26 组件快照 A/B 零差异 / SnapshotABGate），
+  gfx/x11 ok，默认轨 gfx/gpu + gfx/x11 ok；
+- x11 swapchain e2e（GOX_GPU_X11_E2E=1 独立进程 + Xvfb + wgpu-software 适配
+  器，兜底口径）：连跑 **5/5 全绿**（阶段 1~4 全覆盖，含降级后窗口持续出图
+  逐像素验证）；首次裸跑 SKIP 为环境变量守卫语义（非 flake），带变量复跑全绿；
+- 交叉编译矩阵复跑（gpu-track-audit.sh --xcompile，CGO_ENABLED=0 编译期）：
+  windows/amd64+arm64、linux/amd64+arm64（-tags gpu）、darwin/amd64+arm64
+  （-tags gpu,nofakecgo）6 目标全 ok；js/wasm 维持已知不支持，诚实输出。
+
+诚实口径：本窗口纯核销，无生产代码改动、无性能数字；全部数字为 wgpu-software
+无硬件兜底口径，不进闸门、不对外。A 路径剩余真机项不变（三平台真机
+audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件
+覆盖三项，需 GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。B 路径按 C 路径
+拍板口径未触碰。G-1 维持暂停，未触碰。
