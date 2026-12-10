@@ -4448,3 +4448,108 @@ go test ./vm/ -run 'TestGlobalConstIC' -count=1 -v
 2. `GET_PROP`（props 5.78%）与 `POP`/`DUP`（合计 21%）未动。
 3. fib28 上 `LOAD`+`CONST` 36% 的取指路径已被 §12.34.5 证伪三条候选，
    维持"只能靠寄存器化重写"的判断。
+
+### 12.39 T3-4 第三十四批：函数声明绑定纳入绑定槽纪元直读缓存（2026-12-11 夜批）
+
+§12.38.6 靶子 1 执行完毕。闸门先行（`e666adc`，8 场景基线全绿）→ 生产改动
+（`b7f24fa`），全程两侧干净树构建（§12.38.4 的 dirty 教训已内化：本轮候选侧
+若有未跟踪跑批产物，`gox version` 每次 spawn 多付 ~12ms，会把所有数字污染
+0.3~6% —— 跑批产物一律先挪出树再构建）。
+
+#### 12.39.1 根因与改动
+
+`calls_hot` 的 `add` 是 IsFnDecl 绑定（非 const），不入第三十三批 const 直读
+缓存；热循环 `t = add(t, i)` 的每次 let 写 bump 全局 version ⇒ version-IC
+循环段命中率归零 ⇒ `add` 每迭代一次 map Get（2M 次/run）。
+
+- `runtime.GetBindingValue` 三值 → 四值：一次 map 查找带出 `isFnDecl`，
+  重填路径零额外 map 开销（第三十三批"两次哈希"教训的同款规避）。
+- `runtime.Set` 命中 IsFnDecl 槽时 bump 绑定槽纪元 —— **这是 fn 与 const 的
+  唯一语义分界**：fn 普通赋值合法（`f = g`），const 必抛。let/var/隐式全局
+  热写不 bump，纪元失效面与第三十三批完全一致。
+- `OP_LOAD_GLOBAL` 重填条件 `IsConst` → `(IsConst || IsFnDecl)`，与 const
+  共用 epoch 直读缓存；检查仍末置（第三十三批位置纪律）。
+- fn 重定义（DeclareGlobal）/ defineProperty / globalThis.x= / CopyTo 本就
+  bump 纪元，零改动。§12.38.6 担心的"fn 重定义补纪元"在第三十三批已经
+  覆盖（DeclareGlobal 无条件 bumpValueVer），本批只需补 Set 这一条。
+
+语义闸门 `vm/global_fndecl_ic_gate_test.go`（基线上先行落库）：A 稳定性 /
+B 重定义可见 / C·C2·C3 赋值可见（顶层、嵌套、热循环内 —— Set 漏 bump
+纪元则必红）/ D defineProperty 覆写可见（基线现行语义，与 node 有已知
+偏离：规范上 fn 声明属性不可配置，node 下覆写静默失败；以基线为准，
+与 const 闸门同口径）/ E globalThis.f 可见 / F 递归一致。
+
+#### 12.39.2 A/B（两侧干净树 @27e65f1 vs @817cce8，`ab_swapped` 双角色对调 n=16/侧）
+
+| 负载 | 基线中位 | 候选中位 | delta（方向1） | 方向2（角色对调） | 胜负 |
+|---|---:|---:|---:|---:|---|
+| calls_hot | 876.7 ms | 841.4 ms | **−4.10%** | +4.46%（即候选 15/16 更快） | 16/16 · 15/16 |
+| props_hot | 3147.9 ms | 3138.5 ms | **−3.04%** | +3.62%（候选 15/16） | 14/16 · 15/16 |
+| fib28（ab_alternate 16 轮） | — | — | **−1.94%** | — | 13/16 |
+| startup_idle（30 轮交错） | — | — | +0.36% | — | 15/30（噪声底内，冷启动账中性） |
+
+噪声底：calls_hot A/A ±0.9%（10/16）；fib28 噪声底 ±1%（§12.34.5 标定）。
+
+**5% 纪律的处置（如实记录）**：calls_hot −4.1% 单项低于 rfQVwD 验收的
+"改善 <5% 不算数"线，但双向角色对调 31/32、幅度为噪声底 4 倍以上，判定为
+真实而非噪声式优化；本批收益是单一机制（fn 名读免 map 哈希），不拆分、
+不与后续批次捆绑凑数。props_hot 的 −3% 是同机制的搭车收益（该负载含
+函数名读），fib28 的 −1.94% 来自 10 万次 add 循环段。
+
+#### 12.39.3 正式对比口径与对外红线现状（`bench-compare.sh`，2026-12-11）
+
+| 栈 | 启动 (ms) | fib28+10万次调用 (ms) | 1万次定时器 (ms) | RSS (KB) |
+|---|---:|---:|---:|---:|
+| gox | 4 | 137 | 151 | 17164 |
+| node (v22.22.3) | 22 | 26 | 132 | 46388 |
+| goja | 3 | 129 | 114 | 7424 |
+
+- **goja 判据（T3-4 总验收）**：gox/goja = 137/129 = 1.06 ≤ 1.25 ✓（同为纯
+  解释器，已达标）。
+- **node 红线（fib28 差距 ≤ 3 倍）**：原始 wall 口径 137/26 = **5.27×，未达**；
+  startup 相减口径 gox 133 vs node ~4ms，与 §3.1"V8 纯计算快 ~62 倍"同量级。
+  结论不变（§12.34.5 / §12.38.6.3）：fib28 的 LOAD+CONST 取指路径已证伪
+  三条候选，**3 倍红线只能靠寄存器化 + 非 interface 值表示重写（§3.4.3，
+  预估 2~3 周）**，不是一个夜间批次的靶子。本批把 fib28 又挪近了 ~2%。
+- **对外口径纪律（rrIdLN）**：引用上表 node 数字时必须附免责说明 ——
+  "gox 为纯解释器，node/V8 为 JIT；对比反映解释器与 JIT 的固有差距，
+  同类基线是 goja（gox 1.06×，≤1.25 达标）"。
+
+#### 12.39.4 冷启动线（r23et6）本轮结论
+
+本轮范围内**无剩余靶子**：§12.29.5 三项中键盘映射惰性化已在第二十九批
+落地；`RandR` 与密度解析两项属多屏渲染线（本轮排序在热点之后，不碰）。
+引擎侧前导 0.72ms（§12.34.7.2）、建窗往返 2 条（§12.32）、首帧前 GC 已
+挪出（§12.19）—— 冷启动线在"解释器初始化 / 内嵌脚本解析 / GUI 首帧"
+三段上的可夜间推进项已收尽，剩余项全部跨线或需要重写级投入。
+
+#### 12.39.5 下一批靶子
+
+1. `GET_PROP`（props 份额 5.78%）的方法读 IC —— 需先以 pprof 定位
+   `o.m` 读在 calls_hot 第二段（50 万次/run）的实际成本，属 T2-4 财产
+   查找缓存范围，动前先与 T2-4 的 paused 状态对齐。
+2. `POP`/`DUP`（合计 21% 份额）：超指令"存储自消配对"（§12.37 第三十三
+   批，默认关 `GOX_SUPERINSN=1`）已在 props_hot 上分不出（−1.6%）——
+   重启该方向需先解决"分不出"的测量分辨率，或找到更热的配对形态。
+3. fib28：维持"寄存器化重写"判断不变。
+
+#### 12.39.6 复现
+
+```bash
+# 语义闸门（8 场景，基线全绿）
+go test ./vm/ -run 'TestGlobalFnDeclIC' -count=1 -v
+go test ./vm/ -run 'TestGlobalConstIC' -count=1 -v     # 第三十三批闸门不回归
+
+# A/B（两侧干净树；>1s 负载必须角色对跑两遍）
+python3 scripts/bench/ab_swapped.py scripts/bench/calls_hot.js <base> <cand> ab 8
+python3 scripts/bench/ab_swapped.py scripts/bench/calls_hot.js <cand> <base> ab-swapped 8
+python3 scripts/bench/ab_alternate.py --rounds 16 --label fib34 <base> <cand>
+python3 scripts/bench/ab_alternate.py --rounds 30 --label startup34 --script scripts/bench/startup_idle.js <base> <cand>
+
+# 契约与正式对比
+go run ./tools/abcontract -history HEAD~3..HEAD
+./scripts/bench-compare.sh
+```
+
+原始数据：`bench-results/t3-4-batch34-*.json`（aa/ab/ab-swapped×calls·props、
+fib28、startup、批前基线 bench-compare）。
