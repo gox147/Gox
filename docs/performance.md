@@ -4295,3 +4295,53 @@ python3 scripts/bench/ab_alternate.py --rounds 16 --label cand /tmp/gox-b0 /tmp/
    `SetupGlobals` 仍是最大一块（0.36ms），但它前面五批已连砍三次，收益递减。
 3. 引擎热点线（§12.33）该换靶子：fib 上 `LOAD`+`CONST` 占 36% 但**取指路径已验证没有免费午餐**
    （12.34.5 第一条），下一步应按 §12.33.5 补属性访问/调用密集负载，先看 `GET_PROP` 份额再动手。
+
+### 12.37 2026-12-10 夜批：第三十批落库 + 第三十二批按冷启动账暂缓（闸门先行）
+
+本批是落库批次，不引入新优化。三个此前停在分支上的提交，按「冷启动优先、热点其次」逐笔过账：
+
+| 提交 | 处置 | 依据 |
+|---|---|---|
+| `cefd584`（第三十批·首帧前段立尺子） | **落库 main**（提交正文补 A/B 契约锚点——原正文缺可复现命令，`abcontract -history` 实测 rc=1，这是分支 PR CI「性能 A/B 契约」作业红的直接原因；落库版仅补命令段，数字与结论未动） | 测量基，运行时零行为变化；`TestPhaseHook` 绿 |
+| `4e4bc4a`（T3-1·test262 合并地板产物名修复） | **落库 main** | PR #29 实测：upload 名 `built-ins`、闸门读 `builtins`，红的只是文件名；修法为下载后归一化产物名，不改闸门参数 |
+| `f81b808`（第三十二批·整数装箱缓存 256→65535） | **暂缓**，闸门与测量工具先行落库 | 见下 |
+
+#### 12.37.1 第三十二批的冷启动账（2026-12-10 夜测，本轮补测）
+
+第三十二批 commit 未附 `gox version` 的 A/B，违反本文件已立的纪律（"任何动热循环的
+改动都必须同时给 gox version 的 A/B，只看热循环会漏掉这笔账"）。本轮补测：
+
+```bash
+go build -trimpath -ldflags="-buildid=" -o /tmp/gox-base ./cmd/gox   # main@2062a57
+go build -trimpath -ldflags="-buildid=" -o /tmp/gox-sic  ./cmd/gox   # 4e4bc4a（intcache 65535）
+# 交错 30 轮，每轮随机先后序，外部计时
+```
+
+| 口径 | main | intcache | 变化 |
+|---|---:|---:|---:|
+| `gox version` 中位（n=30 交错） | 2.285 ms | 2.401 ms | **+5.06%**（26/30 轮更慢） |
+| min | 2.119 ms | 2.238 ms | +0.119 ms |
+
+与第九批否决同方案时的实测（512KB 静态表 +0.16ms）同一方向、同一量级：65537 项
+包级数组由 `init()` 填充，**每个 gox 进程都付**。叠加其热循环收益本身 −3.2~3.5%
+（<5% 纪律线），按「冷启动优先」口径本轮不落库生产改动。可走的回开路径（留给 owner 拍板）：
+① 缓存改惰性分配（首次越界 256 时才建大表），把常驻+init+页错误三笔账从 `gox version`
+挪到首个大计数脚本；② 或维持 256 并接受 <5% 收益不入库。
+
+#### 12.37.2 本批实际落库的内容（闸门与工具先行）
+
+- `vm/lexical_global_store_gate_test.go`：顶层 let 读-改-写语义闸门（往返 / const /
+  重新声明 / delete 重建 / 访问器 / 遮蔽 / **TDZ 必抛**）+ 分配预算用例。
+  分配用例的 4MB 预算按 `SmallIntCacheMax=65535` 标定，缓存仍为 256 的树上该判据
+  不适用（越界装箱是现状固有成本），已按缓存上界显式 `Skip`——语义闸门照常生效，
+  第三十二批生产改动落库时把跳过条件改为引用其常量即可。
+- `scripts/bench/ab_swapped.py`：角色对调 A/B 协议（§12.36.7 的方法论修正——
+  单次样本 >1s 时 `ab_alternate.py` 的交替假设失效，A/A 能测出 −5.3% 假差异）。
+- `scripts/bench/props_hot.js` / `calls_hot.js`：属性/调用密集负载（§12.35.1）。
+
+复现：
+
+```bash
+go test ./vm/ -run 'TestLexicalGlobal' -count=1 -v     # 4 PASS + 1 SKIP
+go run ./tools/abcontract -history origin/main~3..origin/main   # 契约扫描 rc=0
+```
