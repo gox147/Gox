@@ -4345,3 +4345,106 @@ go build -trimpath -ldflags="-buildid=" -o /tmp/gox-sic  ./cmd/gox   # 4e4bc4a�
 go test ./vm/ -run 'TestLexicalGlobal' -count=1 -v     # 4 PASS + 1 SKIP
 go run ./tools/abcontract -history origin/main~3..origin/main   # 契约扫描 rc=0
 ```
+
+### 12.38 T3-4 第三十三批：逐 opcode 份额表补全 → 读 IC 逐槽化 + const 直读缓存（2026-12-11 夜批）
+
+§12.34.7.3 点名的"下一步"在本批执行完毕：用第三十二批已落库的
+`props_hot.js` / `calls_hot.js` 负载把 `GET_PROP` / 调用类 opcode 的份额
+第一次量出来，然后按份额动手。
+
+#### 12.38.1 份额表（第三十二批负载 + 第三十三批测量，`-tags opcost` 计数构建）
+
+| opcode | props_hot（233.4M 条/run） | calls_hot（69.0M 条/run） |
+|---|---:|---:|
+| `LOAD_GLOBAL` | **15.68%**（36.6M） | **7.25%**（5.0M） |
+| `POP` | 13.24% | 10.87% |
+| `CONST` | 10.54% | 7.25% |
+| `DUP` | 8.10% | 7.97% |
+| `GET_PROP` | 5.78%（13.5M） | — |
+| `LOAD` | 5.40% | **16.67%** |
+| `STORE_LEXICAL_GLOBAL` | 5.27% | — |
+| `CALL`/`CALL_METHOD` | — | 7.25% 合计量级 |
+
+同负载 CPU 剖面（`go test -bench -cpuprofile`，探针 `vm/props_calls_probe_tmp_test.go`）：
+`Environment.Get` cum ~19.6%、`mapaccess2_faststr` cum ~19.3%、
+`memclrNoHeapPointers` flat **5.9%** —— 全局查表是最大头，且那个 memclr
+有明确的来源（见下）。
+
+#### 12.38.2 根因两件事，都出在 T2-4 读缓存的失效模型上
+
+1. **256 槽整体清零**：T2-4 IC 是"整表一个版本快照 + 失效时清空全部键"。
+   不清会脏读（别的槽补填会刷新整表版本，让旧 (键,值) 对通过校验），但清零
+   的代价是热循环里**每次绑定写之后一次 2KB memclr** —— props_hot 每迭代
+   2 次 store，剖面里 5.9% flat 全部来自这里。
+2. **version 被 let 写打穿**：`const v` 的读在循环段命中率归零
+   （`s` 每轮 bump version ⇒ 整表失效 ⇒ 每次读退回 map 哈希）；
+   lastStore 直通只认"最后一次写"的名字，救不了 `v`。
+
+#### 12.38.3 改动与三次迭代（数字说话，两次被自己的 A/B 否掉半步）
+
+| 迭代 | 内容 | 结果 |
+|---|---|---|
+| 33a（`bb2b1b5`） | IC 版本逐槽化（`globalICVer [256]uint64`），清零消失 | calls −14.1%、props −10.9%、fib28 −1.6%（噪声边缘） |
+| 33b 初版 | const 直读缓存，但 `IsConst` 用 Get 之后的**第二次** map 查找带出 | props −4.3%，**calls −6% 回退**（`add` 非const，每迭代重填各多付一次字符串哈希）——被 A/B 否掉，改法见下 |
+| 33b 二版（`eb28455`） | `GetBindingValue` 三值版（值/存在/isConst 一次查找带出）；const 检查仍顶置 | props −14.2%，calls 回退仍在（−8% 对基线）：**顶置检查让所有 LOAD_GLOBAL 都先付一次 epoch 解引用** |
+| 33b 终版（`4f46118`） | const 检查**末置**：只有 version-IC 与 lastStore 双 miss（本来就要走 map 哈希）才付纪元检查 | 见 12.38.4 |
+
+终版设计：
+- `runtime.Environment` 新增 `bindingValueVer`（绑定槽纪元，`ValueEpoch()`）：
+  只在可能**整槽覆写**既有绑定的冷路径自增（Declare*/define*/delete/CopyTo），
+  `Set` 不自增（对 const 必抛；对非 const 的修改只影响未被缓存的名字）。
+  热循环的 let 写从此不在 const 缓存的失效面上。
+- `OP_LOAD_GLOBAL` 的重填路径用 `GetBindingValue`（一次查找带出 isConst），
+  命中 `found && isConst && 非 Accessor` 才入 const 直读缓存；
+  **TDZ not-found 永不入缓存**（初始化前抛、初始化后同函数再读必须得值）。
+- 语义闸门 `vm/global_const_ic_gate_test.go`（`12418bd`，基线上先行落库全绿）：
+  const 稳定性 / TDZ / defineProperty·globalThis·eval 覆写可见（钉死的是
+  基线现行语义——defineProperty 可覆写词法 const，非规范行为，以基线为准）/
+  const 对象属性可变 / 嵌套函数一致。
+
+#### 12.38.4 终版 A/B（干净树构建两侧，`ab_swapped` 双角色对调，n=16/侧）
+
+| 负载 | 基线中位 | 33b 终版中位 | delta（方向1） | delta（方向2，角色对调） | 胜负 |
+|---|---:|---:|---:|---:|---|
+| props_hot | 3680.4 ms | 3093.6 ms | **−15.54%** | +16.17%（基线侧更慢） | 16/16 · 0/16 |
+| calls_hot | 1000.4 ms | 895.3 ms | **−9.61%** | +12.22% | 15/16 · 0/16 |
+| fib28（`ab_alternate` 16 轮） | 142.4 ms | 139.4 ms | −2.11% | — | 噪声边缘 |
+| `gox version`（60 轮交错） | 3.098 ms | 3.141 ms | +1.39% | A/A 噪声底 +1.09% | 冷启动账中性 |
+
+分配剖面无恶化（props 探针 allocs/op 与基线同级）；`gox version` 的
++1.39% 在本机 A/A 噪声底内（±1.1%），VM 结构体多三个 [256] 数组（6KB BSS）。
+
+**测量教训（本批新增）**：脏树构建的二进制，`gox version` 会走运行时
+`git status --porcelain --untracked-files=all`（buildinfo 的 dirty 判定，
+§12.30），本仓实测每次进程 spawn 多付 **~12ms** —— 第一次 A/B 全部数字
+因此失真 0.3~6%。纪律：**A/B 两侧都必须从干净树构建**；`(dirty, 仅跑批
+产物)` 的豁免只管标签文本，不管运行时成本。
+
+#### 12.38.5 复现
+
+```bash
+# 份额表（需 -tags opcost 构建）
+go build -tags opcost -trimpath -ldflags="-buildid=" -o /tmp/gox-opcost ./cmd/gox
+GOX_OPCODE_PROFILE=1 /tmp/gox-opcost scripts/bench/props_hot.js   # 表到 stderr
+
+# CPU 剖面（vm 包探针）
+go test ./vm/ -run '^$' -bench BenchmarkPropsHotProbe -benchtime 3x -cpuprofile /tmp/cpu.pb.gz
+
+# A/B（两侧干净树；>1s 负载必须角色对调跑两遍）
+python3 scripts/bench/ab_swapped.py scripts/bench/props_hot.js <base> <cand> lbl 8
+python3 scripts/bench/ab_swapped.py scripts/bench/props_hot.js <cand> <base> lbl-swapped 8
+python3 scripts/bench/ab_alternate.py --rounds 16 --label fib <base> <cand>
+
+# 语义闸门
+go test ./vm/ -run 'TestGlobalConstIC' -count=1 -v
+```
+
+#### 12.38.6 下一批靶子
+
+1. `calls_hot` 的 `add` 仍是每迭代一次 Get（2M 次/run）：非 const 函数声明
+   名字的读没有缓存资格。候选：函数声明绑定若从未被写，可比照 const 处理
+   （写一次即失效）——但 `DeclareGlobal` 刻意不 bump version（fn 重定义
+   语义），纪元模型需要补一条"fn 重定义 bump 纪元"。
+2. `GET_PROP`（props 5.78%）与 `POP`/`DUP`（合计 21%）未动。
+3. fib28 上 `LOAD`+`CONST` 36% 的取指路径已被 §12.34.5 证伪三条候选，
+   维持"只能靠寄存器化重写"的判断。
