@@ -123,7 +123,7 @@ darwin 目标需要本机 cgo 工具链（`CGO_ENABLED=1` + Apple 工具链）�
 | GPU_AppCPU（全帧） | 175.1 ms | 软件后端指纹：与 Total 差 <1% |
 | GPU_Total（全帧） | 181.0 ms | ≈ CPU 的 4.6x —— 与「慢约 5x」口径一致 |
 | GPU_Dirty（512²） | 147.9 ms | 与全帧几乎同速：软件 HAL 每 Draw 全量重建，脏区不省 |
-| GPU_UploadOnly | 2.68 ms | **唯一可迁移到真实硬件的数字**；硬件上应用 CPU 收益 ≈ 39.1 → 2.7ms（~14x） |
+| GPU_UploadOnly | 2.68 ms | 对应真机应用线程会付出的「提取+上传」段；但软件 HAL 实测值 ≠ 硬件 upload 时间，**不得据此推算硬件收益**（本表全为无硬件兜底口径） |
 
 ## 复跑核销（2026-11-15，Linux x86_64 32 核沙箱，无硬件）
 
@@ -946,4 +946,50 @@ darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER
 无硬件兜底口径，不进闸门、不对外。A 路径剩余真机项不变（三平台真机
 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件
 覆盖三项，需 GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。B 路径按 C 路径
+拍板口径未触碰。G-1 维持暂停，未触碰。
+
+## 2026-12-10 第七窗口（20:00）—— 数字可信订正：拆除「无硬件兜底冒充硬件收益」的两处硬编码
+
+背景（本窗口挑的两个可推进子项，均不碰真机项）：
+
+1. **数字可信口径订正（有文件变更）**：`scripts/bench-present-4k.sh` 的「结论口径」
+   曾硬编码 `~12x, 实测 32.4ms -> 2.7ms` 并标注为「硬件上的应用 CPU 收益」；
+   两个数字都出自 Xvfb + wgpu-software 无硬件沙箱（32.4ms 是 CPU_X11，2.7ms 是
+   GPU_UploadOnly），把兜底口径的差值冒充硬件结论。且已被 2026-12-08 复跑证伪：
+   CPU_X11 随 35c11cfe 优化从 39.1ms 降到 13.9ms，同一 2.67ms upload 口径下
+   收益收敛到 ~5.2x。同一错误的第二处在本文「本机实测对照数字」表
+   GPU_UploadOnly 行（`硬件上应用 CPU 收益 ≈ 39.1 → 2.7ms（~14x）`），一并订正。
+2. **漂移复跑核销**：main 自上次核销点 3b0451d 漂移 1 笔至 2062a574（0.30.0，
+   仅 `cmd/gox/main.go` 版本号），GPU 渲染面零变更，按口径做复跑而非抽查。
+
+变更（仅脚本 + 文档，零生产渲染代码改动、零 Prism 面改动）：
+
+- 脚本头补口径铁律：无硬件沙箱只产兜底口径，不进闸门不对外；真机 CPU blit vs
+  GPU 合成对照只能由 `GPU_HARDWARE_RUNNER=true` 硬件 runner 产出并注明型号/驱动/OS。
+- 每次运行自动写 `bench-results/present-4k-env.txt`（date/host/go/GPU_HARDWARE_RUNNER/
+  GOX_GPU/DISPLAY/分辨率/benchtime）—— 数字与环境同落盘（溯源公理：数字离开
+  上下文即失效）。
+- 「GPU_UploadOnly 可迁移到硬件」的推断改为谨慎表述：软件 HAL 实测值不等于硬件
+  upload 时间；移除硬编码 ~12x / 32.4ms→2.7x，明确「硬件收益不由本脚本计算」，
+  并写明历史数字被证伪的经过。
+- 本文实测对照表 GPU_UploadOnly 行同步改为「不得据此推算硬件收益」。
+
+验证（环境口径：Linux x86_64 沙箱，Xvfb + wgpu-software，go1.26.2，**无 GPU 硬件**
+—— 全部为兜底口径：不进闸门、不对外）：
+
+- `bash -n scripts/bench-present-4k.sh` 干净；`--full 3` 快速跑全绿，
+  `present-4k-env.txt` 落盘正确（GPU_HARDWARE_RUNNER=<unset>、口径标注生效）；
+- 双轨 build/vet 干净（默认轨 / `-tags gpu`）；
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1`
+  全绿（26 组件快照 A/B 零差异、像素精确、swapchain gate、两段式提交、swapBroken 委托单测）；
+- x11 swapchain e2e（Xvfb + 软件适配器，独立进程）**5/5 全绿**（阶段 1~4 全覆盖）；
+- 交叉编译矩阵 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64
+  `-tags gpu,nofakecgo`）；js/wasm 维持已知不支持，诚实输出；
+- 默认轨 `go test ./gfx/...` 全量回归：`gfx` 414.881s ok，全包 ok（backend/bind/
+  gpu/hostbridge/hosttest/mobile/softmedia/win32/x11 零失败）
+
+诚实口径：本窗口为**口径订正 + 漂移核销**，未产出 GPU 对照性能数字、无生产渲染代码
+改动；Prism 视觉一致性零退化（26 组件 A/B 差异像素 0，G-4 闸门未触碰）。A 路径剩余
+真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），
+属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。B 路径按 C 路径
 拍板口径未触碰。G-1 维持暂停，未触碰。

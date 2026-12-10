@@ -13,6 +13,12 @@
 #   数字不宜进那条闸门。两者互为补充, 不是竞争关系。
 #
 # 产物落在 bench-results/present-4k-*.txt (与 bench-all.sh 的 json 并存)。
+# 环境口径写入 bench-results/present-4k-env.txt —— 数字与环境必须同落盘,
+# 否则数字一旦脱离上下文被引用, 就会变成「无硬件兜底口径冒充硬件结论」。
+#
+# 【口径铁律】无 GPU 硬件的沙箱里本脚本只产出兜底口径数字: 钉相对趋势与
+# 接线正确性, 不进 nightly 闸门, 不对外。真机 CPU blit vs GPU 合成对照数字
+# 只能由 GPU_HARDWARE_RUNNER=true 的硬件 runner 产出, 且必须注明硬件/驱动/OS。
 #
 # 依赖: Xvfb (apt install xvfb); Go 1.26.2 (go.mod go-version-file)。
 # ============================================================================
@@ -35,6 +41,24 @@ W=3840 H=2160
 OUT="bench-results"
 mkdir -p "$OUT"
 
+# 环境声明与数字同落盘 (溯源公理: 数字离开上下文即失效)。
+{
+  echo "# bench-present-4k 环境口径"
+  echo "date_utc: $(date -u +%FT%TZ)"
+  echo "host: $(uname -srm)"
+  echo "go: $(go version)"
+  echo "GPU_HARDWARE_RUNNER: ${GPU_HARDWARE_RUNNER:-<unset>}"
+  echo "GOX_GPU: ${GOX_GPU:-<unset>}"
+  echo "DISPLAY: ${DISPLAY:-<unset>} (CPU 侧走 xvfb-run 自建 :NN)"
+  echo "resolution: ${W}x${H}x24"
+  echo "benchtime: full=${FULL_X}x dirty=${DIRTY_X}x"
+  if [[ "${GPU_HARDWARE_RUNNER:-}" == "true" ]]; then
+    echo "口径: 硬件 runner 守卫已开启 —— 仍须在本文件补记 GPU 型号/驱动/OS 方可对外引用"
+  else
+    echo "口径: 无硬件兜底 (Xvfb + wgpu-software 时) —— 不进闸门、不对外"
+  fi
+} | tee "$OUT/present-4k-env.txt"
+
 echo "== 1/2  CPU 路径 (x11 后端, 逐区域 PutImage) =="
 # Xvfb 屏幕必须 >= 4K, 否则建窗失败, 基准会 skip (输出里能看到原因)。
 xvfb-run -a -s "-screen 0 ${W}x${H}x24" \
@@ -53,11 +77,11 @@ go test -tags gpu ./gfx/gpu -run '^$' \
 
 cat <<EOF
 
-五个数怎么读 (cpu-ns/op 列, 4K 全帧除注明外):
+四个数怎么读 (cpu-ns/op 列, 4K 全帧除注明外):
   CPU_X11          —— x11 PutImage 的应用 CPU (33MB 逐像素换序 + Sync)
-  GPU_UploadOnly   —— 只做「子纹理提取 + WriteTexture」的应用 CPU。
-                      这是 GPU 路径**唯一可迁移到真实硬件**的数字: 真实 GPU 上
-                      应用线程的付出也就是提取+上传+编码, 之后异步。
+  GPU_UploadOnly   —— 只做「子纹理提取 + WriteTexture」的应用 CPU。它对应
+                      真机上应用线程会付出的那一段工作, 但**软件 HAL 的实测值
+                      不等于硬件 upload 时间**: 无硬件时不得据此推算硬件收益。
   GPU_AppCPU       —— 完整 ShowRegions, 不 Poll
   GPU_Total        —— 完整 ShowRegions, 每帧 PollWait
 
@@ -69,10 +93,19 @@ cat <<EOF
      与 scissor 脏区大小无关 —— 所以 GPU_Dirty 与 GPU 全帧几乎一样慢。
      脏矩形优化只在真实硬件上兑现 (只上传 1MB + scissor 重绘)。
 
-结论口径:
-  硬件上的应用 CPU 收益   = CPU_X11 - GPU_UploadOnly (~12x, 实测 32.4ms -> 2.7ms)
-  无 GPU 硬件时的最差代价 = GPU_Total (比 CPU_X11 还慢 ~5x —— 所以生产路径
-                            只在 BackendKind()=="hardware" 时包装, 见
-                            cmd/gox/gpu_present_init.go 的文件头)
+结论口径 (本脚本不产出硬件性能结论):
+  - 上面所有数字来自本次运行的环境 (见 bench-results/present-4k-env.txt)。
+    无 GPU 硬件时 = Xvfb + wgpu-software 纯 Go 软 HAL 的兜底口径: 只用于钉
+    相对趋势与接线正确性, **不进 nightly 闸门、不对外**。
+  - 「硬件收益」不由本脚本计算。曾在此硬编码 "~12x, 32.4ms -> 2.7ms" 并
+    标注为硬件收益 —— 那是用无硬件兜底数字的差值冒充硬件结论, 且已被
+    2026-12-08 复跑证伪 (CPU_X11 随 35c11cfe 优化从 39.1ms 降到 13.9ms,
+    同一 2.67ms upload 口径下收益收敛到 ~5.2x)。该数字已移除, 勿再引用。
+  - 可信的 CPU blit vs GPU 合成对照数字只能由 GPU_HARDWARE_RUNNER=true 的
+    真机 runner 跑同一 benchmark 产出, 并在产物中注明: GPU 型号 / 驱动版本 /
+    OS / 分辨率 / benchtime。缺任一项不得进闸门或对外。
+  - 生产路径只在 BackendKind()=="hardware" 时包装 (代码纪律, 与数字无关),
+    见 cmd/gox/gpu_present_init.go 文件头 —— 无硬件时最差代价是 GPU_Total
+    比 CPU_X11 慢, 这正是该纪律存在的原因, 不需要也不允许用兜底数字量化。
 X 服务器 (Xvfb) 是独立进程, 它的 CPU 不进任何一侧的 rusage。
 EOF
