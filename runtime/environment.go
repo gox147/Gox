@@ -167,28 +167,26 @@ func (e *Environment) Get(name string) (object.Value, bool) {
 }
 
 // GetBindingValue 是 Get 的三值版 (T3-4 第三十三批): 一次 map 查找同时
-// 返回 (值, 是否存在, 是否 const 绑定, 是否函数声明绑定)。OP_LOAD_GLOBAL
-// 的重填路径用它 —— 若先 Get 再 IsConst 就是两次字符串哈希, 在「每迭代都
-// 重填的非 const 名字」(calls_hot 的 `add`) 上把 const 缓存的收益吃回去。
-// 第三十四批带出 isFnDecl: fn 声明绑定比照 const 入绑定槽纪元直读缓存,
-// 语义分界是 Set 命中 IsFnDecl 槽会 bump 纪元 (见 Set 内注释)。惰性绑定
-// 物化后重读, 与 Get 逐字节同语义。
-func (e *Environment) GetBindingValue(name string) (val object.Value, found, isConst, isFnDecl bool) {
+// 返回 (值, 是否存在, 是否 const 绑定)。OP_LOAD_GLOBAL 的重填路径用它 ——
+// 若先 Get 再 IsConst 就是两次字符串哈希, 在「每迭代都重填的非 const 名字」
+// (calls_hot 的 `add`) 上把 const 缓存的收益吃回去。惰性绑定物化后重读,
+// 与 Get 逐字节同语义。
+func (e *Environment) GetBindingValue(name string) (val object.Value, found bool, isConst bool) {
 	obj, ok := e.store[name]
 	if ok {
 		if obj.lazy != nil {
 			e.materialize(name)
 			obj, ok = e.store[name]
 			if !ok {
-				return nil, false, false, false
+				return nil, false, false
 			}
 		}
-		return obj.Value, true, obj.IsConst, obj.IsFnDecl
+		return obj.Value, true, obj.IsConst
 	}
 	if e.outer != nil {
 		return e.outer.GetBindingValue(name)
 	}
-	return nil, false, false, false
+	return nil, false, false
 }
 
 // DeclareLazy 声明惰性全局绑定 (T3-5 冷启动惰性化)。
@@ -264,15 +262,6 @@ func (e *Environment) Set(name string, val object.Value) error {
 		e.store[name] = binding
 		e.bumpVersion()
 		e.noteGlobalThisWrite(name)
-		// T3-4 第三十四批: fn 声明绑定允许被普通赋值改写 (与 const 的唯一
-		// 语义差别), 而 fn 直读缓存与 const 直读缓存共用「绑定槽纪元」做
-		// 失效判据。赋值命中 IsFnDecl 槽时必须 bump 纪元, 否则缓存会藏旧
-		// 函数值 (vm/global_fndecl_ic_gate_test.go 场景 C/C2/C3 钉死)。
-		// let / var / 隐式全局的热写不在此列 —— 它们不入该缓存, 热循环
-		// 的失效面保持与第三十三批一致 (Set 不 bump 纪元)。
-		if binding.IsFnDecl {
-			e.bumpValueVer()
-		}
 		return nil
 	}
 	if e.outer != nil {
