@@ -324,9 +324,10 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				var val object.Value
 				var found bool
 				idx := int(operand) & (len(vm.globalICKey) - 1)
-				if vm.globalICVersion == vm.globals.Version() && vm.globalICKey[idx] == s {
+				ver := vm.globals.Version()
+				if vm.globalICVer[idx] == ver && vm.globalICKey[idx] == s {
 					val, found = vm.globalICVal[idx], vm.globalICFound[idx]
-				} else if s == vm.lastStoreKey && vm.lastStoreVer == vm.globals.Version() {
+				} else if s == vm.lastStoreKey && vm.lastStoreVer == ver {
 					// T3-4 热点优化三: 写后直通。STORE_GLOBAL 每次都 bump
 					// 版本 (IC 整体失效)，紧接着的下一次迭代同名字读就得重填
 					// —— `t = add(t, i)` 循环里 t/i 每迭代各一次 map Get。
@@ -334,26 +335,16 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 					// 在 lastStore 三槽，此处 O(1) 直取，语义与 Get 等价
 					// (版本相符 ⇒ 自该次写以来无任何绑定变更)。
 					val, found = vm.lastStoreVal, true
-					if vm.globalICVersion != vm.globals.Version() {
-						vm.globalICVersion = vm.globals.Version()
-						for i := range vm.globalICKey {
-							vm.globalICKey[i] = nil
-						}
-					}
 					vm.globalICKey[idx] = s
 					vm.globalICVal[idx] = val
 					vm.globalICFound[idx] = found
+					vm.globalICVer[idx] = ver
 				} else {
-					if vm.globalICVersion != vm.globals.Version() {
-						vm.globalICVersion = vm.globals.Version()
-						for i := range vm.globalICKey {
-							vm.globalICKey[i] = nil
-						}
-					}
 					val, found = vm.globals.Get(s.Value)
 					vm.globalICKey[idx] = s
 					vm.globalICVal[idx] = val
 					vm.globalICFound[idx] = found
+					vm.globalICVer[idx] = ver
 				}
 				if !found {
 					if err := vm.throwNamedError("ReferenceError", "%s is not defined", s.Value); err != nil {

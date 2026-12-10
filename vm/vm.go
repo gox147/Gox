@@ -178,14 +178,23 @@ type VM struct {
 
 	// 全局读取内联缓存 (T2-4 热点优化): OP_LOAD_GLOBAL 以「常量池索引」
 	// 直映射到缓存槽, 键是常量池里的 *object.String 指针 (同一调用点的
-	// 名字字符串对象恒定)。globalICVersion 是全局环境绑定版本快照, 与
-	// runtime.Environment.Version() 不一致即整体作废 (绑定值变更必经
-	// Environment 的写方法, 全部带版本自增)。全局访问器 (Accessor) 的
-	// 缓存值同样安全: 绑定值被替换时版本已变, getter 每次访问仍照常执行。
-	globalICVersion uint64
-	globalICKey     [256]*object.String
-	globalICVal     [256]object.Value
-	globalICFound   [256]bool
+	// 名字字符串对象恒定)。globalICVer 是**逐槽**的版本快照 (T3-4 第三十三
+	// 批，由整表快照+整体清零改来)：槽有效 ⇔ globalICVer[idx] ==
+	// Environment.Version() 且键匹配。
+	//
+	// 为什么改成逐槽：旧方案是"整表一个版本 + 失效时把 256 个键清零"。
+	// 清零不是可有可无的优化——若只更新整表版本而不清键，别的调用点补填
+	// 自己的槽时会把"整表版本"刷新到当前值，使**其它槽里旧版本留下的
+	// (键, 值) 对**通过校验、被当成新值直读（脏读）。但清零的代价在热循环
+	// 上是每轮一次 2KB 的 memclr：props_hot 每迭代 2 次 STORE 都 bump
+	// version，剖面里 memclrNoHeapPointers 占 flat 5.9% 全部来自这里。
+	// 逐槽版本让"补填一个槽"只刷新该槽的有效性，语义等价而清零消失。
+	// 全局访问器 (Accessor) 的缓存值同样安全: 绑定值被替换时版本已变,
+	// getter 每次访问仍照常执行。
+	globalICVer   [256]uint64
+	globalICKey   [256]*object.String
+	globalICVal   [256]object.Value
+	globalICFound [256]bool
 
 	// globalThis 缓存 (T3-4 热点优化二): sloppy 裸调用 (fib(n-1) 这类无接收者
 	// 调用) 的 this 归一要取 globalThis，此前每次 normalizedThis 都走
