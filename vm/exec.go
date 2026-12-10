@@ -340,12 +340,17 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 					vm.globalICFound[idx] = found
 					vm.globalICVer[idx] = ver
 				} else {
-					// T3-4 第三十三批: const 绑定直读。判据是绑定槽纪元
-					// (ValueEpoch, 只被覆写类冷路径 bump)，不被热循环的 let
-					// 写打穿 —— 语义边界见 vm/global_const_ic_gate_test.go
-					// 与 vm/vm.go 的字段注释。
+					// T3-4 第三十三/三十四批: const 与 fn 声明绑定直读。判据是
+					// 绑定槽纪元 (ValueEpoch, 只被覆写类冷路径 bump)，不被热循环
+					// 的 let 写打穿 —— 语义边界见 vm/global_const_ic_gate_test.go、
+					// vm/global_fndecl_ic_gate_test.go 与 vm/vm.go 的字段注释。
+					// 第三十四批把 IsFnDecl 绑定纳入: fn 声明的值只能被 fn 重定义
+					// (DeclareGlobal)、普通赋值 (Set 命中 IsFnDecl 槽时 bump 纪元)、
+					// defineProperty / globalThis.x= 这类路径改变 —— 全部在纪元
+					// 失效面上。calls_hot 的 `add` 每迭代一次 Get (2M 次/run) 从此
+					// 走 O(1) 纪元比对。
 					//
-					// 位置纪律 (同批 A/B 实测): const 检查**必须放在
+					// 位置纪律 (第三十三批 A/B 实测): const/fn 检查**必须放在
 					// version-IC 与 lastStore 都 miss 的分支内**。顶置时
 					// 所有 LOAD_GLOBAL 都要先付一次 epoch 解引用 + 键比较，
 					// calls_hot 实测从 −14% 回退到 −8%; 放在这里, 只有
@@ -355,20 +360,20 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 						vm.stack.Push(vm.globalConstICVal[idx])
 						continue
 					}
-					var isConstB bool
-					val, found, isConstB = vm.globals.GetBindingValue(s.Value)
+					var isConstB, isFnDeclB bool
+					val, found, isConstB, isFnDeclB = vm.globals.GetBindingValue(s.Value)
 					vm.globalICKey[idx] = s
 					vm.globalICVal[idx] = val
 					vm.globalICFound[idx] = found
 					vm.globalICVer[idx] = ver
-					// const 绑定入直读缓存。只缓存 found (TDZ not-found 永不
+					// const / fn 声明绑定入直读缓存。只缓存 found (TDZ not-found 永不
 					// 入缓存: 初始化前抛、初始化后同函数再读必须得值) 且非
-					// Accessor (getter 每次照常执行) 的读。IsConst 经
+					// Accessor (getter 每次照常执行) 的读。isConst / isFnDecl 经
 					// GetBindingValue 与 Get 同一次查找带出 —— 重填路径零
 					// 额外 map 开销 (第三十三批第二次迭代修正: 初版 Get 后
 					// 补 IsConst, 在 calls_hot 的 add 每迭代重填上多付一次
 					// 字符串哈希, 实测 −6%)。
-					if found && isConstB {
+					if found && (isConstB || isFnDeclB) {
 						if _, isAcc := val.(*object.Accessor); !isAcc {
 							vm.globalConstICKey[idx] = s
 							vm.globalConstICVal[idx] = val
