@@ -103,6 +103,9 @@ bench-results/perf-stress-*.json
 # 4K 呈现 A/B 基准（scripts/bench-present-4k.sh）的 txt 口径产物：同属观测产物，
 # 结论写进提交信息/文档，文件本身不入库。
 bench-results/present-4k-*.txt
+# 三轨核销（scripts/gpu-track-audit.sh）环境 + 结果同落盘快照：同属观测产物，
+# 数字与环境同文件落盘供引用时溯源，文件本身不入库。
+bench-results/gpu-track-audit-*.txt
 # 冷启动三条口径的原始结果（T3-5，scripts/check-coldstart.py 消费）：与 perf-probe
 # 同属观测产物 —— 闸门只读「最新一份」，历史值一律落进 coldstart-baseline.json
 # 与 docs/performance.md §12.5 的台账。进程级那份（coldstart-process-*.json）

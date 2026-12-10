@@ -11,6 +11,10 @@
 #     不对外; 有硬件机器上重跑本脚本覆盖对应行, 才是可信数字。
 #   - nogpu / cgo(骨架) 轨恒不做呈现包装, 与硬件无关。
 #
+# 产物: 环境口径 + 核销结果同落盘 bench-results/gpu-track-audit-report.txt
+#       (与 bench-present-4k.sh 的 env.txt 同源; 观测产物, 已 gitignore,
+#        结论写进提交信息/文档 —— 数字离开环境上下文即失效, 溯源公理)。
+#
 # 用法: ./scripts/gpu-track-audit.sh            # 三轨逐项核销
 #       ./scripts/gpu-track-audit.sh --xcompile # 追加交叉编译矩阵抽查
 # ============================================================================
@@ -26,6 +30,28 @@ row() { # track platform kind backend available extra...
   printf '| %s | %s | %s | %s | %s | %s |\n' "$1" "$2" "$3" "$4" "$5" "${6:--}"
 }
 
+# 环境口径先落盘, 结果与数字随后同文件追加 (tail -f 即得一份可溯源快照)。
+OUT="bench-results"
+mkdir -p "$OUT"
+REPORT="$OUT/gpu-track-audit-report.txt"
+{
+  echo "# gpu-track-audit 环境口径（三轨核销 + 交叉编译矩阵）"
+  echo "date_utc: $(date -u +%FT%TZ)"
+  echo "host: $(uname -srm)"
+  echo "go: $(go version)"
+  echo "git_commit: $(git rev-parse --short HEAD 2>/dev/null || echo '<unknown>')"
+  echo "GPU_HARDWARE_RUNNER: ${GPU_HARDWARE_RUNNER:-<unset>}"
+  echo "GOX_GPU: ${GOX_GPU:-<unset>}"
+  if [[ "${GPU_HARDWARE_RUNNER:-}" == "true" ]]; then
+    echo "口径: 硬件 runner 守卫已开启 —— 仍须补记 GPU 型号/驱动/OS 方可对外引用"
+  else
+    echo "口径: 无 GPU 硬件兜底 —— 三轨表中 kind=software 行不进闸门、不对外;"
+    echo "      交叉编译 ok 仅编译期验证, ≠ 运行时 GPU 可用, 不构成三平台可用证据"
+  fi
+  echo ""
+} > "$REPORT"
+
+report() {
 echo "GPU 三轨核销 ($(date '+%F %T'), host: $(uname -sm), gpu probe below)"
 echo "| 轨 | 平台 | BackendKind | Backend | Available | 备注 |"
 echo "|---|---|---|---|---|---|"
@@ -91,6 +117,8 @@ echo "  - CI gpu 跑批: ${gpu_ci:-无 (见 .github/workflows/gpu-present.yml �
 if [[ "$XCOMPILE" == 1 ]]; then
   echo ""
   echo "交叉编译矩阵抽查 (CGO_ENABLED=0, 编译期验证 wgpu 纯 Go 可交叉):"
+  echo "  口径: 下列 ok 只表示 CGO_ENABLED=0 能编译过, 不涉及 GPU 硬件/驱动,"
+  echo "        不等于该平台 GPU 运行时可用; 真机点亮属 G-1 硬件项, 不进闸门"
   # darwin 必须加 nofakecgo: cocoa (purego) 与 goffi 各带一份 fakecgo,
   # CGO_ENABLED=0 下 _cgo_init 重复定义 (2026-11-19 08:00 窗口修复,
   # 见 docs/gpu-track-audit.md「darwin 交叉编译冲突」节)。
@@ -103,3 +131,7 @@ if [[ "$XCOMPILE" == 1 ]]; then
       && echo "  ok   $tgt (-tags $_tags)" || echo "  FAIL $tgt"
   done
 fi
+}
+
+# 结果同屏输出 + 追加到环境头之后 (数字与环境同处一份, 可整体引用或溯源)。
+report | tee -a "$REPORT"

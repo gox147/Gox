@@ -1023,3 +1023,25 @@ audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），�
 - 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）；js/wasm 维持已知不支持，诚实输出。
 
 诚实口径：本窗口为**口径订正收尾 + 漂移核销**，未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0（Prism 零退化）。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。本单维持 running 不虚标 done。
+
+## 2026-12-11 04:00 第九窗口 —— 三轨核销环境落盘（堵同类口径漏洞）+ 漂移复跑核销
+
+本窗口挑的两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动）：
+
+**子项 1：三轨核销补上「环境随结果同落盘」——堵住与 4K 基准同源的口径漏洞。**
+第七窗口（12-10 20:00）给 `scripts/bench-present-4k.sh` 加了环境随数字落盘（`present-4k-env.txt`），但 `scripts/gpu-track-audit.sh` 的三轨核销表 / 交叉编译矩阵**此前无环境落盘**——这些同样是「GPU 事实」，尤其「交叉编译 6 目标 ok」极易脱离上下文被误读为「GPU 三平台可用」，正是用户口径明令拒绝的「无硬件兜底冒充硬件结论」温床。本窗口处置（仅脚本 + 文档 + .gitignore）：
+- 脚本运行先写 `bench-results/gpu-track-audit-report.txt` 环境头：`date_utc / host / go / git_commit / GPU_HARDWARE_RUNNER / GOX_GPU` + 口径声明（无硬件时明写「kind=software 不进闸门、交叉编译 ok 仅编译期验证 ≠ 运行时可用」）；核销结果随后 `tee -a` 同文件追加，数字与环境同处一份、可整体溯源引用。
+- 交叉编译矩阵输出加口径尾注：ok 只表示 `CGO_ENABLED=0` 能编译过，不涉及 GPU 硬件/驱动，不构成三平台可用证据（真机点亮属 G-1 硬件项）。
+- `.gitignore` 追加 `bench-results/gpu-track-audit-*.txt`（观测产物不入库，结论进提交信息/文档，与 present-4k-*.txt 同款）。
+
+**子项 2：漂移复跑核销。** main 自上次核销点 `878bc903` 漂移 4 笔至 `27e65f1`（b26700d/0e8d86d/c256865/27e65f1，均 T3-4 perf(vm)/test(vm)，`gfx/gpu` 与 gfx 渲染面零变更），按口径全量复跑而非抽查。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+- `bash -n` 脚本干净；快速试跑落盘产物正确（环境头 + 三轨表同文件、`GPU_HARDWARE_RUNNER=<unset>` 口径标注生效、gitignore 命中）；
+- 双轨 build/vet 干净（默认轨 / `-tags gpu`）；`GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1` 全绿；
+- 视觉闸门显式复跑：`TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、`TestGPUPresentPixelExact`（0/120000）、`TestGPUSnapshotABGate`、`TestSwapchainGate`(5 道)、`TestSwapchainCommitGate`(4 例)、`TestSwapchainBrokenFallback` 全 PASS，FAIL 0 —— **Prism 视觉一致性零退化，G-4 闸门未触碰**；
+- x11 swapchain e2e（Xvfb + 软件适配器，独立进程）`-count=5 -v` **5/5 真 PASS**（非 SKIP，阶段 1~4 全覆盖）；
+- 默认轨 `go test ./gfx/... -count=1` 全量：gfx 416.163s ok，全包零失败；
+- 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）；js/wasm 维持已知不支持，诚实输出；新增口径尾注生效。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，本沙箱不可达，**不声称 A 路径完成，本单维持 running 不虚标 done**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
