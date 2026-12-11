@@ -4553,3 +4553,59 @@ go run ./tools/abcontract -history HEAD~3..HEAD
 
 原始数据：`bench-results/t3-4-batch34-*.json`（aa/ab/ab-swapped×calls·props、
 fib28、startup、批前基线 bench-compare）。
+
+### 12.40 T3-4 第三十五批：GET_PROP 方法读单态直读 IC —— 候选被 A/B 否掉（2026-12-11 夜批）
+
+§12.39.5 靶子 1 的执行记录。**结论先行：候选按 rfQVwD 的 5% 纪律被否掉，
+生产改动已 revert（`bc0895c`），语义闸门（`1a027de`，12 场景）保留** ——
+与第二十三批同款处置：负结果照实入库，防后续批次重复踩同一处。
+
+#### 12.40.1 候选设计（已在 `77f0e34` 完整实现并测毕）
+
+- `object.Object.propEpoch` 属性纪元：值覆写 / 新增 / 删除 / defineProperty /
+  访问器定义自增；Proto 重挂不自增（重挂后链走查要么到不了缓存 owner、要么
+  被遮蔽对象的纪元漂移暴露，失效面完整）。
+- VM 侧按常量池 operand 索引的单态 IC：命中 = 指针身份 + 链走查纪元累加比对
+  （自有属性形态免走查）；保守边界：非 `*Object` 接收者 / 链含 Proxy /
+  访问器 / not-found / owner 距离 >3 跳一律走通用路径；单站点连续 miss ≥16
+  自动停用（v.x 这类"每轮被写打穿"的站点 16 次后退化为通用路径）。
+- 语义闸门 `vm/getprop_ic_gate_test.go`：稳定方法读 / 同属性覆写 / 别的属性
+  写不打穿 / delete 回落 / defineProperty / getter 副作用 / 原型重挂 / 原型
+  方法重定义 / not-found 补定义 / Proxy trap / 类实例 / null TypeError
+  共 12 场景，**生产改动前基线全绿，revert 后仍全绿**（语义本身与候选无关，
+  留作后续属性路径改动的护栏）。
+
+#### 12.40.2 A/B（两侧干净树带 vcs 戳二进制：基线 `1a027de`、候选 `77f0e34`，`ab_swapped` 双角色对调）
+
+| 负载 | 方向1 | 方向2（对调） | 胜负 |
+|---|---:|---:|---|
+| props_hot | +1.97%（7/16） | −1.39%（9/16） | 分不出，方向不稳 |
+| calls_hot | −0.16%（8/16） | −3.52%（14/16） | 分不出 |
+| fib28（ab_alternate 16 轮） | −2.19%（14/16，对 IC 无感的负载 ⇒ 纯噪声） | — | 噪声底 ±2% |
+| startup_idle（30 轮交错） | −1.47%（20/30） | — | 噪声底内 |
+
+均远低于 5% 判据，且 fib28（不含 GET_PROP）漂出 −2.19% 说明本机噪声底
+≥2%，全部 delta 无统计意义。补充测量教训两笔：
+
+1. **不带 vcs 戳的二进制不可作 A/B 基准**（§12.30 的既有纪律）；且
+   **Go 在 linked worktree（`.git` 为文件）里会静默跳过 vcs 戳** —— 本批
+   worktree 构建全部无戳，`gox version` 报"不可作 A/B 基准"。带戳构建必须
+   在主仓内检出对应提交完成（本批做法）。
+2. **pprof 的 cum 份额 ≠ 收益上限**：`getPropProtoAware` cum 6.2% 是 CPU
+   时间份额，被无法受益的读稀释 —— props_hot 的 GET_PROP 只有 ~2.7% 指令
+   份额（v.x 6M 次读 + v.len2 30 万次，前者被接收者写打穿、只能靠 16 次
+   miss 后停用兜底），calls_hot ~1.5%。按每实例节省 60% 估算，理论上限
+   props ~1.6%、calls ~1%，**从份额表就该预判到不及格** —— 本批的教训：
+   动手前先用 opcode 计数换算收益上限（§12.38.1 的份额表玩法），cum 剖面
+   只能用来找根因，不能用来立项。
+
+#### 12.40.3 复现
+
+```bash
+go test ./vm/ -run 'TestGetPropIC' -count=1 -v          # 12 场景闸门
+git show 77f0e34:vm/getprop_ic.go                        # 被否候选的完整实现
+git show 77f0e34 --stat                                  # 生产改动范围
+```
+
+原始数据：`bench-results/t3-4-batch35-ab-*.json`（props/calls 双向 swapped、
+fib28、startup；两侧二进制 `1a027de` vs `77f0e34`，均带 vcs 戳）。
