@@ -1067,3 +1067,29 @@ audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），�
 - 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）；js/wasm 维持已知不支持（wgpu `hal/allbackends` 无 wasm 构建，脚本容错、整体 exit 0），诚实输出——非本次改动引入，与基线逐项一致。
 
 诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。子项 1/2 修的是「数字与环境的绑定闭环」，不产出也不需要真机数字；子项 2 在真机 runner 上能否采到真实身份取决于 runner 是否暴露工具/节点——本沙箱无法验证真实采集成功路径，仅验证降级路径（UNKNOWN 诚实标注）。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，本沙箱不可达，**不声称 A 路径完成，本单维持 running 不虚标 done**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-11 20:00 第十一窗口 —— 4K 基准环境口径自包含订正 + `--dirty` 参数闭环 + 漂移复跑核销
+
+本窗口挑的两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动）：
+
+**子项 1：`bench-present-4k.sh` 数字与环境的绑定闭环补全（两处开环点）。**
+第九窗口给三轨审计表加了环境随结果落盘、第十窗口给两脚本加了 CI 硬件信号同源 + 硬件身份自动采集，但 4K 基准脚本自身仍留两个开环点：
+
+1. **缺 `git_commit` 锚点**：同仓库 `gpu-track-audit.sh` 的环境头早有 `git_commit:`，4K 基准环境头却没有——同一批 GPU 事实两份产物，一份绑 commit、一份不绑；真机数字一旦脱离 commit 被单独引用即无法精确溯源。本窗口对齐：环境头补 `git_commit: $(git rev-parse --short HEAD ...)`（不可得时 `<unknown>` 诚实兜底）。
+2. **`--dirty` 参数解析后闲置、环境头却虚报未执行的口径**：`DIRTY_X` 全程只出现在 usage/初始化/解析/`echo "benchtime: ... dirty=${DIRTY_X}x"` 四处，从未驱动任何 benchmark；且全帧段用裸前缀 `-bench 'BenchmarkPresent4K_CPU'`/`'BenchmarkPresent4K_GPU'` 做匹配，实测顺带把 `_Dirty` 变体混进全帧产物——等于环境头声称了 dirty 口径、产物归属又混乱。本窗口三处订正：
+   - `--dirty N` 接上仓库已存在的三项 dirty benchmark（`BenchmarkPresent4K_CPU_X11_Dirty` / `BenchmarkPresent4K_GPU_AppCPU_Dirty` / `BenchmarkPresent4K_GPU_Total_Dirty`，均 512x512 脏区），产物单独落 `present-4k-{cpu,gpu}-dirty.txt`（已被既有 .gitignore 命中）；
+   - 全帧段 benchmark 正则收紧为 `^...$` 全锚定（`^BenchmarkPresent4K_CPU_X11$` / `^BenchmarkPresent4K_GPU_(AppCPU|Total|UploadOnly)$`），Dirty 变体不再混入全帧产物、`--dirty` 时也不会重复跑；
+   - 环境头 `benchtime:` 按实际执行写：未给 `--dirty` 明写「dirty 未执行；需 --dirty N 启用」，给了才写 dirty 字段——**不再声称未发生的口径**。
+
+**子项 2：漂移复跑核销。** main 自上次核销点 `0d1dced` 漂移 1 笔至 `f92cdbb`（`chore(release)` 自动发版 v0.31.0，GPU 渲染面零变更），按口径全量复跑而非抽查。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+
+- `bash -n` 两脚本干净；**端到端最小实跑**（`--full 1 --dirty 1` + 默认模式各一次）确认：`git_commit: f92cdbb` 落盘、默认模式 `benchtime: full=1x (dirty 未执行...)`、`--dirty` 模式 dirty 字段与实际三项 benchmark 一一对应、全帧段无 `_Dirty` 混入、每个 dirty benchmark 仅跑一次、四份 txt 产物归属清晰。观测产物实跑后被 `git checkout --` 复位，未污染提交。
+- 双轨 build/vet 干净（默认轨 / `-tags gpu`）；
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1` 全绿；视觉闸门显式复跑：`TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、`TestGPUPresentPixelExact`（0/120000）、`TestGPUSnapshotABGate`、`TestSwapchainGate`(5 道)、`TestSwapchainCommitGate`、`TestSwapchainBrokenFallback` 全 PASS —— **Prism 视觉一致性零退化，G-4 闸门未触碰**；
+- x11 swapchain e2e（Xvfb + 软件适配器，独立进程）`-count=1` × 5 次 **5/5 真 PASS**；
+- 默认轨 `go test ./gfx/... -count=1` 全量回归：`gfx` 415.450s ok，9 包全绿（FAIL 行 0）；
+- 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）；js/wasm 维持已知不支持（wgpu `hal/allbackends` 无 wasm 构建），诚实输出——非本次改动引入，与基线逐项一致。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。子项 1 修的是「数字与环境的绑定闭环 + 环境头诚实性」，不产出也不需要真机数字；实跑出现的 CPU/GPU ns/op 仅为 `--full 1 --dirty 1` 的冒烟验证值（无硬件兜底、不进闸门、不对外），未写入提交信息之外的任何结论。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，本沙箱不可达，**不声称 A 路径完成，本单维持 running 不虚标 done**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。

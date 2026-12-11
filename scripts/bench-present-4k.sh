@@ -4,7 +4,7 @@
 #
 #   ./scripts/bench-present-4k.sh                # 默认 benchtime: 全帧 20x / 脏区 100x
 #   ./scripts/bench-present-4k.sh --full 50      # 全帧每项 50 次
-#   ./scripts/bench-present-4k.sh --dirty 200    # 脏矩形每项 200 次
+#   ./scripts/bench-present-4k.sh --dirty 200    # 全帧 20x + 追加 512x512 脏区每项 200 次
 #
 # 为什么单独一个脚本而不并进 bench-all.sh:
 #   bench-all.sh 是 nightly 性能闸门 (看板 rKpKpD), 判 gox/node 比值,
@@ -29,10 +29,11 @@ cd "$ROOT"
 
 FULL_X=20
 DIRTY_X=100
+RUN_DIRTY=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --full)  FULL_X="$2"; shift 2 ;;
-    --dirty) DIRTY_X="$2"; shift 2 ;;
+    --dirty) DIRTY_X="$2"; RUN_DIRTY=1; shift 2 ;;
     *) echo "未知参数: $1" >&2; exit 2 ;;
   esac
 done
@@ -88,11 +89,18 @@ gpu_identity() {
   echo "date_utc: $(date -u +%FT%TZ)"
   echo "host: $(uname -srm)"
   echo "go: $(go version)"
+  echo "git_commit: $(git rev-parse --short HEAD 2>/dev/null || echo '<unknown>')"
   echo "GPU_HARDWARE_RUNNER: ${GPU_HARDWARE_RUNNER:-<unset>}"
   echo "GOX_GPU: ${GOX_GPU:-<unset>}"
   echo "DISPLAY: ${DISPLAY:-<unset>} (CPU 侧走 xvfb-run 自建 :NN)"
   echo "resolution: ${W}x${H}x24"
-  echo "benchtime: full=${FULL_X}x dirty=${DIRTY_X}x"
+  # 只声称实际执行的口径: 未给 --dirty 时不写 dirty 字段, 避免环境头虚报
+  # 一个从未跑过的口径 (与「数字离开上下文即失效」同源的诚实性要求)。
+  if [[ "$RUN_DIRTY" -eq 1 ]]; then
+    echo "benchtime: full=${FULL_X}x dirty=${DIRTY_X}x (dirty=512x512 脏区, 三项独立 benchmark)"
+  else
+    echo "benchtime: full=${FULL_X}x (dirty 未执行; 需 --dirty N 启用)"
+  fi
   if [[ "${GPU_HARDWARE_RUNNER:-}" == "true" ]]; then
     echo "口径: 硬件 runner 守卫已开启 —— 下列硬件身份由脚本自动采集; 任一字段为 UNKNOWN 时不得对外引用, 须先在 runner 暴露对应工具/节点后重跑"
     gpu_identity
@@ -101,11 +109,13 @@ gpu_identity() {
   fi
 } | tee "$OUT/present-4k-env.txt"
 
+# benchmark 名必须 ^...$ 全锚定: 裸前缀 'BenchmarkPresent4K_CPU' 会连带
+# 匹配 _Dirty 变体, 让脏区数字混进全帧产物、且 --dirty 时重复跑一遍。
 echo "== 1/2  CPU 路径 (x11 后端, 逐区域 PutImage) =="
 # Xvfb 屏幕必须 >= 4K, 否则建窗失败, 基准会 skip (输出里能看到原因)。
 xvfb-run -a -s "-screen 0 ${W}x${H}x24" \
   go test ./gfx -run '^$' \
-    -bench 'BenchmarkPresent4K_CPU' \
+    -bench '^BenchmarkPresent4K_CPU_X11$' \
     -benchtime "${FULL_X}x" \
     -benchmem 2>&1 | tee "$OUT/present-4k-cpu.txt"
 
@@ -113,13 +123,34 @@ echo
 echo "== 2/2  GPU 路径 (gfx/gpu, 需 -tags gpu) =="
 # AppCPU 口径全帧用 FULL_X; Total 口径含 Poll 等待, 次数减半防超时。
 go test -tags gpu ./gfx/gpu -run '^$' \
-  -bench 'BenchmarkPresent4K_GPU' \
+  -bench '^BenchmarkPresent4K_GPU_(AppCPU|Total|UploadOnly)$' \
   -benchtime "${FULL_X}x" \
   -benchmem 2>&1 | tee "$OUT/present-4k-gpu.txt"
 
+# 脏区口径: 仅 --dirty 给定时执行。此前 --dirty 只解析不用、环境头却写
+# dirty=${DIRTY_X}x, 等于声称了一个从未发生的口径 —— 现接上仓库里已存在的
+# 三项 dirty benchmark (CPU_X11_Dirty / GPU_AppCPU_Dirty / GPU_Total_Dirty),
+# 使参数与环境头都与实际执行闭环。仍为兜底口径: 不进闸门、不对外。
+if [[ "$RUN_DIRTY" -eq 1 ]]; then
+  echo
+  echo "== 3/4  CPU 脏区路径 (x11 后端, 512x512 脏矩形) =="
+  xvfb-run -a -s "-screen 0 ${W}x${H}x24" \
+    go test ./gfx -run '^$' \
+      -bench '^BenchmarkPresent4K_CPU_X11_Dirty$' \
+      -benchtime "${DIRTY_X}x" \
+      -benchmem 2>&1 | tee "$OUT/present-4k-cpu-dirty.txt"
+
+  echo
+  echo "== 4/4  GPU 脏区路径 (gfx/gpu, 需 -tags gpu) =="
+  go test -tags gpu ./gfx/gpu -run '^$' \
+    -bench '^BenchmarkPresent4K_GPU_(AppCPU|Total)_Dirty$' \
+    -benchtime "${DIRTY_X}x" \
+    -benchmem 2>&1 | tee "$OUT/present-4k-gpu-dirty.txt"
+fi
+
 cat <<EOF
 
-四个数怎么读 (cpu-ns/op 列, 4K 全帧除注明外):
+四个数怎么读 (cpu-ns/op 列, 4K 全帧除注明外; --dirty 时另有 512x512 脏区三项):
   CPU_X11          —— x11 PutImage 的应用 CPU (33MB 逐像素换序 + Sync)
   GPU_UploadOnly   —— 只做「子纹理提取 + WriteTexture」的应用 CPU。它对应
                       真机上应用线程会付出的那一段工作, 但**软件 HAL 的实测值
