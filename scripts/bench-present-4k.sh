@@ -125,7 +125,13 @@ fi
     echo "benchtime: full=${FULL_X}x (dirty 未执行; 需 --dirty N 启用)"
   fi
   if [[ "${GPU_HARDWARE_RUNNER:-}" == "true" ]]; then
-    echo "口径: 硬件 runner 守卫已开启 —— 硬件身份自动采集; 身份缺失即 hard fail (见上方硬闸门)"
+    # 环境头必须与硬闸门实际行为一致 (溯源公理: 口径脱离实际即失效)。
+    # GPU_REQUIRE_HW_IDENTITY=false 时上方已豁免身份校验, 不能仍自称 hard fail。
+    if [[ "${GPU_REQUIRE_HW_IDENTITY:-true}" == "true" ]]; then
+      echo "口径: 硬件 runner 守卫已开启 —— 硬件身份自动采集; 身份缺失即 hard fail (见上方硬闸门)"
+    else
+      echo "口径: 硬件 runner 守卫已开启, 但 GPU_REQUIRE_HW_IDENTITY=false 已豁免身份硬闸门 —— 本次硬件身份可能不完整, 数字不得对外引用"
+    fi
     echo "$HW_IDENTITY"
   else
     echo "口径: 无硬件兜底 (Xvfb + wgpu-software 时) —— 不进闸门、不对外"

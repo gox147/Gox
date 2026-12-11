@@ -1093,3 +1093,28 @@ audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），�
 - 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）；js/wasm 维持已知不支持（wgpu `hal/allbackends` 无 wasm 构建），诚实输出——非本次改动引入，与基线逐项一致。
 
 诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。子项 1 修的是「数字与环境的绑定闭环 + 环境头诚实性」，不产出也不需要真机数字；实跑出现的 CPU/GPU ns/op 仅为 `--full 1 --dirty 1` 的冒烟验证值（无硬件兜底、不进闸门、不对外），未写入提交信息之外的任何结论。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，本沙箱不可达，**不声称 A 路径完成，本单维持 running 不虚标 done**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-12 04:00 第十二窗口 —— 身份豁免口径诚实性订正 + 硬件 artifact 身份件补传 + 漂移复跑核销
+
+本窗口挑的两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动）：
+
+**子项 1：环境头在身份硬闸门被豁免时仍自称 hard fail —— 「口径与实际行为背离」订正。**
+第九窗口给两脚本加了身份 fail-fast 硬闸门 + `GPU_REQUIRE_HW_IDENTITY=false` 逃生阀，逃生阀命中时脚本已打 `::warning::` 并跳过身份校验、继续产出数字。但两脚本的环境头在 `GPU_HARDWARE_RUNNER=true` 分支里**无条件写「身份缺失即 hard fail」**——逃生阀场景下产物口径与闸门实际行为直接矛盾：数字明明是在身份未校验、不得对外的状态下产出的，环境头却声称闸门仍生效。这违反溯源公理（口径脱离实际即失效），也可能误导后续引用者把豁免态数字当已校验真机数字。本窗口两脚本同步订正：环境头按 `GPU_REQUIRE_HW_IDENTITY` 实际取值分流——`true` 时维持原 hard fail 声明，`false` 时改写为「已豁免身份硬闸门 —— 本次硬件身份可能不完整，数字不得对外引用」。
+
+**子项 2：hardware job artifact 漏传审计身份落盘件 —— 数字与身份分离的 artifact 开环补全。**
+`.github/workflows/gpu-present.yml` 的 hardware job 上传 `gpu-track-audit-hw.txt`（stdout 副本）与 `present-4k-*.txt`，但三轨审计的**环境头 + 硬件身份落盘件** `bench-results/gpu-track-audit-report.txt` 未纳入上传清单。后果：真正承载「git_commit / GPU 型号 / 驱动 / OS / 口径声明」的那份文件留在 runner 上不进产物，审查者拿到的 stdout 副本与数字分离——正是「数字离开上下文即失效」的反例。本窗口把该文件加入 hardware artifact 的 `path:`，使硬件数字与身份声明同包归档。
+
+**子项 3：漂移复跑核销。** main 自上次核销点 `f92cdbb` 漂移 10 笔至 `8c323a1`。其中 `8d6d1a6 fix(gpu)`（身份 fail-fast 硬闸门）、`b83e7f1 perf(gpu)`（4K 基准环境口径订正）为我方前序窗口自有提交，已在前序窗口核销；其余 8 笔均 T3-4 perf(vm)/test(compiler) 批次（死值对消除、GET_PROP 单态 IC 等），`gfx/gpu` 渲染面零变更。按口径对 GPU 面全量复跑而非抽查。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+
+- `bash -n` 两脚本干净，workflow YAML `safe_load` 通过；
+- **环境头三场景隔离测试**（从两脚本原文抽取「身份闸门 + 环境头」代码块，注入模拟 `gpu_identity` 恒 UNKNOWN）：A 默认兜底 → 两脚本均写兜底口径、无 error/warning；B 闸门开 + 身份缺 → `exit 1` + `::error::`、闸门在产出前拦截、无环境头；C 逃生阀 `GPU_REQUIRE_HW_IDENTITY=false` → `::warning::` + 两环境头均写「已豁免身份硬闸门…数字不得对外引用」、不再虚报 hard fail。三场景断言全绿；
+- 双轨 build/vet 干净（默认轨 / `-tags gpu`）；`GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1` 全绿；
+- 视觉闸门显式复跑：`TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、`TestGPUPresentPixelExact`（0/120000）、`TestGPUSnapshotABGate`、`TestSwapchainGate`、`TestSwapchainCommitGate`、`TestSwapchainBrokenFallback` 全 PASS —— **Prism 视觉一致性零退化，G-4 闸门未触碰**；
+- x11 swapchain e2e（`xvfb-run` + `GOX_GPU_X11_E2E=1`，独立进程）`-count=5` **5/5 真 PASS**（非 SKIP，已识别需显式开关 + X server）；
+- 默认轨 `go test ./gfx/... -count=1` 全量：gfx 415.128s ok，10 包全绿（FAIL 行 0）；
+- 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）；
+- 端到端冒烟：两脚本默认兜底模式实跑 `exit 0`、环境头 `git_commit: 8c323a1` 锚定、口径分流正确、full+dirty benchmark 归属清晰；观测产物实跑后清理，未污染提交。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。两子项修的是「环境头口径诚实性 + 数字与身份的 artifact 绑定闭环」，不产出也不需要真机数字；实跑出现的 CPU/GPU ns/op 仅为 `--full 1 --dirty 1` 的兜底冒烟值（无硬件、不进闸门、不对外），未写入任何结论。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，本沙箱不可达，**不声称 A 路径完成，本单维持 running 不虚标 done**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。

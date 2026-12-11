@@ -202,8 +202,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: gpu-present-hardware
+          # 数字必须与硬件身份同传: 审计环境头/身份落盘件此前漏传, 只上传 stdout 副本
+          # gpu-track-audit-hw.txt。补上 gpu-track-audit-report.txt, 否则数字脱离身份即失效。
           path: |
             gpu-track-audit-hw.txt
             gpu-bench-hw.txt
             bench-results/present-4k-*.txt
+            bench-results/gpu-track-audit-report.txt
           retention-days: 90
