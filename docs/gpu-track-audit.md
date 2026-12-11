@@ -1045,3 +1045,25 @@ audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），�
 - 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）；js/wasm 维持已知不支持，诚实输出；新增口径尾注生效。
 
 诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，本沙箱不可达，**不声称 A 路径完成，本单维持 running 不虚标 done**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-11 08:00 第十窗口 —— CI 硬件信号闭环修复 + 硬件身份自动采集 + 漂移复跑核销
+
+本窗口挑的两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动）：
+
+**子项 1：修复 hardware job 的「口径信号错配」——堵住真机数字被自我去合法化的开环漏洞。**
+`.github/workflows/gpu-present.yml` 的 hardware job 由 `if: vars.GPU_HARDWARE_RUNNER == 'true'`（Actions context）启用，但两个脚本读的是**进程环境变量** `${GPU_HARDWARE_RUNNER:-}`——两者不是一回事，此前 step 未显式 `env:` 导出。后果：真机 runner 上跑出的数字，脚本仍读到 `<unset>`，环境头误落「无硬件兜底口径、不进闸门、不对外」——真机数字被自我去合法化，直接违反用户「数字必须注明硬件/环境」铁律。本窗口在 hardware job 的 step 显式注入 `env: GPU_HARDWARE_RUNNER: "true"`，保证脚本信号与 if 守卫同源。
+
+**子项 2：硬件身份自动采集落盘——把「人工补记」口头要求变成闭环。**
+`bench-present-4k.sh` 与 `gpu-track-audit.sh` 在 `GPU_HARDWARE_RUNNER=true` 时仅打印「仍须人工补记 GPU 型号/驱动/OS 方可对外引用」，但无人补记、脚本也不采集——开环点。本窗口给两脚本各加自包含 `gpu_identity()`：型号 NVIDIA(`nvidia-smi`)→AMD(`rocm-smi`)→`/sys/class/drm`→`lspci`→`glxinfo` 逐级回退；驱动 NVIDIA→`/proc`→ROCm；OS=`os-release`+内核；全部命令容错（超时 + `|| true`）。采不到即诚实写 `UNKNOWN`，**绝不编造硬件身份**；口径声明同步改为「任一字段 UNKNOWN 不得对外引用，须先在 runner 暴露对应工具/节点后重跑」。无硬件兜底沙箱里该函数不触发、零开销。
+
+**子项 3：漂移复跑核销。** main 自上次核销点 `c7c624f` 漂移 9 笔至 `7bf3780`（均 T3-4 perf(vm) 批次，14 文件，GPU 渲染面零变更），按口径全量复跑而非抽查。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+- `bash -n` 两脚本干净；隔离实跑 `gpu_identity()`：兜底模式不采集、真机守卫模式采到 OS 真实值而型号/驱动诚实标 `UNKNOWN`、0 秒返回无卡顿；兜底/真机两模式环境头分流正确；
+- 双轨 build/vet 干净（默认轨 / `-tags gpu`）；`GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1` 全绿；
+- 视觉闸门显式复跑：`TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、`TestGPUPresentPixelExact`、`TestGPUSnapshotABGate`、`TestSwapchainGate`(5 道)、`TestSwapchainCommitGate`、`TestSwapchainBrokenFallback` 全 PASS —— **Prism 视觉一致性零退化，G-4 闸门未触碰**；
+- x11 swapchain e2e（Xvfb + 软件适配器，独立进程）`-count=5` **5/5 真 PASS**；
+- 默认轨 `go test ./gfx/... -count=1` 全量：gfx 416.849s ok，全包零失败（FAIL 行 0）；
+- 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）；js/wasm 维持已知不支持（wgpu `hal/allbackends` 无 wasm 构建，脚本容错、整体 exit 0），诚实输出——非本次改动引入，与基线逐项一致。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。子项 1/2 修的是「数字与环境的绑定闭环」，不产出也不需要真机数字；子项 2 在真机 runner 上能否采到真实身份取决于 runner 是否暴露工具/节点——本沙箱无法验证真实采集成功路径，仅验证降级路径（UNKNOWN 诚实标注）。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，本沙箱不可达，**不声称 A 路径完成，本单维持 running 不虚标 done**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。

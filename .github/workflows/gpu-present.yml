@@ -183,6 +183,12 @@ jobs:
           go-version-file: go.mod
       - name: 三轨核销 + 4K 基准 (硬件)
         shell: bash
+        # 口径闭环：job 的 if 守卫读 Actions context (vars.GPU_HARDWARE_RUNNER)，
+        # 但脚本读的是进程环境变量 ${GPU_HARDWARE_RUNNER}。两者不是一回事：
+        # 此前未显式导出，硬件 runner 上脚本仍读到 <unset>，环境头误落「无硬件
+        # 兜底口径」，真机数字被自我去合法化。这里显式注入，保证脚本与 if 同信号。
+        env:
+          GPU_HARDWARE_RUNNER: "true"
         run: |
           set -o pipefail
           ./scripts/gpu-track-audit.sh 2>&1 | tee gpu-track-audit-hw.txt

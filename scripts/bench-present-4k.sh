@@ -41,6 +41,47 @@ W=3840 H=2160
 OUT="bench-results"
 mkdir -p "$OUT"
 
+# 硬件身份自动采集 (仅 GPU_HARDWARE_RUNNER=true 时有意义)。
+# 把「人工补记型号/驱动/OS」的口头要求变成自动落盘 + 缺失即标 UNKNOWN 的闭环:
+# 采不到就诚实写 UNKNOWN, 绝不编造硬件身份 (溯源公理: 数字离开真实环境即失效)。
+# 探测命令全部容错 (超时 + || true), 无工具/无硬件的兜底沙箱里也不会拖垮脚本。
+gpu_identity() {
+  local model="" driver="" os=""
+  # 型号: NVIDIA → AMD → /sys DRM → lspci → glxinfo, 逐级回退。
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    model=$(timeout 10 nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1) || model=""
+  fi
+  if [[ -z "$model" ]] && command -v rocm-smi >/dev/null 2>&1; then
+    model=$(timeout 10 rocm-smi --showproductname 2>/dev/null | grep -i 'card' | head -1) || model=""
+  fi
+  if [[ -z "$model" ]]; then
+    model=$(cat /sys/class/drm/card*/device/vendor /sys/class/drm/card*/device/device 2>/dev/null | head -2 | tr '\n' ' ') || model=""
+  fi
+  if [[ -z "$model" ]] && command -v lspci >/dev/null 2>&1; then
+    model=$(lspci 2>/dev/null | grep -iE 'vga|3d controller|display controller' | head -1) || model=""
+  fi
+  if [[ -z "$model" ]] && command -v glxinfo >/dev/null 2>&1; then
+    model=$(timeout 10 glxinfo -B 2>/dev/null | grep -i 'OpenGL renderer string' | head -1) || model=""
+  fi
+  [[ -z "$model" ]] && model="UNKNOWN (runner 无 nvidia-smi/rocm-smi/lspci 或未暴露 DRM 节点)"
+  # 驱动: NVIDIA 版本 → /proc → AMD 版本。
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    driver=$(timeout 10 nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1) || driver=""
+  fi
+  if [[ -z "$driver" ]]; then
+    driver=$(grep -i 'NVIDIA.*Release' /proc/driver/nvidia/version 2>/dev/null | head -1) || driver=""
+  fi
+  if [[ -z "$driver" ]] && command -v rocm-smi >/dev/null 2>&1; then
+    driver=$(timeout 10 rocm-smi --showdriverversion 2>/dev/null | grep -i 'version' | head -1) || driver=""
+  fi
+  [[ -z "$driver" ]] && driver="UNKNOWN (runner 未暴露驱动版本)"
+  # OS: /etc/os-release PRETTY_NAME + 内核。
+  os=$( ( . /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-}" ) || true )
+  [[ -z "$os" ]] && os="UNKNOWN distro"
+  os="${os} / $(uname -srm)"
+  printf 'gpu_model: %s\ngpu_driver: %s\nos: %s\n' "$model" "$driver" "$os"
+}
+
 # 环境声明与数字同落盘 (溯源公理: 数字离开上下文即失效)。
 {
   echo "# bench-present-4k 环境口径"
@@ -53,7 +94,8 @@ mkdir -p "$OUT"
   echo "resolution: ${W}x${H}x24"
   echo "benchtime: full=${FULL_X}x dirty=${DIRTY_X}x"
   if [[ "${GPU_HARDWARE_RUNNER:-}" == "true" ]]; then
-    echo "口径: 硬件 runner 守卫已开启 —— 仍须在本文件补记 GPU 型号/驱动/OS 方可对外引用"
+    echo "口径: 硬件 runner 守卫已开启 —— 下列硬件身份由脚本自动采集; 任一字段为 UNKNOWN 时不得对外引用, 须先在 runner 暴露对应工具/节点后重跑"
+    gpu_identity
   else
     echo "口径: 无硬件兜底 (Xvfb + wgpu-software 时) —— 不进闸门、不对外"
   fi
