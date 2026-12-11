@@ -1,0 +1,11 @@
+{
+  "label": "t36p-swap",
+  "script": "scripts/bench/props_hot.js",
+  "rounds_each_order": 8,
+  "a_median": 3427.5,
+  "b_median": 3884.8,
+  "delta_ab_pct": 12.07,
+  "delta_ba_pct": 7.41,
+  "delta_mean_pct": 9.74,
+  "b_faster_rounds": "1/16"
+}

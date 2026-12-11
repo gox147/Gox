@@ -1,0 +1,11 @@
+{
+  "label": "t36c1",
+  "script": "scripts/bench/calls_hot.js",
+  "rounds_each_order": 10,
+  "a_median": 1227.6,
+  "b_median": 1217.5,
+  "delta_ab_pct": -1.14,
+  "delta_ba_pct": -2.45,
+  "delta_mean_pct": -1.8,
+  "b_faster_rounds": "14/20"
+}

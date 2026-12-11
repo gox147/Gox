@@ -1,0 +1,11 @@
+{
+  "label": "t36aa",
+  "script": "scripts/bench/props_hot.js",
+  "rounds_each_order": 6,
+  "a_median": 3785.7,
+  "b_median": 3698.3,
+  "delta_ab_pct": -1.6,
+  "delta_ba_pct": -2.14,
+  "delta_mean_pct": -1.87,
+  "b_faster_rounds": "9/12"
+}
