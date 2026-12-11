@@ -832,25 +832,37 @@ func (c *Compiler) compileDelete(target ast.Expression) error {
 	return nil
 }
 
+// compileAssignmentExpression 表达式位置的赋值: 赋值值必须留在栈上 (DUP)。
 func (c *Compiler) compileAssignmentExpression(node *ast.AssignmentExpression) error {
+	_, err := c.compileAssignmentCore(node, false)
+	return err
+}
+
+// compileAssignmentCore 赋值编译核心 (T3-4 第三十六批, 死值对消除)。
+// discard=true 表示"赋值值必然被语句级 POP 丢弃"(仅表达式语句的顶层标识符
+// 赋值传入): 标识符赋值不 DUP 保留结果, 返回 true 让语句级 POP 免发射;
+// 返回 false 表示结果仍在栈上 (with 路径 / 成员赋值 / 逻辑赋值 / 解构),
+// 调用方照常 POP。discard 是显式参数而非编译器级标志 —— 标志会泄漏进嵌套
+// 表达式 (函数实参里的赋值、逻辑或右侧), 那些位置的赋值值是真实被消费的。
+func (c *Compiler) compileAssignmentCore(node *ast.AssignmentExpression, discard bool) (bool, error) {
 	// 逻辑赋值 &&= ||= ??= : 短路语义
 	if node.Operator == "&&=" || node.Operator == "||=" || node.Operator == "??=" {
-		return c.compileLogicalAssignment(node)
+		return false, c.compileLogicalAssignment(node)
 	}
 
 	// 处理解构赋值: [a, b] = arr  或  { a, b } = obj
 	if _, ok := node.Left.(*ast.ArrayPattern); ok {
-		return c.compileDestructureAssignment(node, bindAssign)
+		return false, c.compileDestructureAssignment(node, bindAssign)
 	}
 	if _, ok := node.Left.(*ast.ObjectPattern); ok {
-		return c.compileDestructureAssignment(node, bindAssign)
+		return false, c.compileDestructureAssignment(node, bindAssign)
 	}
 
 	switch left := node.Left.(type) {
 	case *ast.Identifier:
 		// strict 下 eval / arguments 不能作赋值目标 (规范 Early Error)。
 		if c.strict && (left.Value == "eval" || left.Value == "arguments") {
-			return fmt.Errorf("compiler: SyntaxError: assignment to '%s' is not allowed in strict mode", left.Value)
+			return false, fmt.Errorf("compiler: SyntaxError: assignment to '%s' is not allowed in strict mode", left.Value)
 		}
 		sym := c.scope.Resolve(left.Value)
 		if c.withAffects(sym) {
@@ -858,26 +870,30 @@ func (c *Compiler) compileAssignmentExpression(node *ast.AssignmentExpression) e
 			ref := c.emitWithRef(c.buildWithRef(left.Value, sym))
 			if node.Operator == "=" {
 				if err := c.compileNamedExpression(node.Right, left.Value); err != nil {
-					return err
+					return false, err
 				}
 				c.emitter.EmitNoOperand(bytecode.OP_DUP)
 				c.emitter.Emit(bytecode.OP_WITH_STORE, ref)
 			} else {
 				c.emitter.Emit(bytecode.OP_WITH_LOAD, ref)
 				if err := c.compileExpression(node.Right); err != nil {
-					return err
+					return false, err
 				}
 				c.emitCompoundOp(node.Operator)
 				c.emitter.EmitNoOperand(bytecode.OP_DUP)
 				c.emitter.Emit(bytecode.OP_WITH_STORE, ref)
 			}
-			return nil
+			return false, nil
 		}
 		if sym == nil || (sym.Depth == 0 && !c.moduleMode) {
 			// 全局变量: 读写共享全局环境
 			if node.Operator == "=" {
 				if err := c.compileNamedExpression(node.Right, left.Value); err != nil {
-					return err
+					return false, err
+				}
+				if discard {
+					c.emitAssignmentStore(left.Value, sym)
+					return true, nil
 				}
 				c.emitter.EmitNoOperand(bytecode.OP_DUP)
 				c.emitAssignmentStore(left.Value, sym)
@@ -885,19 +901,27 @@ func (c *Compiler) compileAssignmentExpression(node *ast.AssignmentExpression) e
 				// 复合赋值: x += val → LOAD old, 编译右值, OP, DUP, STORE_GLOBAL
 				c.emitGlobalLoad(left.Value)
 				if err := c.compileExpression(node.Right); err != nil {
-					return err
+					return false, err
 				}
 				c.emitCompoundOp(node.Operator)
+				if discard {
+					c.emitAssignmentStore(left.Value, sym)
+					return true, nil
+				}
 				c.emitter.EmitNoOperand(bytecode.OP_DUP)
 				c.emitAssignmentStore(left.Value, sym)
 			}
-			return nil
+			return false, nil
 		}
 
 		if node.Operator == "=" {
 			// x = val: 编译右值, DUP, STORE
 			if err := c.compileNamedExpression(node.Right, left.Value); err != nil {
-				return err
+				return false, err
+			}
+			if discard {
+				c.emitLocalStore(sym)
+				return true, nil
 			}
 			c.emitter.EmitNoOperand(bytecode.OP_DUP)
 			c.emitLocalStore(sym)
@@ -905,30 +929,36 @@ func (c *Compiler) compileAssignmentExpression(node *ast.AssignmentExpression) e
 			// 复合赋值: x += val → LOAD old, 编译右值, OP, DUP, STORE
 			c.emitter.Emit(bytecode.OP_LOAD, uint16(sym.Slot))
 			if err := c.compileExpression(node.Right); err != nil {
-				return err
+				return false, err
 			}
 			c.emitCompoundOp(node.Operator)
+			if discard {
+				c.emitLocalStore(sym)
+				return true, nil
+			}
 			c.emitter.EmitNoOperand(bytecode.OP_DUP)
 			c.emitLocalStore(sym)
 		}
+		return false, nil
 
 	case *ast.MemberExpression:
 		// obj.prop = val / obj[key] OP= val 共用同一条路径:
 		// 先压 [obj, key]，简单赋值直接 SET_INDEX，复合赋值走 DUP2 取旧值写回。
+		// (成员赋值结果始终留在栈上, discard 不适用 —— 语句级照常 POP。)
 		if err := c.compileMemberRef(left); err != nil {
-			return err
+			return false, err
 		}
 		if node.Operator == "=" {
 			if err := c.compileExpression(node.Right); err != nil {
-				return err
+				return false, err
 			}
 			// SET_INDEX: pops val, key, obj; pushes val → [val]
 			c.emitter.EmitNoOperand(bytecode.OP_SET_INDEX)
-			return nil
+			return false, nil
 		}
-		return c.emitCompoundMemberAssign(node)
+		return false, c.emitCompoundMemberAssign(node)
 	}
-	return nil
+	return false, nil
 }
 
 // prescanScope 预登记语句列表中的绑定名 (let/const/function)。
