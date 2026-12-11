@@ -81,6 +81,15 @@ type Object struct {
 	// 派生实例本身是普通 *Object, super() 返回的 Temporal 内建实例存于此,
 	// 供 asDuration/asInstant 等品牌检查读取 (规范内建方法忽略子类构造)。
 	temporalSlot Value
+
+	// propEpoch 是对象属性纪元 (T3-4 第三十五批 GET_PROP 直读 IC 的失效判据)。
+	// 任何影响字符串键属性解析结果的变更 (值覆写 / 新增 / 删除 / defineProperty /
+	// 访问器定义) 都自增。VM 的 GET_PROP 单态 IC 在命中校验时沿原型链累加各对象
+	// 的纪元并与缓存时的快照比对 —— 链上任何一处变更都会使累加值漂移, 从而
+	// 免哈希校验仍然正确。Proto 字段重挂不在此自增: 重挂后若新链不再经过缓存
+	// 记录的 owner, 链走查 (walk) 到不了 owner, 命中校验自然失败; 若新链插入
+	// 了遮蔽对象, 该对象定义属性时已自增自身纪元, 累加值同样漂移。
+	propEpoch uint64
 }
 
 func (o *Object) Type() ObjectType { return OBJECT_OBJ }
@@ -240,6 +249,7 @@ func (o *Object) SetProperty(name string, val Value) {
 			// 赋值只改值, 不动 enumerable/configurable (规范 Set 语义)。
 			desc.Value = val
 			o.Properties[name] = desc
+			o.bumpPropEpoch()
 		}
 		// 不可写属性，静默失败 (非严格模式)
 		return
@@ -257,8 +267,15 @@ func (o *Object) SetProperty(name string, val Value) {
 	if o.Extensible {
 		o.Properties[name] = DataProperty(val)
 		o.appendKey(name)
+		o.bumpPropEpoch()
 	}
 }
+
+// bumpPropEpoch 自增属性纪元 (见 Object.propEpoch 注释)。内联成本一条自增。
+func (o *Object) bumpPropEpoch() { o.propEpoch++ }
+
+// PropEpoch 返回属性纪元 (仅供 vm 包的 GET_PROP IC 校验读取)。
+func (o *Object) PropEpoch() uint64 { return o.propEpoch }
 
 // DefineOwnProperty 直接写入属性描述符并维护插入顺序。
 // 与 SetProperty 的区别: 不触发 setter、不检查 Extensible/Writable，
@@ -279,10 +296,12 @@ func (o *Object) DefineOwnProperty(name string, desc PropertyDescriptor) {
 	if _, existed := o.Properties[name]; existed {
 		o.Properties[name] = desc
 		o.appendKey(name)
+		o.bumpPropEpoch()
 		return
 	}
 	o.Properties[name] = desc
 	o.InsertOrder = append(o.InsertOrder, name)
+	o.bumpPropEpoch()
 }
 
 // SetBuiltinProperty 以内建属性语义 (writable:true, enumerable:false,
@@ -336,6 +355,7 @@ func (o *Object) DeleteProperty(name string) bool {
 		}
 		delete(o.Properties, name)
 		o.removeKey(name)
+		o.bumpPropEpoch()
 		return true
 	}
 	// 规范 OrdinaryDelete (9.1.9): 自有属性不存在 → [[Delete]] 仍成功返回

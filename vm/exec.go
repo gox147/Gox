@@ -1306,6 +1306,23 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				}
 				continue
 			}
+			// T3-4 第三十五批: 单态直读 IC 快速路径。条目启用且走查校验
+			// (指针身份 + 纪元累加) 通过时直接取缓存值; miss 则尝试重填,
+			// 连续 miss 达阈值自动停用站点退回通用路径 (见 getprop_ic.go)。
+			if e := vm.getPropEntry(operand); e.live {
+				if o, isObj := obj.(*object.Object); isObj {
+					if v, hit := e.lookup(o); hit {
+						vm.stack.Push(v)
+						continue
+					}
+					if v, hit := e.noteMiss(o, propName); hit {
+						vm.stack.Push(v)
+						continue
+					}
+				} else {
+					e.live = false
+				}
+			}
 			// Proxy: 转发到 get trap
 			if proxy, ok := obj.(*object.Proxy); ok {
 				val, err := vm.proxyGet(proxy, propName, obj)

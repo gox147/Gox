@@ -33,6 +33,7 @@ func (o *Object) DefineAccessor(name string, getter, setter Value) {
 			if setter != nil {
 				acc.Setter = setter
 			}
+			o.bumpPropEpoch()
 			return
 		}
 	}
@@ -43,6 +44,7 @@ func (o *Object) DefineAccessor(name string, getter, setter Value) {
 		Enumerable:   true,
 		Configurable: true,
 	}
+	o.bumpPropEpoch()
 }
 
 // DefineSymbolAccessor 以 Symbol 为键在对象上定义 getter/setter 属性
@@ -60,6 +62,7 @@ func (o *Object) DefineSymbolAccessor(sym *Symbol, getter, setter Value) {
 			if setter != nil {
 				acc.Setter = setter
 			}
+			o.bumpPropEpoch()
 			return
 		}
 	} else {
@@ -89,6 +92,7 @@ func (o *Object) DefineSymbolAccessorNonEnumerable(sym *Symbol, getter, setter V
 			if setter != nil {
 				acc.Setter = setter
 			}
+			o.bumpPropEpoch()
 			return
 		}
 	} else {
@@ -118,6 +122,7 @@ func (o *Object) DefineBuiltinAccessor(name string, getter, setter Value) {
 			if setter != nil {
 				acc.Setter = setter
 			}
+			o.bumpPropEpoch()
 			return
 		}
 	}
@@ -127,6 +132,7 @@ func (o *Object) DefineBuiltinAccessor(name string, getter, setter Value) {
 		Enumerable:   false,
 		Configurable: true,
 	}
+	o.bumpPropEpoch()
 }
 
 // findAccessorInChain 沿原型链查找指定属性的访问器。
@@ -165,6 +171,7 @@ func (o *Object) DefineNonEnumerableAccessor(name string, getter, setter Value) 
 			if setter != nil {
 				acc.Setter = setter
 			}
+			o.bumpPropEpoch()
 			return
 		}
 	}
@@ -174,4 +181,5 @@ func (o *Object) DefineNonEnumerableAccessor(name string, getter, setter Value) 
 		Enumerable:   false,
 		Configurable: true,
 	}
+	o.bumpPropEpoch()
 }

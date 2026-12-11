@@ -73,6 +73,11 @@ type VM struct {
 	// (tryEntry.inFinally / pendingVal), 这样控制转移离开 finally 时不会残留。
 	tryStack []tryEntry // try 处理器栈
 
+	// propIC 是 GET_PROP 单态直读缓存 (按常量池 operand 索引, 惰性扩容)。
+	// 条目本身零值即"未启用" (live=false), 首次执行到某 GET_PROP 调用点时
+	// 重填。见 getprop_ic.go。
+	propIC []getPropICEntry
+
 	// 模块系统
 	modules        map[string]*ModuleExports // 模块缓存 (按绝对路径)
 	moduleBase     string                    // 模块基准路径 (用于解析相对路径)
