@@ -14,6 +14,9 @@
 #     runs-on 标签守卫 —— 仓库没有 [gpu-hardware] runner 时标签不匹配会让
 #     job 停在 queued 直到 timeout 报红，而不是自动 skip（2026-11-15 首跑
 #     实测踩中，f6c64d3 修复）。硬件 runner 挂上后本 job 无需改动即为可信口径。
+#     硬闸门（2026-12-12）：本 job 注入 GPU_REQUIRE_HW_IDENTITY=true，两个脚本
+#     在硬件身份任一字段采成 UNKNOWN 时 exit 1 —— 身份采不到就没资格产出可信
+#     数字，job 报红而非假绿。仓库变量只负责「启用 job」，不再等于「数字可信」。
 #
 # 与其它工作流的关系：与 ci.yml 互不阻塞（本工作流失败说明 GPU 回归，
 # 不拦普通提交；需要变闸门时靠分支保护把对应 job 设为 required）。
@@ -187,8 +190,11 @@ jobs:
         # 但脚本读的是进程环境变量 ${GPU_HARDWARE_RUNNER}。两者不是一回事：
         # 此前未显式导出，硬件 runner 上脚本仍读到 <unset>，环境头误落「无硬件
         # 兜底口径」，真机数字被自我去合法化。这里显式注入，保证脚本与 if 同信号。
+        # GPU_REQUIRE_HW_IDENTITY=true 显式开启身份硬闸门：runner 声称硬件却采不到
+        # 型号/驱动/OS 时脚本 exit 1，job 报红而非假绿（2026-12-12 第九窗口）。
         env:
           GPU_HARDWARE_RUNNER: "true"
+          GPU_REQUIRE_HW_IDENTITY: "true"
         run: |
           set -o pipefail
           ./scripts/gpu-track-audit.sh 2>&1 | tee gpu-track-audit-hw.txt

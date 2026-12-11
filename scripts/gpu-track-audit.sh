@@ -72,6 +72,29 @@ gpu_identity() {
 OUT="bench-results"
 mkdir -p "$OUT"
 REPORT="$OUT/gpu-track-audit-report.txt"
+
+# 硬件身份「软声明 → 硬闸门」(2026-12-12 第九窗口)。
+# 旧版只在环境头写「UNKNOWN 不得对外引用」, 但采集失败仍 exit 0: CI 硬件 job
+# 显示绿灯、产物却无硬件身份 —— 等于闸门形同虚设。这里改为 fail-fast:
+# GPU_HARDWARE_RUNNER=true 且身份任一字段 UNKNOWN 时, 在产出任何数字前退出。
+# 逃生阀 GPU_REQUIRE_HW_IDENTITY=false 仅供诊断, 会打 ::warning:: 且数字仍不得对外。
+HW_IDENTITY=""
+if [[ "${GPU_HARDWARE_RUNNER:-}" == "true" ]]; then
+  HW_IDENTITY=$(gpu_identity)
+  if [[ "${GPU_REQUIRE_HW_IDENTITY:-true}" == "true" ]] && grep -q 'UNKNOWN' <<<"$HW_IDENTITY"; then
+    {
+      echo "::error::GPU_HARDWARE_RUNNER=true 但硬件身份采集不完整 —— 拒绝把 wgpu 数字当硬件可信口径（软声明已升级为硬闸门）"
+      echo "$HW_IDENTITY"
+      echo "请在 runner 暴露 nvidia-smi/rocm-smi/lspci 或 /sys/class/drm 节点与驱动版本后重跑。"
+      echo "仅诊断用途可临时设 GPU_REQUIRE_HW_IDENTITY=false 绕过（结果仍不得对外）。"
+    } >&2
+    exit 1
+  fi
+  if [[ "${GPU_REQUIRE_HW_IDENTITY:-true}" != "true" ]]; then
+    echo "::warning::GPU_REQUIRE_HW_IDENTITY=false —— 硬件身份硬闸门被显式豁免，本次数字不得对外" >&2
+  fi
+fi
+
 {
   echo "# gpu-track-audit 环境口径（三轨核销 + 交叉编译矩阵）"
   echo "date_utc: $(date -u +%FT%TZ)"
@@ -79,10 +102,11 @@ REPORT="$OUT/gpu-track-audit-report.txt"
   echo "go: $(go version)"
   echo "git_commit: $(git rev-parse --short HEAD 2>/dev/null || echo '<unknown>')"
   echo "GPU_HARDWARE_RUNNER: ${GPU_HARDWARE_RUNNER:-<unset>}"
+  echo "GPU_REQUIRE_HW_IDENTITY: ${GPU_REQUIRE_HW_IDENTITY:-<unset>}"
   echo "GOX_GPU: ${GOX_GPU:-<unset>}"
   if [[ "${GPU_HARDWARE_RUNNER:-}" == "true" ]]; then
-    echo "口径: 硬件 runner 守卫已开启 —— 下列硬件身份由脚本自动采集; 任一字段为 UNKNOWN 时不得对外引用, 须先在 runner 暴露对应工具/节点后重跑"
-    gpu_identity
+    echo "口径: 硬件 runner 守卫已开启 —— 硬件身份自动采集; 身份缺失即 hard fail (见上方硬闸门)"
+    echo "$HW_IDENTITY"
   else
     echo "口径: 无 GPU 硬件兜底 —— 三轨表中 kind=software 行不进闸门、不对外;"
     echo "      交叉编译 ok 仅编译期验证, ≠ 运行时 GPU 可用, 不构成三平台可用证据"
