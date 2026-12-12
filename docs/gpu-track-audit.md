@@ -1171,3 +1171,21 @@ audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），�
 - x11 swapchain e2e（Xvfb + 软件适配器，独立进程）`-count=5` **5/5 真 PASS**（非 SKIP）。
 
 诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。子项 1 新增的是「闸门回归测试」——它验证闸门逻辑本身（软件/硬件后端输入均由 shim 合成），其中 S7 的 `kind=hardware` 放行与 S3 的 `software` 拦截都是**模拟输入下的闸门语义测试**，不是真机硬件跑批，不构成「硬件数字可信」的证据。真机硬件成功路径（真 RTX/驱动跑出可信数字）仍需 GPU_HARDWARE_RUNNER=true 硬件 runner，本沙箱不可达。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-13 00:10 第十五窗口 —— ae99bde..39fb554 漂移复跑核销 + 双闸门与视觉一致性全量复验
+
+本窗口唯一可推进子项：**漂移复跑核销**（零生产代码改动、不碰 G-1、不碰 B 路径、不产出 GPU 数字）。任务面板 5/6 子项已 done、G-1 暂停，无剩余可虚标 done 的真机子项，故只落审计记录 + 父任务留言。
+
+**为何不再重构共享闸门库（否决项，留痕）**：`gpu-track-audit.sh` / `bench-present-4k.sh` 的身份/后端双闸门代码确为逐字复制双份，理论上可抽公共库；但（1）第十四窗口的 `test-gpu-hardware-gate.sh` 已用 PATH shim 对**两个生产脚本本体**做 7 场景 × 2 的黑盒语义钉死，漂移即 FAIL，风险已被覆盖；（2）抽库会改变黑盒测试里临时目录 variant 脚本的插桩锚点，可能削弱覆盖而非增强；（3）本窗口无真机项可做，保守复跑优于结构性改动。结论：**暂不重构**，待后续有实质闸门变更时连同回归测试一起改。
+
+**漂移范围**：`ae99bde..39fb554` 仅 1 笔 —— `39fb554 feat(worker): [T2-0a 第二批] realm 注册表 + 解析器桥`。4 文件 325 行新增，全部为 worker 解释器性能 bench 归档（`ab-fib28-batch2.json` / `ab-startup-batch2.json` / `ab-worker-batch2.txt`）与 `docs/performance.md` 台账。逐行扫描确认：新增行无任何 GPU / 上屏 / hardware 宣称，且已带 rrIdLN 免责口径（纯解释器与 JIT 差距说明）。**GPU 渲染面（gfx/gpu、两闸门脚本、workflow、26 组件快照）零变更。**
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+
+- `bash -n` 三脚本（`gpu-track-audit.sh` / `bench-present-4k.sh` / `test-gpu-hardware-gate.sh`）干净；硬件可信口径双闸门回归 **14/14 全 PASS**（身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径，语义全部钉住）。
+- 双轨 build/vet 干净（默认轨 `go build ./...`、`go vet ./gfx/... ./cmd/gox`；`-tags gpu` 轨 vet 同过）；后端探针 `TRACK=wgpu kind=software backend=wgpu-software`（兜底口径确认，非 hardware）。
+- 交叉编译 6 目标全绿：windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`。
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1 -v`：`TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、`TestGPUPresentPixelExact`（**0/120000**）、`TestGPUSnapshotABGate`、`TestSwapchainGate`(5 道)、`TestSwapchainCommitGate`(4 例)、`TestSwapchainBrokenFallback` 全 PASS —— **Prism 视觉一致性零退化，G-4 闸门未触碰**。
+- 默认轨 `go test ./gfx/... -count=1` 全量：**gfx 415.367s ok，10 包全绿，FAIL 0**（backend 无测试文件）。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。本记录是**漂移复跑核销**，不是新能力交付——它把「`ae99bde` 之后 GPU 面零漂移、闸门与视觉全绿」固化入档供后续窗口引用。闸门回归的 `kind=hardware` 放行是 shim 合成输入下的语义测试，非真机跑批。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
