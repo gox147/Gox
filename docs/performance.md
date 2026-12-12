@@ -4707,3 +4707,78 @@ cd bench/goja && go build -o ../../bench-results/t3-4-recheck-20261212/bench-goj
 ```
 
 原始数据：`bench-results/t3-4-recheck-20261212/bench-20261212-000637.json`。
+
+
+### 12.43 T2-0a 第二批：realm 注册表 + 解析器桥 —— 16-Worker 并发建域 −41.6%（2026-12-12 夜批）
+
+rdx7WK（Worker 并发补建）第二批。原型批（365ff09）遗留的并发硬前置 ②
+「SetupGlobals 每次建域覆写 object 包级 proto 全局，与运行中 VM 的执行期
+读取构成数据竞争」在本批拆除：建域（stdlib.SetupGlobalsRealm）不再写
+任何包级变量，已移出执行序列化锁 execMu。
+
+#### 12.43.1 改动形态（加法式，主路径零行为变化）
+
+- `object/realm.go`（新增）：RealmRegistry（22 个内建原型槽位 + Temporal
+  表）+ realm 解析器桥。所有 proto 读取入口 realm 感知：先解析「当前
+  正在执行的 VM」的 realm（vm init 注册解析器，与回调桥同款模式），
+  解析不到回落包级变量 —— 主路径（单 VM、无 Worker）读到的值与改前
+  逐字节一致。
+- 约 40 处 object 包直读改走 getter；约 20 处 stdlib 建域期 Set*/Get*
+  改走 reg；stdlibErrorProto / promiseProtoThen / promiseCtor 三个
+  建域期写的 stdlib 包级变量 per-realm 化；
+  SetAsyncGeneratorMethod once 化。
+- runtime.Environment 挂 realm + RootRealm 沿链解析；vm.NewWithGlobals
+  自动挂接（Worker 侧零额外调用）。
+- internal/worker：建域改走 SetupGlobalsRealm 并移出 execMu。
+  execMu 现只序列化 JS 执行段 —— 回调桥 error 槽 / 构造调用栈 /
+  state.currentVM 仍为包级，**真并行仍需 runtimeState 实例化**
+  （worker-design.md §4.1，须与 T3-4 排队），本批不解锁真并行。
+
+#### 12.43.2 A/B（两侧干净树带 vcs 戳二进制：基线 `c5ceae5`、候选
+`447c433`；共享宿主绑核口径 §12.41）
+
+| 口径 | 基线 | 候选 | 判定 |
+|---|---:|---:|---|
+| **16-Worker 并发建域 + 各一次消息往返（墙钟，taskset -c 1,2，交替 12 轮）** | **6.60ms** | **3.85ms（−41.6%，1.71×）** | **达标（12/12 胜轮）** |
+| fib28（taskset -c 1，交替 30 轮） | 143.92ms | 144.99ms（+0.74%，7/30 胜轮） | 噪声底（±2%，§12.40）内，分不出 |
+| startup_idle（taskset -c 1，交替 60 轮） | 3.12ms | 3.08ms（−1.5%） | 噪声底内，方向中性偏好 |
+
+16-Worker 口径解读：建域段从「串行排队」变为「并发重叠」，收益上限
+≈ (N−1) × 单次 SetupGlobals 成本；fib28/startup 无回归说明 realm 间接
+层没有触碰分派热路径（fib28 不含装箱路径）。
+
+#### 12.43.3 闸门（先建闸）
+
+`internal/worker/realm_gate_test.go`：并发建域交错下的 realm 身份自检
+（7 类原型身份断言，含装箱 / instanceof / Map / toString）、跨 Worker
+realm 隔离、SetupGlobalsRealm 包级变量零覆写。worker 全套（含 16-Worker
+并发互不串扰）`-race` 绿；abcontract 契约 ✓。
+
+#### 12.43.4 已知边界（第三批候选）
+
+- TypedArray/DataView 原型注册表（带锁包级 map）与 instanceof 原型链
+  未入 realm —— 跨 realm 语义仅影响 TypedArray 家族，无竞争面
+  （`taProtoRegistryMu` / `taCtorProtoMu` 已带锁）。
+- 真并行解锁需 runtimeState 实例化（vm 包加法式改动），见 §4.1。
+
+#### 12.43.5 复现
+
+```bash
+# 闸门
+go test ./internal/worker/ -count=1 -race
+# 契约
+go run ./tools/abcontract -history HEAD~1..HEAD
+# A/B（两侧二进制: git checkout <commit> && go build -o /tmp/gox-{base,cand} ./cmd/gox）
+taskset -c 1 python3 scripts/bench/ab_alternate.py --rounds 30 --label fib /tmp/gox-base /tmp/gox-cand
+taskset -c 1 python3 scripts/bench/ab_alternate.py --rounds 60 --label startup --script scripts/bench/startup_idle.js /tmp/gox-base /tmp/gox-cand
+# Worker bench（基线侧需只摘 bench 文件构建: 运行时零改动）
+go test -c -o /tmp/worker-{base2,cand}.test ./internal/worker
+taskset -c 1,2 /tmp/worker-cand.test -test.bench BenchmarkWorkerConcurrentSetup -test.benchtime 15x -test.run xxx
+```
+
+原始数据：`bench-results/t2-0a-batch2/`（fib28 30 轮、startup 60 轮、
+worker 12 轮交替样本）。
+
+> 对外口径纪律（rrIdLN）：引用本批数字必须附免责说明 —— "gox 为纯解释器，
+> node/bun/V8 为 JIT；同类基线是 goja"。本批数字是 Worker 路径 A/B，
+> 不构成跨引擎性能声明。
