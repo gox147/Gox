@@ -83,6 +83,21 @@ gpu_identity() {
   printf 'gpu_model: %s\ngpu_driver: %s\nos: %s\n' "$model" "$driver" "$os"
 }
 
+# 实测 wgpu 本次进程真正拿到的后端 kind —— 与 benchmark 用的是同一个探测源
+# (gfx/gpu BackendKind(), 见 gfx/gpu/probe_gpu_test.go TestBackendTrackReport)。
+# 为什么必须与 gpu_identity 分开采 (2026-12-12 第十三窗口):
+#   gpu_identity 只回答「这台机器有没有显卡」(采型号/驱动/OS), 不回答
+#   「这次 benchmark 实际跑在那块显卡上」。硬件 runner 上若驱动异常/Vulkan
+#   loader 缺失/wgpu 选了 software 适配器, 数字其实是软件兜底, 却带着完整
+#   显卡身份被当成可信硬件数字 —— 正是「无硬件兜底冒充硬件结论」的漏网缝。
+#   溯源公理: 数字必须与产生它的后端绑定, 后端 kind 是数字的必要身份之一。
+# 容错: 探针跑不起来 / 无 -tags gpu 工具链时返回空串, 由硬闸门拒绝 (不猜 hardware)。
+gpu_backend_kind() {
+  local out
+  out=$(go test -tags gpu ./gfx/gpu -run '^TestBackendTrackReport$' -v 2>&1) || out=""
+  sed -n 's/.*TRACK=wgpu kind=\([^ ]*\).*/\1/p' <<<"$out" | head -1
+}
+
 # 环境声明与数字同落盘 (溯源公理: 数字离开上下文即失效)。
 # 硬闸门 (2026-12-12 第九窗口): 环境头走 `| tee` 管道, 块内 exit 只退子 shell,
 # 拦不住后面的 benchmark —— 身份校验必须在管道之前的主 shell 完成。
@@ -90,19 +105,35 @@ gpu_identity() {
 # 现在 GPU_HARDWARE_RUNNER=true 且身份任一字段 UNKNOWN => 产出数字前 exit 1。
 # 逃生阀 GPU_REQUIRE_HW_IDENTITY=false 仅供诊断, 会打 ::warning:: 且数字仍不得对外。
 HW_IDENTITY=""
+HW_KIND=""
 if [[ "${GPU_HARDWARE_RUNNER:-}" == "true" ]]; then
   HW_IDENTITY=$(gpu_identity)
-  if [[ "${GPU_REQUIRE_HW_IDENTITY:-true}" == "true" ]] && grep -q 'UNKNOWN' <<<"$HW_IDENTITY"; then
-    {
-      echo "::error::GPU_HARDWARE_RUNNER=true 但硬件身份采集不完整 —— 拒绝把 wgpu 数字当硬件可信口径（软声明已升级为硬闸门）"
-      echo "$HW_IDENTITY"
-      echo "请在 runner 暴露 nvidia-smi/rocm-smi/lspci 或 /sys/class/drm 节点与驱动版本后重跑。"
-      echo "仅诊断用途可临时设 GPU_REQUIRE_HW_IDENTITY=false 绕过（结果仍不得对外）。"
-    } >&2
-    exit 1
+  HW_KIND=$(gpu_backend_kind)
+  # 两道硬闸门, 任一不过都在产出数字前 exit 1 (溯源公理: 数字必须与产生它的环境完全绑定):
+  #   闸门 A 身份: 采不到型号/驱动/OS —— 无法证明「机器有显卡」;
+  #   闸门 B 后端: 采到身份但 wgpu 实际 kind != hardware —— 无法证明「数字跑在那块显卡上」。
+  # 只过 A 不过 B 的场景最危险: 硬件 runner 上 wgpu 落到软件适配器, 软件兜底数字
+  # 披着完整显卡身份被当成可信硬件结论, 正是被明令拒绝的口径 (第十三窗口补)。
+  if [[ "${GPU_REQUIRE_HW_IDENTITY:-true}" == "true" ]]; then
+    gate_fail=0
+    if grep -q 'UNKNOWN' <<<"$HW_IDENTITY"; then
+      gate_fail=1
+      echo "::error::GPU_HARDWARE_RUNNER=true 但硬件身份采集不完整 —— 拒绝把 wgpu 数字当硬件可信口径（闸门 A）" >&2
+      echo "$HW_IDENTITY" >&2
+      echo "请在 runner 暴露 nvidia-smi/rocm-smi/lspci 或 /sys/class/drm 节点与驱动版本后重跑。" >&2
+    fi
+    if [[ "$HW_KIND" != "hardware" ]]; then
+      gate_fail=1
+      echo "::error::GPU_HARDWARE_RUNNER=true 但 wgpu 实际后端 kind='${HW_KIND:-<未探测到>}' (非 hardware) —— 数字是软件兜底, 拒绝冒充硬件可信口径（闸门 B）" >&2
+      echo "请在 hardware runner 上确认 wgpu 拿到硬件适配器 (驱动/Vulkan loader 就绪), 实测 BackendKind()==hardware 后重跑。" >&2
+    fi
+    if [[ "$gate_fail" -eq 1 ]]; then
+      echo "仅诊断用途可临时设 GPU_REQUIRE_HW_IDENTITY=false 绕过（结果仍不得对外）。" >&2
+      exit 1
+    fi
   fi
   if [[ "${GPU_REQUIRE_HW_IDENTITY:-true}" != "true" ]]; then
-    echo "::warning::GPU_REQUIRE_HW_IDENTITY=false —— 硬件身份硬闸门被显式豁免，本次数字不得对外" >&2
+    echo "::warning::GPU_REQUIRE_HW_IDENTITY=false —— 硬件身份/后端硬闸门被显式豁免，本次数字不得对外" >&2
   fi
 fi
 
@@ -125,12 +156,14 @@ fi
     echo "benchtime: full=${FULL_X}x (dirty 未执行; 需 --dirty N 启用)"
   fi
   if [[ "${GPU_HARDWARE_RUNNER:-}" == "true" ]]; then
+    # 后端 kind 与身份同落盘: 数字、显卡身份、实际后端三者同源, 缺一即失效。
+    echo "wgpu_backend_kind: ${HW_KIND:-<未探测到>} (必须 hardware 才可信; software/空均为兜底口径)"
     # 环境头必须与硬闸门实际行为一致 (溯源公理: 口径脱离实际即失效)。
-    # GPU_REQUIRE_HW_IDENTITY=false 时上方已豁免身份校验, 不能仍自称 hard fail。
+    # GPU_REQUIRE_HW_IDENTITY=false 时上方已豁免校验, 不能仍自称 hard fail。
     if [[ "${GPU_REQUIRE_HW_IDENTITY:-true}" == "true" ]]; then
-      echo "口径: 硬件 runner 守卫已开启 —— 硬件身份自动采集; 身份缺失即 hard fail (见上方硬闸门)"
+      echo "口径: 硬件 runner 守卫已开启 —— 身份采集 + wgpu 后端实测双闸门; 任一不过即 hard fail (见上方)"
     else
-      echo "口径: 硬件 runner 守卫已开启, 但 GPU_REQUIRE_HW_IDENTITY=false 已豁免身份硬闸门 —— 本次硬件身份可能不完整, 数字不得对外引用"
+      echo "口径: 硬件 runner 守卫已开启, 但 GPU_REQUIRE_HW_IDENTITY=false 已豁免双硬闸门 —— 本次身份/后端可能不合要求, 数字不得对外引用"
     fi
     echo "$HW_IDENTITY"
   else

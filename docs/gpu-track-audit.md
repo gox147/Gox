@@ -1118,3 +1118,30 @@ audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），�
 - 端到端冒烟：两脚本默认兜底模式实跑 `exit 0`、环境头 `git_commit: 8c323a1` 锚定、口径分流正确、full+dirty benchmark 归属清晰；观测产物实跑后清理，未污染提交。
 
 诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。两子项修的是「环境头口径诚实性 + 数字与身份的 artifact 绑定闭环」，不产出也不需要真机数字；实跑出现的 CPU/GPU ns/op 仅为 `--full 1 --dirty 1` 的兜底冒烟值（无硬件、不进闸门、不对外），未写入任何结论。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，本沙箱不可达，**不声称 A 路径完成，本单维持 running 不虚标 done**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-12 08:00 第十三窗口 —— 硬件可信口径补「wgpu 实际后端」闸门 + 漂移复跑核销
+
+本窗口挑的两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动）：
+
+**子项 1：硬件可信口径缺「实际后端 kind」闸门 —— 软件兜底数字披显卡身份冒充硬件结论的开环补全。**
+第九~十二窗口把身份采集、fail-fast 硬闸门、逃生阀、环境头诚实性、artifact 身份件逐层做实，但所有硬件守卫只验证 `gpu_identity()`（采型号/驱动/OS）——它只回答「这台机器**有没有**显卡」，不回答「这次数**是不是那块显卡跑出来的**」。危险场景：hardware runner 上驱动异常 / Vulkan loader 缺失 / wgpu 选了 software 适配器时，`BackendKind()=="software"`，benchmark 数字实为软件兜底，却带着完整 RTX/驱动/OS 身份被闸门放行、进可信口径——正是用户明令拒绝的「无硬件兜底冒充硬件结论」，且前序所有窗口都没堵这一层。本窗口两脚本同步补第二道闸门：
+
+- 新增 `gpu_backend_kind()`：跑 `go test -tags gpu ./gfx/gpu -run '^TestBackendTrackReport$'`，解析 `TRACK=wgpu kind=...`——**与 benchmark 共用同一探测源** `gfx/gpu.BackendKind()`（`probe_gpu_test.go`），保证闸门校验的后端就是数字产出的后端；探针失败返回空串、由闸门拒绝（不猜 hardware）。
+- 硬闸门由「单一身份闸门」升级为「身份 + 后端双闸门」：`GPU_HARDWARE_RUNNER=true` 且 `GPU_REQUIRE_HW_IDENTITY=true` 时，身份采到 UNKNOWN **或** `HW_KIND != "hardware"`（含 `<未探测到>`）任一命中即 `exit 1`，在产出任何数字前拦截；逃生阀 `GPU_REQUIRE_HW_IDENTITY=false` 同时豁免两道并打 warning。两脚本环境头新增 `wgpu_backend_kind:` 与身份、git_commit 同落盘（三者同源，缺一失效）；口径行同步改为「身份采集 + wgpu 后端实测双闸门」。
+- `.github/workflows/gpu-present.yml` hardware job 注释同步：仓库变量只启用 job，身份采不到**或后端落软件适配器**都没资格产出可信数字，job 报红而非假绿（脚本逻辑无需改——`GPU_REQUIRE_HW_IDENTITY=true` 已注入，闸门 B 自动生效）。
+
+**子项 2：漂移复跑核销。** main 自上次核销点 `573d046` 漂移 1 笔至 `365ff09`（T2-0a Worker 口径设计与原型：`internal/worker/` + `docs/worker-design.md` + `vm/workerapi.go`），GPU 渲染面零变更，按口径全量复跑而非抽查。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+
+- `bash -n` 两脚本干净，workflow YAML `safe_load` 通过；
+- **双闸门隔离测试 5 场景全绿**（临时副本注入模拟 `gpu_identity` + 环境头后提前退出，测完清理未污染提交）：① 身份采全但 `kind=software` + 硬闸门 → `exit 1` + `::error::` 明文拒绝（核心漏洞被堵，且无 benchmark 数字产出）；② 逃生阀 → warning + 到达环境头 + 口径注明「已豁免双硬闸门、不得对外」；③ 兜底模式 → 不采集、无闸门、兜底口径；④ audit 脚本同场景① → `exit 1`；⑤ audit 同场景② → warning。另在 /tmp 跑的副本因 ROOT 偏移致探针失败（`HW_KIND=<未探测到>`）时也被闸门 B 拒绝，验证了「探测失败不猜 hardware」的容错分支。
+- 双轨 vet 干净（默认轨 / `-tags gpu`）；`GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 ./cmd/gox -count=1` 全绿；
+- 视觉闸门显式复跑：`TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、`TestGPUPresentPixelExact`（0/120000）、`TestGPUSnapshotABGate`、`TestSwapchainGate`、`TestSwapchainCommitGate`、`TestSwapchainBrokenFallback` 全 PASS —— **Prism 视觉一致性零退化，G-4 闸门未触碰**；
+- x11 swapchain e2e（`xvfb-run` + `GOX_GPU_X11_E2E=1`，独立进程）`-v` 确认 `--- PASS` 真跑（非 SKIP）、`-count=5` 全绿；
+- 默认轨 `go test ./gfx/... -count=1` 全量：gfx 415.729s ok，10 包全绿（FAIL 行 0）；
+- 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）。
+
+漂移补记：推送前 main 自 `573d046` 又漂移 1 笔至 `c5ceae51`（arch bench-20261212 归档 JSON + docs/performance.md，GPU 渲染面零变更），已 rebase 到该点后推送；核销结论对最新 main 同样成立（GPU 面代码一致）。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。子项 1 修的是「数字与实际后端的绑定闭环」，不产出也不需要真机数字；闸门 B 的**真机硬件成功路径**（`kind=hardware` 放行）本沙箱无 GPU 硬件无法验证，仅验证了软件后端/探测失败/逃生阀三条负向与降级路径——这与硬闸门「采不到就没资格」的设计一致。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true 硬件 runner，本沙箱不可达，**不声称 A 路径完成，本单维持 running 不虚标 done**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
