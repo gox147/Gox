@@ -17,7 +17,7 @@
 #        -gate 模式: 环境头块前插 `echo GATE_PASSED; exit 0` —— 闸门放行才到达,
 #                    拦截则提前 exit 1, 据此断言退出码;
 #        -env  模式: 环境头块后插 `cat <report>; exit 0` —— 断言环境头口径文本;
-#   3. 跑 7 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
+#   3. 跑 8 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
 #
 #   闸门逻辑与「机器有没有显卡」无关 (输入全由 shim 合成), 因此本测试在无 GPU
 #   的 CI/沙箱上照样覆盖真实闸门代码。它不产出、不校验任何 GPU 性能数字 ——
@@ -158,6 +158,14 @@ for script in gpu-track-audit.sh bench-present-4k.sh; do
   # S7 环境头诚实性(硬闸门态): 全绿时应写「身份采集 + wgpu 后端实测双闸门」与 backend kind
   run_case "$script" env "S7_硬闸门态环境头口径" 0 "true" "true" "hardware" "$ID_OK" "$DRV_OK" \
            "ENV_DONE:$script;wgpu_backend_kind: hardware;双闸门" "已豁免"
+  # S8 硬闸门正向放行 (第十五窗口遗漏的成功路径): 身份完整 + 后端 kind=hardware +
+  #    双闸门全开 => 闸门应静默放行到达 GATE_PASSED, 且不得带逃生阀 warning。
+  #    意义: S1 是「runner 未声称硬件」的兜底放行, S5 是「显式豁免」的放行——
+  #    均非「真硬件全绿」路径。缺此场景时, 若闸门 B 判断被从 != hardware 改坏为
+  #    == hardware, S3(software 应拦)会失败但「hardware 应放行」无人钉住, 变异
+  #    测试只能单向证伪。补 S8 后正向/负向双向都钉死: 全绿真放行 + 无 warning。
+  run_case "$script" gate "S8_硬闸门全绿静默放行" 0 "true" "true" "hardware" "$ID_OK" "$DRV_OK" \
+           "GATE_PASSED:$script" "::warning::;闸门 A;闸门 B"
 done
 
 echo "============================================================"
@@ -166,5 +174,5 @@ if [[ "$FAIL" -gt 0 ]]; then
   echo "::error::硬件可信口径闸门回归 $FAIL 场景失败 —— 闸门语义可能被改坏, 修好再合"
   exit 1
 fi
-echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径。"
+echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行。"
 exit 0

@@ -1189,3 +1189,26 @@ audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），�
 - 默认轨 `go test ./gfx/... -count=1` 全量：**gfx 415.367s ok，10 包全绿，FAIL 0**（backend 无测试文件）。
 
 诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。本记录是**漂移复跑核销**，不是新能力交付——它把「`ae99bde` 之后 GPU 面零漂移、闸门与视觉全绿」固化入档供后续窗口引用。闸门回归的 `kind=hardware` 放行是 shim 合成输入下的语义测试，非真机跑批。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-13 04:00 第十六窗口 —— 双闸门回归补正向放行场景 S8 + CI PR 触发路径对称修复 + 漂移复跑核销
+
+本窗口挑两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动、不产出 GPU 性能数字）：
+
+**子项 1：硬件可信口径双闸门回归补「硬闸门全绿正向放行」场景 S8。**
+第十四窗口入库的 `scripts/test-gpu-hardware-gate.sh` 原有 7 场景里，S1 是「runner 未声称硬件」兜底放行、S5 是「显式豁免」放行——两者都不是「真硬件全绿」路径。缺口：若把两生产脚本闸门 B 判断从 `!= hardware` 改坏为 `== hardware`，S3（software 应拦）会红，但「hardware 应放行」的正向语义没有任何场景钉住；S7 虽喂 `kind=hardware`，只断言环境头文本、不断言闸门放行到 GATE_PASSED，变异测试因此只能单向证伪。本窗口补 S8：身份完整 + `kind=hardware` + 双闸门全开，断言静默放行到 GATE_PASSED 且不带逃生阀 warning，正向/负向双向钉死；注释与收尾横幅同步「7 场景 → 8 场景」。
+
+**子项 2：CI PR 触发路径补 `cmd/gox/gpu_present_init.go`，消除 push/PR 不对称。**
+`.github/workflows/gpu-present.yml` 的 `push.paths` 含 `cmd/gox/gpu_present_init.go`（A 路径接入层 `planGPUPresent`/`gpuPresentWrapper` 判定文件），但 `pull_request.paths` 遗漏该路径——PR 单独改判定逻辑不会触发 GPU present CI，可能绕过视觉/闸门门禁。补齐后 push/PR 路径集合一致。
+
+**漂移核销**：自第十五窗口核销点 `08faa88` 漂移 1 笔至 HEAD `07143c7`（realm 解析器桥基础设施：bench-results 归档 + docs/performance 台账 + object/* + vm/*），逐行扫描无 GPU/上屏/hardware 宣称，GPU 渲染面（gfx/gpu、两闸门脚本、workflow、26 组件快照）零变更。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+
+- `bash -n` 三脚本干净，workflow YAML `safe_load` 通过；硬件可信口径双闸门回归 **16/16 全 PASS**（2 脚本 × 8 场景，含新增 S8 正向放行）。
+- **变异测试自证有效**：把两脚本闸门 B 从 `!= hardware` 故意改成 `== hardware`，回归立即 **8 FAIL / 8 PASS**，S3/S4 负向与 S8 正向同时转红——证明新增场景真把「该放行」也钉住，测试非摆设（临时副本测完清理，未污染提交）。
+- 双轨 build/vet 干净（默认轨 `go build ./...` / `go vet ./gfx/... ./cmd/gox`；`-tags gpu` 轨 vet 同过）；后端探针 `kind=software`（兜底确认）。
+- 交叉编译 6 目标全绿：windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`。
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 ./cmd/gox -count=1` 全绿；视觉闸门 `TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、其余视觉闸门全 PASS —— **Prism 视觉一致性零退化，G-4 闸门未触碰**；x11 swapchain e2e（Xvfb + 软件适配器）`-count=5` **5/5 真 PASS**。
+- 默认轨 `go test ./gfx/... -count=1` 全量：**gfx 415.047s ok，10 包全绿，FAIL 0**。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。子项 1 的 S8 与子项 2 的 PR 路径均不依赖真机硬件；S8 的 `kind=hardware` 放行是 shim 合成输入下的闸门语义测试，非真机跑批。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。

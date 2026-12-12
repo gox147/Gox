@@ -39,6 +39,7 @@ on:
   pull_request:
     paths:
       - "gfx/**"
+      - "cmd/gox/gpu_present_init.go"
       - "scripts/bench-present-4k.sh"
       - "scripts/gpu-track-audit.sh"
       - "scripts/test-gpu-hardware-gate.sh"
