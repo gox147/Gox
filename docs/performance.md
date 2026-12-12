@@ -4675,3 +4675,35 @@ go run ./tools/abcontract -history HEAD~2..HEAD
 
 原始数据：`bench-results/t3-4-batch36-*.json`（绑核/未绑核 A/A 各一份留痕、
 props/calls 双向、fib 16/30 轮双核、startup、批前 bench-compare）。
+
+### 12.42 复核批：第三十六批后 gox/goja/node 对比基线复核（2026-12-12 凌晨）
+
+复核动机：§12.41 死值对消除落地后，goja 判据与 node 红线口径需要一次新鲜数字；
+同时本机为共享宿主（AMD EPYC 9K65，5 核配额），需要验证 §12.39.3 的表在
+宿主漂移下是否仍然成立。`bench-compare.sh --runs 5`（startup 单独 9 次），
+无候选改动，纯复核批，不出优化结论。
+
+| 栈 | 启动 (ms) | fib28+10万次调用 (ms) | 1万次定时器 (ms) | RSS (KB) |
+|---|---:|---:|---:|---:|
+| gox @365ff09 | 4 | 137 | 150 | 17076 |
+| node (v22.22.3) | 23 | 28 | 133 | 46376 |
+| goja | 3 | 131 | 114 | 7296 |
+
+- **goja 判据（T3-4 总验收）**：gox/goja = 137/131 = **1.05 ≤ 1.25 ✓**，与
+  §12.39.3（1.06）一致，达标结论在宿主漂移下稳定。
+- **node 红线**：原值 wall 口径 137/28 = **4.89×**（§12.39.3 记 5.27×，node 侧
+  26→28ms 属宿主漂移与 runs 口径差异），同量级，结论不变：fib28 的 3× 红线
+  只能靠寄存器化重写（§3.4.3），本复核不改变任何路线判断。
+- **对外口径纪律（rrIdLN）**：引用上表 node 数字必须附免责说明 ——
+  "gox 为纯解释器，node/V8 为 JIT；对比反映解释器与 JIT 的固有差距，
+  同类基线是 goja（gox 1.05×，≤1.25 达标）"。
+
+复现：
+
+```bash
+mkdir -p bench-results/t3-4-recheck-20261212
+cd bench/goja && go build -o ../../bench-results/t3-4-recheck-20261212/bench-goja . && cd ../..
+./scripts/bench-compare.sh --runs 5 --out bench-results/t3-4-recheck-20261212
+```
+
+原始数据：`bench-results/t3-4-recheck-20261212/bench-20261212-000637.json`。
