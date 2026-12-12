@@ -45,7 +45,12 @@ var asyncGeneratorProto Value
 func SetAsyncGeneratorProto(v Value) { asyncGeneratorProto = v }
 
 // GetAsyncGeneratorProto 返回全局 AsyncGenerator 原型。
-func GetAsyncGeneratorProto() Value { return asyncGeneratorProto }
+func GetAsyncGeneratorProto() Value {
+	if r := CurrentRealm(); r != nil && r.AsyncGeneratorProto != nil {
+		return r.AsyncGeneratorProto
+	}
+	return asyncGeneratorProto
+}
 
 // asyncIteratorProto 是全局共享的 %AsyncIteratorPrototype%。
 //
@@ -60,7 +65,12 @@ var asyncIteratorProto Value
 func SetAsyncIteratorProto(v Value) { asyncIteratorProto = v }
 
 // GetAsyncIteratorProto 返回 %AsyncIteratorPrototype%, 未装配时为 nil。
-func GetAsyncIteratorProto() Value { return asyncIteratorProto }
+func GetAsyncIteratorProto() Value {
+	if r := CurrentRealm(); r != nil && r.AsyncIteratorProto != nil {
+		return r.AsyncIteratorProto
+	}
+	return asyncIteratorProto
+}
 
 // NewAsyncGenerator 创建异步生成器对象。
 func NewAsyncGenerator(gen *Generator) *AsyncGenerator {

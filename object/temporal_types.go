@@ -37,7 +37,14 @@ func SetTemporalProto(t ObjectType, p Value) {
 }
 
 // GetTemporalProto 返回某个 Temporal 类型的原型。
+// realm 感知：当前 VM 挂有 realm 且其 Temporal 表含该类型时读 realm 槽位，
+// 否则回落包级表（主路径零行为变化）。
 func GetTemporalProto(t ObjectType) Value {
+	if r := CurrentRealm(); r != nil {
+		if v := r.GetTemporalProto(t); v != nil {
+			return v
+		}
+	}
 	temporalProtosMu.RLock()
 	defer temporalProtosMu.RUnlock()
 	if v, ok := temporalProtos[t]; ok {
@@ -114,6 +121,7 @@ func LoadTemporalSlot(obj Value) Value {
 // UnwrapTemporal 把 v 归一为具体的 Temporal 内建实例:
 //   - v 本身就是 T 类型 → 直接返回;
 //   - v 是寄存在普通对象 (派生类实例) 上的 T 类型 → 返回寄存值。
+//
 // 供 stdlib 的 asX 品牌检查统一实现。
 func UnwrapTemporal[T any](v Value) (T, bool) {
 	if t, ok := v.(T); ok {
@@ -127,7 +135,6 @@ func UnwrapTemporal[T any](v Value) (T, bool) {
 	var zero T
 	return zero, false
 }
-
 
 // ===== Temporal.Instant =====
 

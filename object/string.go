@@ -13,7 +13,12 @@ var StringProto Value
 func SetStringProto(p Value) { StringProto = p }
 
 // GetStringProto 返回全局字符串原型 (%String.prototype%)。
-func GetStringProto() Value { return StringProto }
+func GetStringProto() Value {
+	if r := CurrentRealm(); r != nil && r.StringProto != nil {
+		return r.StringProto
+	}
+	return StringProto
+}
 
 func (s *String) Type() ObjectType { return STRING_OBJ }
 func (s *String) Inspect() string {

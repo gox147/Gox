@@ -27,7 +27,12 @@ var BigIntProto Value
 func SetBigIntProto(p Value) { BigIntProto = p }
 
 // GetBigIntProto 返回全局 BigInt 原型。
-func GetBigIntProto() Value { return BigIntProto }
+func GetBigIntProto() Value {
+	if r := CurrentRealm(); r != nil && r.BigIntProto != nil {
+		return r.BigIntProto
+	}
+	return BigIntProto
+}
 
 // NewBigInt 基于 *big.Int 创建 BigInt。nil 时按 0n 处理。
 func NewBigInt(v *big.Int) *BigInt {

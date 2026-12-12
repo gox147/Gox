@@ -59,7 +59,12 @@ var SymbolProto Value
 func SetSymbolProto(p Value) { SymbolProto = p }
 
 // GetSymbolProto 返回全局 Symbol 原型。
-func GetSymbolProto() Value { return SymbolProto }
+func GetSymbolProto() Value {
+	if r := CurrentRealm(); r != nil && r.SymbolProto != nil {
+		return r.SymbolProto
+	}
+	return SymbolProto
+}
 
 // ===== 全局 Symbol 注册表 =====
 

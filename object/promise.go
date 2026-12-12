@@ -97,7 +97,7 @@ func (p *Promise) IsTruthy() bool { return true }
 // 事实来源是鸭子类型入口 `interface{ GetProto() Value }`。此前 *Promise 缺
 // 这个方法 (只靠 object_proto.go 的类型穷举兜底), 链式查找 (symbol 成员 /
 // Object.getPrototypeOf 的统一通道) 在实例处断掉。
-func (p *Promise) GetProto() Value { return PromiseProto }
+func (p *Promise) GetProto() Value { return GetPromiseProto() }
 
 // GetProperty 两级查找: 自有属性 (含 getter 触发) → %Promise.prototype%。
 func (p *Promise) GetProperty(name string) (Value, bool) {
@@ -117,8 +117,8 @@ func (p *Promise) GetProperty(name string) (Value, bool) {
 	}
 	// (2) 原型: 全量委托。此前只认 then/catch/finally, 于是 p.constructor /
 	//     p[@@toStringTag] 一律"不存在" —— 与 *Object / *RegExp 的口径不一致。
-	if PromiseProto != nil {
-		return PromiseProto.GetProperty(name)
+	if p := GetPromiseProto(); p != nil {
+		return p.GetProperty(name)
 	}
 	return nil, false
 }

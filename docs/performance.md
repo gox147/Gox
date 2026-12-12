@@ -4782,3 +4782,82 @@ worker 12 轮交替样本）。
 > 对外口径纪律（rrIdLN）：引用本批数字必须附免责说明 —— "gox 为纯解释器，
 > node/bun/V8 为 JIT；同类基线是 goja"。本批数字是 Worker 路径 A/B，
 > 不构成跨引擎性能声明。
+
+
+### 12.44 T2-0a 第二批·补落库（一）：realm 解析器桥基础设施（2026-12-12 夜批）
+
+#### 12.44.1 事故记录：39fb554 的第二批代码未入库
+
+复核发现 39fb554（[T2-0a 第二批] realm 注册表 + 解析器桥）**只包含 docs 与
+bench 数据 4 个文件**，提交信息声称的 object/realm.go、stdlib SetupGlobalsRealm
+拆分、runtime/vm realm 挂接等代码全部不在树中；§12.43.2 的 A/B 数字
+（16-Worker −41.6%）来自候选二进制 `447c433`，该提交也不存在于对象库。
+判定：**第二批数字在代码落库前不得对外引用**；rdx7WK 的完成态以本批与
+后续补落库批为准。教训（防退潮）：feature 提交必须包含其声称的代码文件，
+docs-only 提交不得写"feat(worker)"性质的完成声明。
+
+#### 12.44.2 本批改动（加法式，主路径零行为变化）
+
+- `object/realm.go`（新增）：RealmRegistry（22 个内建原型槽位 + Temporal 表）
+  + 解析器桥（SetRealmResolver / CurrentRealm，与回调桥同款模式）+ registry
+  侧 Set*/Get* 方法对（供下批 SetupGlobalsRealm 建域写入）。
+- proto 读取入口 realm 感知：GetObjectPrototype / GetFunctionPrototype /
+  GetGeneratorFunctionPrototype / GetAsyncFunctionPrototype /
+  GetAsyncGeneratorFunctionPrototype / GetGeneratorPrototype / GetStringProto /
+  GetNumberProto / GetBooleanProto / GetSymbolProto / GetBigIntProto /
+  GetDateProto / GetIteratorProto / GetAsyncGeneratorProto /
+  GetAsyncIteratorProto / GetTemporalProto；新增此前只有包级变量的
+  GetArrayProto / GetPromiseProto / GetRegExpProto / GetDataViewProto /
+  GetMapProto / GetSetProto。实例回退路径（Map.GetProperty / Map.GetProto /
+  DataView.GetProto / RegExp protoChainGet / Promise.GetProto）一并走 realm
+  感知 getter。解析不到（主路径）回落包级变量 —— 与改前逐字节一致。
+- `vm`：VM.realm 字段 + NewWithRealm / Realm()；init 注册解析器
+  （按 state.current() 解析，无 VM 或主路径 VM 返回 nil → 回落包级）。
+
+#### 12.44.3 闸门（先建闸）
+
+`object/realm_test.go`：回落三态（无 resolver / resolver 返回 nil / 槽位
+nil）、槽位解析、未注册槽位回落、实例回退路径走 realm、registry 往返、
+并发读（-race 下 8×500 次 getter 无竞争）。
+`vm/realm_test.go`：无 currentVM → nil；挂 realm 的 VM → 解析到该 realm；
+主路径 VM → 回落。object/vm/runtime/compiler/worker 全绿；
+worker -race 绿（vm -race 在本沙箱 OOM，干净 HEAD 同样被 kill，环境限制非回归）。
+
+#### 12.44.4 A/B（绑核口径 taskset -c 1，交替采样；基线=39fb554 干净树工作树构建，候选=本批）
+
+| 口径 | 基线 | 候选 | 判定 |
+|---|---:|---:|---|
+| fib28（30 轮交替） | 142.33ms | 136.77ms（−3.91%） | 30/30 胜轮 |
+| fib28 角色对调（30 轮） | 137.10ms | 142.14ms | 29/30 候选胜（同向复现） |
+| startup_idle（60 轮交替） | 3.05ms | 3.07ms（+0.69%） | 噪声底内，分不出 |
+
+fib28 −3.8%（两方向一致复现）的机理按 §12.26.4 判读：getter 增加 CurrentRealm
+分支属语义改动之外的**代码布局偏移**（batch30 标定过仅多一个未调用文件即
+±1.3%），不能解释为"realm 桥加速了分派"；引用时必须写明两方向复现、
+机理未定。startup 无回归。
+
+#### 12.44.5 边界（下批）
+
+- 写通路：stdlib SetupGlobalsRealm（建域期 Set* 写 registry 而非包级变量）
+  + stdlibErrorProto / promiseProtoThen / promiseCtor per-realm 化 +
+  internal/worker 建域移出 execMu —— 16-Worker −41.6% 的数字在写通路落地
+  复测后才能恢复引用。
+- TypedArray/DataView 原型注册表与 instanceof 原型链（§12.43.4 原边界）。
+
+#### 12.44.6 复现
+
+```bash
+go test ./object/ -run 'TestRealm' -count=1 -v
+go test ./vm/ -run 'TestRealm' -count=1 -v
+go test ./object/ ./vm/ ./runtime/ ./compiler/ ./internal/worker/ -count=1
+go test ./internal/worker/ -count=1 -race
+git worktree add /tmp/gox-base-wt HEAD && (cd /tmp/gox-base-wt && go build -trimpath -o /tmp/gox-base ./cmd/gox)
+go build -trimpath -o /tmp/gox-cand ./cmd/gox
+taskset -c 1 python3 scripts/bench/ab_alternate.py --rounds 30 --label realm-fib /tmp/gox-base /tmp/gox-cand
+taskset -c 1 python3 scripts/bench/ab_alternate.py --rounds 60 --label realm-startup --script scripts/bench/startup_idle.js /tmp/gox-base /tmp/gox-cand
+```
+
+原始数据：`bench-results/t2-0a-realm-bridge/`（fib28 双向 + A/A + startup）。
+
+> 对外口径纪律（rrIdLN）：引用任何 node/bun 对比数字必须附「纯解释器 vs JIT」
+> 免责说明；本批数字是 realm 桥 A/B，不构成跨引擎性能声明。

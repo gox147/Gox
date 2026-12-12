@@ -68,6 +68,11 @@ type VM struct {
 	constants  *bytecode.ConstantPool
 	lastPopped object.Value // 最后弹出的值 (用于测试)
 
+	// realm 本 VM 所属的全局域注册表 (T2-0a 第二批)。nil 表示主 realm
+	// (包级全局) —— 主路径零行为变化；Worker 建域的 VM 挂独立 realm 后，
+	// object 包的 proto 读取入口经解析器桥按当前 VM 解析。
+	realm *object.RealmRegistry
+
 	// try-catch-finally 支持。
 	// 「进入 finally 后待重抛的异常」不是 VM 全局状态: 它挂在 tryStack 的条目上
 	// (tryEntry.inFinally / pendingVal), 这样控制转移离开 finally 时不会残留。
@@ -298,6 +303,19 @@ func NewWithGlobals(ins bytecode.Instructions, constants *bytecode.ConstantPool,
 		units:     newUnitRegistry(),
 	}
 }
+
+// NewWithRealm 创建带预设全局变量与独立 realm 注册表的虚拟机。
+// Worker 并发建域 (T2-0a 第二批): SetupGlobalsRealm 产出的 env 与其
+// realm 配对传入；执行期 object 包的 proto 读取经解析器桥解析到本 VM
+// 的 realm。realm 传 nil 等价于 NewWithGlobals (主路径)。
+func NewWithRealm(ins bytecode.Instructions, constants *bytecode.ConstantPool, numLocals int, globals *runtime.Environment, realm *object.RealmRegistry) *VM {
+	vm := NewWithGlobals(ins, constants, numLocals, globals)
+	vm.realm = realm
+	return vm
+}
+
+// Realm 返回本 VM 的 realm 注册表 (nil 表示主 realm)。
+func (vm *VM) Realm() *object.RealmRegistry { return vm.realm }
 
 // Globals 返回全局环境。
 

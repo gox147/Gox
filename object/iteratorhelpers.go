@@ -29,7 +29,12 @@ var IteratorProto Value
 func SetIteratorProto(p Value) { IteratorProto = p }
 
 // GetIteratorProto 返回 %Iterator.prototype% (未注册时为 nil)。
-func GetIteratorProto() Value { return IteratorProto }
+func GetIteratorProto() Value {
+	if r := CurrentRealm(); r != nil && r.IteratorProto != nil {
+		return r.IteratorProto
+	}
+	return IteratorProto
+}
 
 // iteratorHelperNames 是 Iterator.prototype 全部 helper 方法名
 // (ES2025 + ES2026 chunking/windows; toAsync 暂缓)。

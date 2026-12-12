@@ -21,7 +21,12 @@ var NumberProto Value
 func SetNumberProto(p Value) { NumberProto = p }
 
 // GetNumberProto 返回全局数字原型 (%Number.prototype%)。
-func GetNumberProto() Value { return NumberProto }
+func GetNumberProto() Value {
+	if r := CurrentRealm(); r != nil && r.NumberProto != nil {
+		return r.NumberProto
+	}
+	return NumberProto
+}
 
 func (n *Number) Type() ObjectType { return NUMBER_OBJ }
 func (n *Number) Inspect() string {

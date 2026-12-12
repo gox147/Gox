@@ -36,7 +36,7 @@ var DataViewProto Value
 func SetDataViewProto(p Value) { DataViewProto = p }
 
 // GetProto 返回实例 [[Prototype]] (ProtoOf 与 Object.getPrototypeOf 走这里)。
-func (d *DataView) GetProto() Value { return DataViewProto }
+func (d *DataView) GetProto() Value { return GetDataViewProto() }
 
 // currentViewSize 返回视图当前可见字节数。Length >= 0 为定长视图;
 // -1 为 length-tracking (resizable buffer 上不带 length 构造), 随
