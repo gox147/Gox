@@ -153,12 +153,11 @@ func (w *Worker) run() {
 	// 让 Pump / bench 侧的 range 正常收尾。
 	defer close(w.messages)
 
-	// SetupGlobals 会写 object 包的包级 proto 全局（与运行中 VM 的读并发
-	// 即为数据竞争），故与执行段共用 execMu 序列化。正式实现应把
-	// SetupGlobals 的 proto 注册部分 once 化，届时可移出锁外。
-	execMu.Lock()
-	globals := stdlib.SetupGlobals()
-	execMu.Unlock()
+	// T2-0a 补落库二：建域改走 SetupGlobalsRealm —— 建域期 proto 写全部
+	// 落在本 Worker 自己的 RealmRegistry，不碰任何包级全局，因此不再与
+	// 运行中 VM 竞争，也无需 execMu 序列化（多个 Worker 的建域彼此并发）。
+	// 闸门：realm_gate_test.go（包级变量零覆写 / realm 身份 / 跨 Worker 隔离）。
+	globals, realm := stdlib.SetupGlobalsRealm()
 	env := runtime.NewEnclosedEnvironment(globals)
 
 	// postMessage: Worker → 主线程。闭包捕获 w，随环境注入。
@@ -184,7 +183,7 @@ func (w *Worker) run() {
 		w.emitError("SyntaxError", err.Error())
 		return
 	}
-	machine := vm.NewWithGlobals(c.Bytes(), c.Constants(), c.NumLocals(), env)
+	machine := vm.NewWithRealm(c.Bytes(), c.Constants(), c.NumLocals(), env, realm)
 
 	execMu.Lock()
 	err := machine.Run()

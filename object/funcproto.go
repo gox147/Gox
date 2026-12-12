@@ -384,23 +384,26 @@ func (b *BuiltinMethod) GetProto() Value { return FuncPrototypeOf(b) }
 //
 // 未注册对应内建原型时回退到 %Function.prototype% (乃至 nil)。
 func FuncPrototypeForCompiled(fn *CompiledFunction) Value {
+	// realm 感知（T2-0a 补落库二）：统一走 GetXxxPrototype（内部先解析
+	// CurrentRealm 再回落包级），Worker realm 内创建的函数才挂本 realm 的
+	// 函数原型链。此前直读包级变量，realm VM 里函数会错挂主 realm 原型。
 	if fn != nil {
 		switch {
 		case fn.IsAsyncGenerator:
-			if asyncGeneratorFunctionPrototype != nil {
-				return asyncGeneratorFunctionPrototype
+			if p := GetAsyncGeneratorFunctionPrototype(); p != nil {
+				return p
 			}
 		case fn.IsGenerator:
-			if generatorFunctionPrototype != nil {
-				return generatorFunctionPrototype
+			if p := GetGeneratorFunctionPrototype(); p != nil {
+				return p
 			}
 		case fn.IsAsync:
-			if asyncFunctionPrototype != nil {
-				return asyncFunctionPrototype
+			if p := GetAsyncFunctionPrototype(); p != nil {
+				return p
 			}
 		}
 	}
-	return functionPrototype
+	return GetFunctionPrototype()
 }
 
 // funcProtoLookupChain 沿函数对象的 [[Prototype]] 链查找属性。

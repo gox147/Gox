@@ -26,11 +26,11 @@ import (
 // 它们是同一个函数对象 (`Array.prototype[Symbol.iterator] ===
 // Array.prototype.values` 必须为 true, test262 有断言)。直接引用既有方法
 // 既符合规范, 也顺带保证 this 校验 / 迭代器构造行为与 .values() 完全一致。
-func setupWellKnownSymbolMembers(env *runtime.Environment) {
+func setupWellKnownSymbolMembers(env *runtime.Environment, reg *object.RealmRegistry) {
 	setupSymbolIteratorMembers(env)
 	setupSymbolSpeciesMembers(env)
-	setupSymbolToPrimitiveMember()
-	setupSymbolHasInstanceMember()
+	setupSymbolToPrimitiveMember(reg)
+	setupSymbolHasInstanceMember(reg)
 }
 
 // ctorProtoOf 从环境里取回某个全局构造器的 prototype 对象。
@@ -149,9 +149,9 @@ func applyTASpeciesAccessors(env *runtime.Environment) {
 // 规范 20.4.3.5: 返回 thisSymbolValue(this) —— 这就是 Symbol 在
 // ToPrimitive 里不被转成字符串的原因 (`${sym}` 抛 TypeError, 但
 // `+sym` 之外的隐式转换路径走到这里拿到原值)。
-func setupSymbolToPrimitiveMember() {
+func setupSymbolToPrimitiveMember(reg *object.RealmRegistry) {
 	sym := object.GetGlobalSymbol("Symbol.toPrimitive")
-	p := object.GetSymbolProto()
+	p := realmSymbolProto(reg)
 	if p == nil {
 		return
 	}
@@ -178,9 +178,9 @@ func setupSymbolToPrimitiveMember() {
 // (this, V)。注意它刻意**不**递归查 @@hasInstance —— 否则用户覆写会无限
 // 递归。instanceof 运算符是否改走本方法属于独立议题 (会改变既有运算符
 // 行为), 本提交只补方法本身。
-func setupSymbolHasInstanceMember() {
+func setupSymbolHasInstanceMember(reg *object.RealmRegistry) {
 	sym := object.GetGlobalSymbol("Symbol.hasInstance")
-	p := object.GetFunctionPrototype()
+	p := realmFuncProto(reg)
 	if p == nil {
 		return
 	}

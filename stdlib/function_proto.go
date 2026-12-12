@@ -26,8 +26,8 @@ import (
 //
 // 这些对象通过 object.SetXxxPrototype 注册，供 vm.createClosure 按函数种类
 // 选择函数对象的 [[Prototype]]。
-func setupFunctionIntrinsics(env *runtime.Environment) {
-	objProto := objectPrototype // 由 setupObjectPrototype / SetObjectPrototypeRef 提供
+func setupFunctionIntrinsics(env *runtime.Environment, reg *object.RealmRegistry) {
+	objProto := realmObjProto(reg) // realm 感知: 并发建域时读本 realm 的 %Object.prototype%
 	tagSym := object.GetGlobalSymbol("Symbol.toStringTag")
 
 	// %Function.prototype%: 可调用 (规范: Function.prototype() 返回 undefined)，
@@ -38,7 +38,7 @@ func setupFunctionIntrinsics(env *runtime.Environment) {
 	if objProto != nil {
 		funcProto.FuncPrototype = objProto
 	}
-	object.SetFunctionPrototype(funcProto)
+	setRealmFunctionPrototype(reg, funcProto)
 
 	// B5 (rFsmHG) 15.2.3.3-4-35..38: call/apply/bind/toString 必须是
 	// %Function.prototype% 的自有数据属性 ({writable:true, enumerable:false,
@@ -87,8 +87,8 @@ func setupFunctionIntrinsics(env *runtime.Environment) {
 	}
 	setCtorPrototype(genFunc, genFuncProto)
 	genFunc.FuncPrototype = funcCtor // %GeneratorFunction%.[[Prototype]] = %Function%
-	object.SetGeneratorFunctionPrototype(genFuncProto)
-	object.SetGeneratorPrototype(genProto)
+	setRealmGeneratorFunctionPrototype(reg, genFuncProto)
+	setRealmGeneratorPrototype(reg, genProto)
 
 	// %GeneratorPrototype%.next/return/throw —— 生成器实例的这三个方法是
 	// 虚拟属性 (object.Generator.GetProperty), 此前 %GeneratorPrototype% 上
@@ -96,7 +96,7 @@ func setupFunctionIntrinsics(env *runtime.Environment) {
 	// isConstructor(genProto.next) 类用例 (T4 r8DmKW) 与原型可见性用例挂。
 	// 这里用 BuiltinMethod 注册 (天然无 [[Construct]]), 实例虚拟属性优先,
 	// 两者共用同一驱动回调, 语义一致。
-	if gp, ok := object.GetGeneratorPrototype().(*object.Object); ok {
+	if gp, ok := realmGenProto(reg).(*object.Object); ok {
 		genResult := func(val object.Value, done bool) object.Value {
 			res := object.NewObject()
 			res.SetProperty("value", val)
@@ -157,5 +157,5 @@ func setupFunctionIntrinsics(env *runtime.Environment) {
 	}
 	setCtorPrototype(asyncFunc, asyncFuncProto)
 	asyncFunc.FuncPrototype = funcCtor // %AsyncFunction%.[[Prototype]] = %Function%
-	object.SetAsyncFunctionPrototype(asyncFuncProto)
+	setRealmAsyncFunctionPrototype(reg, asyncFuncProto)
 }

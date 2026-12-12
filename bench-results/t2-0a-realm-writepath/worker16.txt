@@ -1,0 +1,4 @@
+base-r1 BenchmarkWorkerConcurrentSetup-2   	      12	   5336855 ns/op
+cand-r1 BenchmarkWorkerConcurrentSetup-2   	      12	   3073491 ns/op
+base-r2 BenchmarkWorkerConcurrentSetup-2   	      12	   5300208 ns/op
+cand-r2 BenchmarkWorkerConcurrentSetup-2   	      12	   3118906 ns/op

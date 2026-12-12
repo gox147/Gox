@@ -322,7 +322,7 @@ func cryptoQuotaError(n int) object.Value {
 
 // setupCrypto 注册 gx/crypto 模块, 并把同一批实现挂到全局 crypto / hash 上
 // (由 SetupGlobals 调用, env 参数保持签名一致)。
-func setupCrypto(env *runtime.Environment) {
+func setupCrypto(env *runtime.Environment, reg *object.RealmRegistry) {
 	object.RegisterBuiltinModule("gx/crypto", func() map[string]object.Value {
 		exports := map[string]object.Value{
 			"hash":            object.NewBuiltin("hash", jsHash),
@@ -352,8 +352,8 @@ func setupCrypto(env *runtime.Environment) {
 	cryptoObj.SetProperty("randomUUID", exports["randomUUID"])
 	cryptoObj.SetProperty("getRandomValues", exports["getRandomValues"])
 	// 命名空间对象的 [[Prototype]] 必须是 %Object.prototype% (普通对象)。
-	setNamespaceProto(cryptoObj)
-	setNamespaceProto(subtle)
+	setNamespaceProto(cryptoObj, reg)
+	setNamespaceProto(subtle, reg)
 	env.Declare("crypto", cryptoObj, false)
 
 	// hash 是 Gox 侧的同步糖, 不在 WebCrypto 里, 故挂在全局而不是 crypto 下

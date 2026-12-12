@@ -4861,3 +4861,103 @@ taskset -c 1 python3 scripts/bench/ab_alternate.py --rounds 60 --label realm-sta
 
 > 对外口径纪律（rrIdLN）：引用任何 node/bun 对比数字必须附「纯解释器 vs JIT」
 > 免责说明；本批数字是 realm 桥 A/B，不构成跨引擎性能声明。
+
+### 12.45 T2-0a 第二批·补落库（二）：写通路 + TypedArray/DataView 入 realm —— 16-Worker 并发建域 −35%（2026-12-13 凌晨批）
+
+r0EAWT（补落库二）。§12.44 遗留的写通路在本批落地：`stdlib.SetupGlobalsRealm`
+与 `SetupGlobals` 走同一条建域序列，但所有建域期 proto 写**显式写进本批的
+`*object.RealmRegistry`**（`reg == nil` 回落包级变量），不碰任何包级全局。
+**先建闸，再改 worker，再出 A/B。**
+
+#### 12.45.1 改动形态（加法式；boot 主路径零行为变化）
+
+- `stdlib.SetupGlobalsRealm() (env, reg)`：`setupGlobals(reg)` 全序列共享。
+  `SetupGlobals()` = `setupGlobals(nil)`，与改前逐字节一致；全部既有测试
+  与闸门不受影响。
+- 写通路：`stdlib/realm.go` 提供 `setRealmXxx(reg, …)` 辅助族（约 25 个槽位
+  对），stdlib 各 setup 函数显式穿 `reg` 参（~20 文件，48 处建域期 Set 全部
+  经辅助族路由）。**没有引入全局可变建域上下文**（atomic sink / 全局
+  builder 指针都会造成主路径读污染或建域串行化回退），建域彼此完全并发。
+- 建域期读点 realm 化（否则读到主 realm 旧值）：`setNamespaceProto` /
+  `linkBuiltinPrototypes` / `linkTypedArrayProtos` / wellknown_symbols
+  （@@toPrimitive / @@hasInstance）/ `setupFunctionIntrinsics`（objProto 与
+  %GeneratorPrototype% 的 next/return/throw 装配）/ `setupEvalAndMisc`
+  （AggregateError 链）/ symbol·async·iterator·weakref·globalThis 的
+  %Object.prototype% 回填。
+- object 侧两处补 realm 感知：`FuncPrototypeForCompiled`（此前直读包级
+  functionPrototype —— realm VM 里函数会错挂主 realm 原型链，闸门抓出的
+  真 bug）、`GetTypedArrayProto` / `GetTypedArrayCtorProto`（CurrentRealm →
+  包级回落）。
+- RealmRegistry 新增槽位：StdlibErrorProto / PromiseCtor / PromiseProtoThen
+  （stdlib 三个建域期包级变量 per-realm 化，运行期读走 currentXxx 感知
+  getter）、TAProtos / TACtorProto（TypedArray 家族注册表入 realm，
+  §12.43.4 边界拆除）。运行期读链：CurrentRealm → 包级回落。
+- `internal/worker`：建域改走 `SetupGlobalsRealm` + `vm.NewWithRealm`，
+  **建域移出 execMu**；execMu 只剩执行段。`objectPrototype`（stdlib 包级
+  引用）只在 boot 写；per-realm 走 reg。
+
+#### 12.45.2 闸门（先建闸）
+
+`internal/worker/realm_gate_test.go`：
+1. `TestSetupGlobalsRealmNoPackageOverwrite` —— 8 路并发 SetupGlobalsRealm
+   前后包级 proto 全局快照逐指针相等（-race 下包级写直接红）；
+2. `TestRealmIdentityConcurrentBuild` —— 8 个并发 realm 的语义自洽
+   （instanceof / toStringTag / Map / Error）+ 身份隔离（Array.prototype /
+   Error.prototype 指针两两互异）；
+3. `TestWorkerRealmIsolation` —— 两个 Worker 内 instanceof 语义各自成立。
+worker 全套 `-race` 绿；object / vm / runtime / compiler / stdlib / lexer /
+parser / bytecode 全绿。
+`internal/worker/realm_bench_test.go` 新增 `BenchmarkWorkerConcurrentSetup`
+（16-Worker 并发建域 + 各一次往返墙钟；基线侧同文件摘入构建，即 §12.43.5
+的「只摘 bench 文件」口径）。
+
+**闸门抓出的真 bug（先建闸的价值）**：`FuncPrototypeForCompiled` 直读包级
+变量 —— realm VM 内 `(function(){}).constructor === Function` 恒 false、
+函数原型链错挂主 realm。改 realm 感知后闸门转绿。
+
+#### 12.45.3 A/B（同机 5 核沙箱；绑核 taskset；交替采样；基线 = 07143c7
+干净树 + 仅摘 bench 文件（vcs.modified=true，口径同 §12.43.5）、候选 = 本批）
+
+| 口径 | 基线 | 候选 | 判定 |
+|---|---:|---:|---|
+| **16-Worker 并发建域 + 各一次往返（12×，两轮独立）** | **5.34 / 5.08ms** | **3.07 / 3.12ms（−35%，1.54×）** | **达标，方向一致** |
+| fib28（30 轮，方向一） | 141.55ms | 141.00ms（−0.39%，19/30） | 噪声底（±2%，§12.40）内 |
+| fib28 角色对调（30 轮，方向二） | 139.94ms | 140.69ms（−0.54%，13/30） | 噪声底内，两方向互消 |
+| startup_idle（60 轮） | 3.345ms | 3.350ms（+0.16%，30/60） | 噪声底内，中性 |
+
+与 §12.43.2 恢复口径的对应：−41.6%（6.60→3.85ms）是在「基线侧 execMu 序列化
++ 候选侧不同实现」的历史二进制上测的；本批以**可复现的干净基线**复测得
+**−35%（5.2→3.1ms）**。对外引用一律以本节数字为准；§12.43.2 数字标记为
+「已被本批复测取代」。
+
+#### 12.45.4 已知边界（下批候选）
+
+- `object.RegisterErrorConstructor`（错误构造器注册表）与 well-known symbol
+  表仍是进程级共享（带锁、无竞争面）；per-realm 错误构造器表属第三批。
+- 建域期在 object 包内部创建的函数（NewFunction 默认 .prototype）其原型链
+  读 GetObjectPrototype 时 CurrentRealm 为 nil（尚无 VM）→ 回落主 realm；
+  7 类身份闸门不受影响，跨 realm 默认链的完全隔离需「建域期挂 build
+  resolver」，列入第三批。
+- `tools/perf` `TestFib28BytecodeShape` 在干净 HEAD 上同样红（既有失败，
+  字节码形状哈希漂移，与本批无关——本批零 compiler 改动）。
+
+#### 12.45.5 复现
+
+```bash
+# 闸门（含 -race）
+go test ./internal/worker/ -count=1 -race
+# 全量回归
+go test ./object/ ./vm/ ./runtime/ ./compiler/ ./stdlib/ ./internal/worker/ -count=1
+# A/B（两侧二进制：基线 07143c7 + 仅摘 realm_bench_test.go 构建）
+go test -c -o /tmp/worker-{base,cand}.test ./internal/worker
+taskset -c 0,1 /tmp/worker-{base,cand}.test -test.bench BenchmarkWorkerConcurrentSetup -test.benchtime 12x -test.run xxx
+taskset -c 0 python3 scripts/bench/ab_alternate.py --rounds 30 --label t2-0a-fib28 /tmp/gox-base /tmp/gox-cand
+taskset -c 0 python3 scripts/bench/ab_alternate.py --rounds 60 --label t2-0a-startup --script scripts/bench/startup_idle.js /tmp/gox-base /tmp/gox-cand
+```
+
+原始数据：`bench-results/t2-0a-realm-writepath/`（fib28 双向 + startup +
+worker 两轮）。
+
+> 对外口径纪律（rrIdLN）：本批数字是 Worker 建域路径 A/B，不构成跨引擎
+> 性能声明；引用任何 node/bun 对比数字必须附「纯解释器 vs JIT」免责说明
+> （gox 为纯解释器，node/bun/V8 为 JIT，同类基线是 goja）。

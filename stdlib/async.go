@@ -14,7 +14,7 @@ import (
 // __spawn 驱动 generator: 每个 yield 的值若是 Promise 则等待其 resolve 后
 // 把结果传回 generator (作为 await 表达式的值), 直到 generator 完成,
 // 最终 resolve 返回的 Promise。
-func setupAsync(env *runtime.Environment) {
+func setupAsync(env *runtime.Environment, reg *object.RealmRegistry) {
 	// async generator 的 next/return/throw 驱动 (object → stdlib 回调桥)。
 	object.SetAsyncGeneratorMethod(asyncGeneratorMethod)
 
@@ -69,7 +69,7 @@ func setupAsync(env *runtime.Environment) {
 	})
 	env.Declare("__spawn", spawn, false)
 
-	setupAsyncGeneratorIntrinsics(env)
+	setupAsyncGeneratorIntrinsics(env, reg)
 }
 
 // setupAsyncGeneratorIntrinsics 装配 AsyncGenerator 的内建原型链。
@@ -96,35 +96,35 @@ func setupAsync(env *runtime.Environment) {
 //
 //	async function* 实例: [[Prototype]] = 该函数自己的 .prototype
 //	  (其 [[Prototype]] 才是 AGP)。见 compileAsyncGeneratorSelf / __async_generator。
-func setupAsyncGeneratorIntrinsics(env *runtime.Environment) {
+func setupAsyncGeneratorIntrinsics(env *runtime.Environment, reg *object.RealmRegistry) {
 	tagSym := object.GetGlobalSymbol("Symbol.toStringTag")
 
 	// %AsyncIteratorPrototype%: 异步迭代器原型链的顶端, AGP 挂在它下面。
 	// 它承载两个"取迭代器自身"的语义成员 —— @@asyncIterator (返回 this)
 	// 与 @@asyncDispose (await using 的释放入口), 二者都是 writable: true /
 	// enumerable: false / configurable: true (规范 17 章的默认值)。
-	aip := object.NewObjectWithProto(objectPrototype)
+	aip := object.NewObjectWithProto(realmObjProto(reg))
 	if itSym := object.GetGlobalSymbol("Symbol.asyncIterator"); itSym != nil {
 		aip.DefineOwnSymbolProperty(itSym, object.PropertyDescriptor{
-			Value: asyncIteratorProtoAsyncIterator(),
+			Value:    asyncIteratorProtoAsyncIterator(),
 			Writable: true, Enumerable: false, Configurable: true,
 		})
 	}
 	if adSym := object.SymbolAsyncDispose(); adSym != nil {
 		aip.DefineOwnSymbolProperty(adSym, object.PropertyDescriptor{
-			Value: asyncIteratorProtoAsyncDispose(),
+			Value:    asyncIteratorProtoAsyncDispose(),
 			Writable: true, Enumerable: false, Configurable: true,
 		})
 	}
-	object.SetAsyncIteratorProto(aip)
+	setRealmAsyncIteratorProto(reg, aip)
 
 	// 注意: AGP 的 [[Prototype]] 是 AIP, **不是** %Object.prototype% ——
 	// 规范里 Object.getPrototypeOf(Object.getPrototypeOf(gen.prototype))
 	// 必须拿到 AIP (test262 AsyncIteratorPrototype/* 就是这么取它的)。
 	agProto := object.NewObjectWithProto(aip) // %AsyncGeneratorPrototype%
-	agFuncProto := object.NewObject()                     // %AsyncGeneratorFunction.prototype%
+	agFuncProto := object.NewObject()         // %AsyncGeneratorFunction.prototype%
 	// AGFFP.[[Prototype]] = %Function.prototype% (setupFunctionIntrinsics 已装配)。
-	if fp := object.GetFunctionPrototype(); fp != nil {
+	if fp := realmFuncProto(reg); fp != nil {
 		agFuncProto.Proto = fp
 	}
 	agFunc := object.NewBuiltin("AsyncGeneratorFunction", func(args ...object.Value) object.Value {
@@ -150,7 +150,7 @@ func setupAsyncGeneratorIntrinsics(env *runtime.Environment) {
 		{"throw", object.AGThrowKind},
 	} {
 		agProto.DefineOwnProperty(spec.name, object.PropertyDescriptor{
-			Value: asyncGeneratorProtoMethod(spec.name, spec.kind),
+			Value:    asyncGeneratorProtoMethod(spec.name, spec.kind),
 			Writable: true, Enumerable: false, Configurable: true,
 		})
 	}
@@ -178,9 +178,9 @@ func setupAsyncGeneratorIntrinsics(env *runtime.Environment) {
 	// 与 %GeneratorFunction% / %AsyncFunction% 口径一致 (Node: typeof
 	// AsyncGeneratorFunction === "undefined")。该对象只应经 agFuncProto.constructor
 	// 这条原型链暴露: Object.getPrototypeOf(async function*(){}).constructor。
-	object.SetAsyncGeneratorProto(agProto)
+	setRealmAsyncGeneratorProto(reg, agProto)
 	// 供 vm.createClosure 给 async generator 函数对象选 [[Prototype]]。
-	object.SetAsyncGeneratorFunctionPrototype(agFuncProto)
+	setRealmAsyncGeneratorFunctionPrototype(reg, agFuncProto)
 }
 
 // asyncGeneratorProtoMethod 构造 AGP 上的一个内建方法 (next/return/throw)。
@@ -233,13 +233,13 @@ func asyncIteratorProtoAsyncIterator() object.Value {
 //
 // 规范 %AsyncIteratorPrototype%[@@asyncDispose]():
 //
-//	1. Let O be the this value.
-//	2. Let promiseCapability be ! NewPromiseCapability(%Promise%).
-//	3. Let return be GetMethod(O, "return").        ← getter 抛错在此中断
-//	4. IfAbruptRejectPromise(return, promiseCapability).
-//	5. return 为 undefined ⇒ resolve(undefined)
-//	6. 否则 Call(return, O) ⇒ PromiseResolve ⇒ then(unwrap ⇒ undefined)
-//	7. Return promiseCapability.[[Promise]].
+//  1. Let O be the this value.
+//  2. Let promiseCapability be ! NewPromiseCapability(%Promise%).
+//  3. Let return be GetMethod(O, "return").        ← getter 抛错在此中断
+//  4. IfAbruptRejectPromise(return, promiseCapability).
+//  5. return 为 undefined ⇒ resolve(undefined)
+//  6. 否则 Call(return, O) ⇒ PromiseResolve ⇒ then(unwrap ⇒ undefined)
+//  7. Return promiseCapability.[[Promise]].
 //
 // 关键: **它永不同步抛**。三条错误路径 (getter 抛 / 调用抛 / 返回的 promise
 // 被 reject) 全部折成 rejection, 且 rejection reason 必须是**原始抛出值**
@@ -415,8 +415,8 @@ func SetObjectPrototypeRef(p object.Value) { objectPrototype = p }
 // newAsyncIterResult 构造 {value, done}, 原型为 Object.prototype。
 func newAsyncIterResult(value object.Value, done bool) object.Value {
 	res := object.NewAsyncGeneratorIterResult(value, done)
-	if objectPrototype != nil {
-		res.Proto = objectPrototype
+	if op := currentObjProtoRef(); op != nil {
+		res.Proto = op
 	}
 	return res
 }
@@ -579,6 +579,7 @@ func agTail(g *object.AsyncGenerator, req *object.AsyncGenRequest, value object.
 //   - PromiseResolve 的 Get(v, "constructor") 抛错 ⇒ 该抛出值在 yield 点抛出;
 //   - Await 被拒 ⇒ 拒绝原因在 yield 点抛出;
 //   - 兑现为 w ⇒ 以 return(w) 完成恢复体 (finally 等照常展开)。
+//
 // 前两条都是"回灌进体", 故体内的 catch 能接住并改写返回值 (Node v22 实测:
 // `it.return(Promise.reject(new Error('X')))` 在 suspendedYield 下产出
 // {value:1, done:true} 且 caught=X; 在 suspendedStart 下直接 reject X)。
@@ -668,12 +669,12 @@ func agFinish(g *object.AsyncGenerator, req *object.AsyncGenRequest) {
 
 // agPromiseResolve 实现规范 **PromiseResolve(%Promise%, x)** (27.2.1.1):
 //
-//	1. If IsPromise(x) is true, then
-//	   a. Let xConstructor be ? Get(x, "constructor").
-//	   b. If SameValue(xConstructor, C) is true, return x.
-//	2. Let promiseCapability be ? NewPromiseCapability(C).
-//	3. Perform ? Call(promiseCapability.[[Resolve]], undefined, « x »).
-//	4. Return promiseCapability.[[Promise]].
+//  1. If IsPromise(x) is true, then
+//     a. Let xConstructor be ? Get(x, "constructor").
+//     b. If SameValue(xConstructor, C) is true, return x.
+//  2. Let promiseCapability be ? NewPromiseCapability(C).
+//  3. Perform ? Call(promiseCapability.[[Resolve]], undefined, « x »).
+//  4. Return promiseCapability.[[Promise]].
 //
 // 返回 (promise, ok, thrown):
 //   - ok=true  : promise 是可用的结算源;
@@ -697,7 +698,7 @@ func agPromiseResolve(x object.Value) (object.Value, bool, object.Value) {
 			return nil, false, thrown
 		}
 		// SameValue(xConstructor, %Promise%) ⇒ 原样返回
-		if ctor == promiseCtor {
+		if ctor == currentPromiseCtor() {
 			return p, true, nil
 		}
 	}

@@ -60,7 +60,7 @@ func setupSymbol(env *runtime.Environment) {
 // setupSymbolFunction 设置 Symbol() 调用函数。
 // 在 JS 中 Symbol() 是函数而非构造器，不能用 new 调用。
 // 我们通过 BuiltinFunction 实现，在调用时检查是否是 new 调用。
-func setupSymbolFunction(env *runtime.Environment) {
+func setupSymbolFunction(env *runtime.Environment, reg *object.RealmRegistry) {
 	// Symbol 作为函数调用
 	symbolFn := object.NewBuiltin("Symbol", func(args ...object.Value) object.Value {
 		desc := ""
@@ -118,7 +118,7 @@ func setupSymbolFunction(env *runtime.Environment) {
 	// 原型对象查找。规范里它携带 @@toStringTag = "Symbol"，因此
 	// Object.prototype.toString.call(Symbol('x')) === "[object Symbol]"，
 	// 而 `delete Symbol.prototype[Symbol.toStringTag]` 之后回落 "[object Object]"。
-	symbolProto := object.NewObjectWithProto(object.GetObjectPrototype())
+	symbolProto := object.NewObjectWithProto(realmObjProto(reg))
 	symbolProto.SetBuiltinProperty("constructor", symbolFn)
 	// Symbol.prototype.toString / valueOf (ES2024 20.4.3.3 / 20.4.3.4)。
 	// toString 同时是 Symbol 原始值经隐式装箱取到的方法。
@@ -136,7 +136,7 @@ func setupSymbolFunction(env *runtime.Environment) {
 	}))
 	setToStringTag(symbolProto, "Symbol")
 	setCtorPrototype(symbolFn, symbolProto)
-	object.SetSymbolProto(symbolProto)
+	setRealmSymbolProto(reg, symbolProto)
 
 	env.Declare("Symbol", symbolFn, false)
 }

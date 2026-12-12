@@ -2525,18 +2525,31 @@ var (
 	taProtoRegistry   = map[string]Value{}
 )
 
-// SetTypedArrayProto 注册某类型的 prototype 对象。
+// SetTypedArrayProto 注册某类型的 prototype 对象（主 realm / boot 路径；
+// per-realm 建域走 RealmRegistry.SetTypedArrayProto，见 object/realm.go）。
 func SetTypedArrayProto(name string, proto Value) {
 	taProtoRegistryMu.Lock()
 	defer taProtoRegistryMu.Unlock()
 	taProtoRegistry[name] = proto
 }
 
-func typedArrayProto(name string) (Value, bool) {
+// GetTypedArrayProto realm 感知读取：当前 VM 挂有 realm 且其 TA 表含该类型
+// 时读 realm 槽位，否则回落包级表（主路径零行为变化）。
+func GetTypedArrayProto(name string) (Value, bool) {
+	if r := CurrentRealm(); r != nil {
+		if v := r.GetTypedArrayProto(name); v != nil {
+			return v, true
+		}
+	}
 	taProtoRegistryMu.RLock()
 	defer taProtoRegistryMu.RUnlock()
 	v, ok := taProtoRegistry[name]
 	return v, ok
+}
+
+// typedArrayProto 是 GetTypedArrayProto 的旧名（保留内部调用点）。
+func typedArrayProto(name string) (Value, bool) {
+	return GetTypedArrayProto(name)
 }
 
 // %TypedArray% 抽象构造器 (供 Object.getPrototypeOf(Int8Array) === %TypedArray%)。
@@ -2553,7 +2566,13 @@ func SetTypedArrayCtorProto(v Value) {
 }
 
 // GetTypedArrayCtorProto 返回 %TypedArray% 构造器对象 (未注册为 nil)。
+// realm 感知：优先读当前 realm 槽位，回落包级（主路径零行为变化）。
 func GetTypedArrayCtorProto() Value {
+	if r := CurrentRealm(); r != nil {
+		if v := r.GetTypedArrayCtorProto(); v != nil {
+			return v
+		}
+	}
 	taCtorProtoMu.RLock()
 	defer taCtorProtoMu.RUnlock()
 	return taCtorProto

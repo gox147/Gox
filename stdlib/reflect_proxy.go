@@ -18,7 +18,7 @@ import (
 // Proxy: 包装目标对象，通过 handler 上的 trap 拦截操作。
 //
 //	这里只负责创建代理。trap 的转发由 vm 包在属性访问/调用时完成。
-func setupReflectProxy(env *runtime.Environment) {
+func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	// ===== Proxy =====
 	proxyFn := object.NewBuiltin("Proxy", func(args ...object.Value) object.Value {
 		if len(args) < 2 {
@@ -66,7 +66,7 @@ func setupReflectProxy(env *runtime.Environment) {
 
 	// ===== Reflect =====
 	reflectObj := object.NewObject()
-	setNamespaceProto(reflectObj)
+	setNamespaceProto(reflectObj, reg)
 	// %Reflect%[@@toStringTag] = "Reflect" —— 命名空间对象的品牌标签。
 	setToStringTag(reflectObj, "Reflect")
 

@@ -18,9 +18,9 @@ import (
 // 时区才有意义，规范因此禁止在 Instant 上使用 day 及以上单位。
 var instantUnits = []string{"hour", "minute", "second", "millisecond", "microsecond", "nanosecond"}
 
-func setupTemporalInstant(env *object.Object) {
+func setupTemporalInstant(env *object.Object, reg *object.RealmRegistry) {
 	proto := object.NewObject()
-	object.SetTemporalProto(object.TEMPORAL_INSTANT_OBJ, proto)
+	setRealmTemporalProto(reg, object.TEMPORAL_INSTANT_OBJ, proto)
 
 	// ===== getter =====
 	tgGetter(proto, "epochMilliseconds", func(this object.Value) object.Value {

@@ -349,8 +349,8 @@ func setupObjectGlobal() *object.BuiltinFunction {
 			if p := object.ErrorProtoOf(e); p != nil {
 				return p
 			}
-			if stdlibErrorProto != nil {
-				return stdlibErrorProto
+			if ep := currentStdlibErrorProto(); ep != nil {
+				return ep
 			}
 			return object.NullSingleton
 		}
@@ -1502,7 +1502,7 @@ func isObjectLikeValue(v object.Value) bool {
 // (AggregateError) 挂原型链 (setupErrorTypes 先于 setupEvalAndMisc 执行)。
 var stdlibErrorProto *object.Object
 
-func setupErrorTypes(env *runtime.Environment) {
+func setupErrorTypes(env *runtime.Environment, reg *object.RealmRegistry) {
 	// Error 构造器
 	env.Declare("Error", func() *object.BuiltinFunction {
 		f := object.NewBuiltin("Error", func(args ...object.Value) object.Value {
@@ -1695,7 +1695,7 @@ func setupErrorTypes(env *runtime.Environment) {
 		return object.NewString(name + ": " + msg)
 	}))
 	attachPrototype(env, "Error", errorProto)
-	stdlibErrorProto = errorProto
+	setRealmStdlibErrorProto(reg, errorProto)
 
 	nativeNames := []string{"TypeError", "RangeError", "ReferenceError", "SyntaxError", "URIError", "SuppressedError", "EvalError"}
 	for _, n := range nativeNames {
@@ -1798,7 +1798,7 @@ func setupNumberFunctions(env *runtime.Environment) {
 // 过去 stdlib.go 会先用 setupStringGlobal/setupNumberGlobal/setupBooleanGlobal
 // 注册一次，这里再注册一次，而 Environment.Declare 是覆盖写，导致前者的
 // 静态成员 (Number.MAX_VALUE、Number.parseInt 等) 全部丢失。
-func setupGlobalFunctions(env *runtime.Environment) {
+func setupGlobalFunctions(env *runtime.Environment, reg *object.RealmRegistry) {
 	// ===== String() 构造器 =====
 	strFn := object.NewBuiltin("String", func(args ...object.Value) object.Value {
 		if len(args) == 0 {
@@ -1932,7 +1932,7 @@ func setupGlobalFunctions(env *runtime.Environment) {
 	// Boolean.prototype: Boolean 原始值没有自有属性，属性访问 (含
 	// @@toStringTag) 一律沿它查找。规范里它**没有** @@toStringTag，
 	// 因此 toString.call(true) 的 "Boolean" 标签来自 builtinTag。
-	boolProto := object.NewObjectWithProto(objectPrototype)
+	boolProto := object.NewObjectWithProto(realmObjProto(reg))
 	boolProto.SetBuiltinProperty("constructor", boolFn)
 	// Boolean.prototype.toString / valueOf (ES2024 20.3.3.2 / 20.3.3.3)：
 	// 此前原型上只有 constructor，`true.toString()` 因此取不到方法。
@@ -1952,7 +1952,7 @@ func setupGlobalFunctions(env *runtime.Environment) {
 		return object.NewTypeError("Boolean.prototype.valueOf requires that 'this' be a Boolean")
 	}))
 	setCtorPrototype(boolFn, boolProto)
-	object.SetBooleanProto(boolProto)
+	setRealmBooleanProto(reg, boolProto)
 	env.Declare("Boolean", boolFn, false)
 
 	// Function() 构造器已移至 setupFunctionIntrinsics (stdlib/function_proto.go)，

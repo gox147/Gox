@@ -15,7 +15,7 @@ import (
 //     object.IteratorHelperMethod), 外加 @@iterator / @@toStringTag /
 //     @@dispose;
 //   - Iterator.from 包装任意 (类) 迭代器, return() 转发到底层。
-func setupIteratorGlobal() *object.BuiltinFunction {
+func setupIteratorGlobal(reg *object.RealmRegistry) *object.BuiltinFunction {
 	var fn *object.BuiltinFunction
 	fn = object.NewBuiltin("Iterator", func(args ...object.Value) object.Value {
 		// 27.5.1 Iterator ( ): "If NewTarget is undefined or the active
@@ -163,7 +163,7 @@ func setupIteratorGlobal() *object.BuiltinFunction {
 	proto := object.NewObject()
 	setCtorPrototype(fn, proto)
 	proto.SetBuiltinProperty("constructor", fn)
-	object.SetIteratorProto(proto)
+	setRealmIteratorProto(reg, proto)
 
 	// helper 方法: 规范语义工厂 (object.IteratorHelperMethod)。
 	for _, name := range object.IteratorHelperNames() {
@@ -234,7 +234,7 @@ func collectIterables(v object.Value) ([]iterRec, bool) {
 // 运行时对象由 Go GC 管理，解释器持有强引用链，因此无法观测"对象被
 // 回收"。这里的实现保持 API 兼容: WeakRef.deref() 在目标存在时返回它；
 // FinalizationRegistry 的清理回调不会自动触发 (cleanupSome 可手动触发)。
-func setupWeakRefGlobals(env *runtime.Environment) {
+func setupWeakRefGlobals(env *runtime.Environment, reg *object.RealmRegistry) {
 	weakRefFn := object.NewBuiltin("WeakRef", func(args ...object.Value) object.Value {
 		var target object.Value
 		if len(args) > 0 {
@@ -248,7 +248,7 @@ func setupWeakRefGlobals(env *runtime.Environment) {
 	// WeakRef.prototype: 实例的 deref 是虚拟属性 (object.WeakRef.GetProperty),
 	// 但 %WeakRef.prototype% 上此前没有可见的函数对象 —— WeakRef.prototype.deref
 	// === undefined (T4 r8DmKW: not-a-constructor 族)。这里补注册。
-	weakProto := object.NewObjectWithProto(object.GetObjectPrototype())
+	weakProto := object.NewObjectWithProto(realmObjProto(reg))
 	weakProto.SetBuiltinProperty("constructor", weakRefFn)
 	weakProto.SetBuiltinProperty("deref", object.NewBuiltinMethod("deref", func(this object.Value, args ...object.Value) object.Value {
 		wr, ok := this.(*object.WeakRef)
@@ -275,7 +275,7 @@ func setupWeakRefGlobals(env *runtime.Environment) {
 	})
 	// FinalizationRegistry.prototype: register/unregister 同为虚拟属性,
 	// 补注册到 %FinalizationRegistry.prototype% (T4 r8DmKW)。
-	regProto := object.NewObjectWithProto(object.GetObjectPrototype())
+	regProto := object.NewObjectWithProto(realmObjProto(reg))
 	regProto.SetBuiltinProperty("constructor", regFn)
 	regProto.SetBuiltinProperty("register", object.NewBuiltinMethod("register", func(this object.Value, args ...object.Value) object.Value {
 		reg, ok := this.(*object.FinalizationRegistry)
@@ -318,8 +318,8 @@ func setupWeakRefGlobals(env *runtime.Environment) {
 //
 // [[Prototype]] 指向 %Object.prototype%: 使 globalThis.hasOwnProperty /
 // toString / valueOf 等方法可达 (规范里全局对象的原型链含 Object.prototype)。
-func setupGlobalThis(env *runtime.Environment) {
+func setupGlobalThis(env *runtime.Environment, reg *object.RealmRegistry) {
 	g := object.NewGlobalObject(env)
-	g.Proto = object.GetObjectPrototype()
+	g.Proto = realmObjProto(reg)
 	env.Declare("globalThis", g, false)
 }

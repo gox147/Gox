@@ -14,36 +14,36 @@ import (
 // Temporal 是一个"命名空间对象"而非函数，所有类型都是它的属性。
 // 调用后通过 Temporal.Instant.from(...) / Temporal.PlainDate.from(...)
 // 这类形式访问。
-func setupTemporal(env *runtime.Environment) {
+func setupTemporal(env *runtime.Environment, reg *object.RealmRegistry) {
 	// T3-5 冷启动惰性化: Temporal 是启动剖析里最大的单点 (CPU 剖面
 	// setupTemporal ≈ 12% 的 EvalFileVM 首次调用)，而绝大多数脚本从不
 	// 触碰它。名字立即声明占位 (枚举/typeof/hasOwnProperty 可见)，整棵
 	// 对象树推迟到首次 Get。物化时需自行补做 SetupGlobals 收尾对惰性根
 	// 跳过的部分: builtinLengths 里 Temporal.* 的 length 补齐。
 	env.DeclareLazy("Temporal", func() object.Value {
-		temporal := buildTemporalNamespace()
+		temporal := buildTemporalNamespace(reg)
 		applyBuiltinLengthsPrefixes(env, []string{"Temporal"})
 		return temporal
 	})
 }
 
 // buildTemporalNamespace 构造 Temporal 命名空间对象树 (惰性工厂主体)。
-func buildTemporalNamespace() *object.Object {
+func buildTemporalNamespace(reg *object.RealmRegistry) *object.Object {
 	temporal := object.NewObject()
-	setNamespaceProto(temporal)
+	setNamespaceProto(temporal, reg)
 
-	setupTemporalInstant(temporal)
-	setupTemporalDuration(temporal)
-	setupTemporalPlainDateTime(temporal)
-	setupTemporalPlainDate(temporal)
-	setupTemporalPlainTime(temporal)
-	setupTemporalZonedDateTime(temporal)
-	setupTemporalTimeZone(temporal)
-	setupTemporalCalendar(temporal)
-	setupTemporalPlainYearMonth(temporal)
-	setupTemporalPlainMonthDay(temporal)
+	setupTemporalInstant(temporal, reg)
+	setupTemporalDuration(temporal, reg)
+	setupTemporalPlainDateTime(temporal, reg)
+	setupTemporalPlainDate(temporal, reg)
+	setupTemporalPlainTime(temporal, reg)
+	setupTemporalZonedDateTime(temporal, reg)
+	setupTemporalTimeZone(temporal, reg)
+	setupTemporalCalendar(temporal, reg)
+	setupTemporalPlainYearMonth(temporal, reg)
+	setupTemporalPlainMonthDay(temporal, reg)
 
-	setupTemporalNow(temporal)
+	setupTemporalNow(temporal, reg)
 
 	tgApplyTemporalLengths(temporal)
 
@@ -55,9 +55,9 @@ func buildTemporalNamespace() *object.Object {
 //
 // Temporal.Now 是唯一读取系统时钟的入口。所有带 ISO 后缀的方法
 // (plainDateISO 等) 都固定使用 iso8601 日历，因此不需要 options.calendar。
-func setupTemporalNow(temporal *object.Object) {
+func setupTemporalNow(temporal *object.Object, reg *object.RealmRegistry) {
 	now := object.NewObject()
-	setNamespaceProto(now)
+	setNamespaceProto(now, reg)
 
 	// hostTimeZone 返回宿主系统时区标识符，缺失时退化为 UTC。
 	hostTimeZone := func() string {

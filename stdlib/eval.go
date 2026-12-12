@@ -47,7 +47,7 @@ func evalInitRejectsRestricted(src string) bool {
 	return strings.Contains(err.Error(), "is not allowed in class field initializer")
 }
 
-func setupEvalAndMisc(env *runtime.Environment) {
+func setupEvalAndMisc(env *runtime.Environment, reg *object.RealmRegistry) {
 	evalFn := object.NewBuiltin("eval", func(args ...object.Value) object.Value {
 		// 立即消费一次性标志 (无论本参数是否为字符串, 标记都只属于本次调用)。
 		restrictedInit := pendingDirectEvalInit
@@ -139,15 +139,15 @@ func setupEvalAndMisc(env *runtime.Environment) {
 	// AggregateError.prototype: [[Prototype]] = Error.prototype, 带
 	// name/message/toString (规范 19.5.6; 此前是裸对象, verifyProperty 族失败)
 	aggProto := object.NewObject()
-	if stdlibErrorProto != nil {
-		aggProto.Proto = stdlibErrorProto
-	} else if op := object.GetObjectPrototype(); op != nil {
+	if ep := realmStdlibErrorProto(reg); ep != nil {
+		aggProto.Proto = ep
+	} else if op := realmObjProto(reg); op != nil {
 		aggProto.Proto = op
 	}
 	aggProto.SetBuiltinProperty("name", object.NewString("AggregateError"))
 	aggProto.SetBuiltinProperty("message", object.NewString(""))
-	if stdlibErrorProto != nil {
-		if tv, ok := stdlibErrorProto.GetProperty("toString"); ok {
+	if ep := realmStdlibErrorProto(reg); ep != nil {
+		if tv, ok := ep.GetProperty("toString"); ok {
 			aggProto.SetBuiltinProperty("toString", tv)
 		}
 	}

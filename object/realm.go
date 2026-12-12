@@ -54,9 +54,44 @@ type RealmRegistry struct {
 	MapProto Value
 	SetProto Value
 
+	// T2-0a 补落库二（写通路）：stdlib 建域期额外写入的 stdlib 侧槽位。
+	// 与上面的 object 包槽位同批由 SetupGlobalsRealm 填充；nil 表示回落
+	// 包级全局（stdlibErrorProto / promiseCtor / promiseProtoThen）。
+	StdlibErrorProto Value // Error.prototype（eval/object_methods 运行期读）
+	PromiseCtor      Value // %Promise% 构造器（PromiseResolve 的 C）
+	PromiseProtoThen Value // %Promise.prototype%.then 内建方法值
+
+	// TypedArray 家族（stdlib/typedarray.go 建域期注册，原为带锁包级 map）。
+	TAProtos    map[string]Value // 类型名 → prototype
+	TACtorProto Value            // %TypedArray% 构造器
+
 	// Temporal 各类型的 prototype，按 ObjectType 键（object/temporal_types.go）。
 	TemporalProtos map[ObjectType]Value
 }
+
+// SetStdlibErrorProto / SetPromiseCtor / SetPromiseProtoThen —— stdlib 侧槽位。
+func (r *RealmRegistry) SetStdlibErrorProto(v Value) { r.StdlibErrorProto = v }
+func (r *RealmRegistry) SetPromiseCtor(v Value)      { r.PromiseCtor = v }
+func (r *RealmRegistry) SetPromiseProtoThen(v Value) { r.PromiseProtoThen = v }
+
+// GetStdlibErrorProto / GetPromiseCtor / GetPromiseProtoThen。
+func (r *RealmRegistry) GetStdlibErrorProto() Value { return r.StdlibErrorProto }
+func (r *RealmRegistry) GetPromiseCtor() Value      { return r.PromiseCtor }
+func (r *RealmRegistry) GetPromiseProtoThen() Value { return r.PromiseProtoThen }
+
+// SetTypedArrayProto / GetTypedArrayProto —— TypedArray 家族 prototype 表（per-realm）。
+func (r *RealmRegistry) SetTypedArrayProto(name string, proto Value) {
+	if r.TAProtos == nil {
+		r.TAProtos = map[string]Value{}
+	}
+	r.TAProtos[name] = proto
+}
+
+func (r *RealmRegistry) GetTypedArrayProto(name string) Value { return r.TAProtos[name] }
+
+// SetTypedArrayCtorProto / GetTypedArrayCtorProto —— %TypedArray% 构造器槽位。
+func (r *RealmRegistry) SetTypedArrayCtorProto(v Value) { r.TACtorProto = v }
+func (r *RealmRegistry) GetTypedArrayCtorProto() Value  { return r.TACtorProto }
 
 // realmResolver 返回"当前正在执行的 VM"所属的 realm；无则 nil。
 // vm 包在 init 里注册（与回调桥同款模式）。

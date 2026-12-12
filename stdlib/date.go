@@ -18,9 +18,9 @@ import (
 // 实现约束: 零 cgo、零第三方依赖 —— 直接用 Go 标准库 time。Date 的内部状态
 // (time value) 存在 object.Date 结构体里，对 JS 层不可见 (Date 实例的自有
 // 属性集合按规范必须为空)。
-func setupDate(env *runtime.Environment) {
+func setupDate(env *runtime.Environment, reg *object.RealmRegistry) {
 	proto := setupDateProto()
-	object.SetDateProto(proto)
+	setRealmDateProto(reg, proto)
 
 	// ===== Date 构造器 =====
 	fn := object.NewBuiltin("Date", func(args ...object.Value) object.Value {
@@ -65,7 +65,7 @@ func setupDate(env *runtime.Environment) {
 	env.Declare("Date", fn, false)
 
 	// ===== performance 命名空间 =====
-	setupPerformance(env)
+	setupPerformance(env, reg)
 }
 
 // dateFromSingle 处理 new Date(v) 的单参形态。
@@ -386,7 +386,7 @@ func millisOf(t time.Time) float64 { return float64(t.Nanosecond() / int(time.Mi
 // 最小面是 performance.now(): 相对某个固定起点的单调毫秒读数 (含小数),
 // 这是 JS 侧唯一可用的高精度计时源 —— 此前完全没有, 耗时统计只能靠
 // Date.now() 的毫秒粗粒度。
-func setupPerformance(env *runtime.Environment) {
+func setupPerformance(env *runtime.Environment, reg *object.RealmRegistry) {
 	var p = object.NewObject()
 
 	// timeOrigin 取值语义: performance.now() 的零点对应的 epoch 毫秒
@@ -401,7 +401,7 @@ func setupPerformance(env *runtime.Environment) {
 		return p
 	}))
 	setToStringTag(p, "Performance")
-	setNamespaceProto(p)
+	setNamespaceProto(p, reg)
 
 	env.Declare("performance", p, false)
 }
