@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# ============================================================================
+# test-gpu-hardware-gate.sh — 硬件可信口径「双闸门 + 逃生阀 + 环境头口径」回归测试
+#
+# 为什么需要这个脚本 (2026-12-12 第十四窗口):
+#   第九~十三窗口给 bench-present-4k.sh / gpu-track-audit.sh 逐层加了硬件身份
+#   采集、fail-fast、wgpu 后端 kind 双闸门、逃生阀、环境头诚实性、artifact 身份件。
+#   但每一窗口都是「在 /tmp 抽取代码块手工验证、测完清理」——闸门本身从无入库
+#   自动化测试。这与 G-4「跳过逻辑有测试钉住, 不是靠 if 猜」的精神相悖: 闸门
+#   被改坏无人能拦, 且两脚本闸门代码是逐字复制的双份, 改一处忘一处即漂移。
+#   本脚本把这些手工验证固化为 CI 每 push 可跑的黑盒回归。
+#
+# 测试方法 (黑盒, 不抽取代码片段、不改生产脚本):
+#   1. 用 PATH shim 的假 go / 假 nvidia-smi 控制「后端 kind」与「硬件身份」
+#      两个外部输入 —— 闸门判定只依赖这两个, 与真机硬件无关, 故兜底 runner 可测;
+#   2. 把两个生产脚本各复制两份到临时目录, 用 python 精确插入探针桩:
+#        -gate 模式: 环境头块前插 `echo GATE_PASSED; exit 0` —— 闸门放行才到达,
+#                    拦截则提前 exit 1, 据此断言退出码;
+#        -env  模式: 环境头块后插 `cat <report>; exit 0` —— 断言环境头口径文本;
+#   3. 跑 7 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
+#
+#   闸门逻辑与「机器有没有显卡」无关 (输入全由 shim 合成), 因此本测试在无 GPU
+#   的 CI/沙箱上照样覆盖真实闸门代码。它不产出、不校验任何 GPU 性能数字 ——
+#   只钉「口径闸门该拦就拦、该放行就放行、环境头说法与实际一致」。
+#
+# 用法: bash scripts/test-gpu-hardware-gate.sh
+# 退出码: 0 全绿; 1 有场景失败 (CI 友好)。
+# ============================================================================
+set -uo pipefail
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+SHIM="$(mktemp -d)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$SHIM" "$WORK"' EXIT
+REAL_GO="$(command -v go)"
+
+# ---- 假 go: 只接管闸门探针 TestBackendTrackReport 与 go version, 其余交真 go ----
+cat > "$SHIM/go" <<EOF
+#!/usr/bin/env bash
+if [[ "\$*" == *version* ]]; then echo "go version go1.26.2 linux/amd64"; exit 0; fi
+for a in "\$@"; do
+  if [[ "\$a" == *TestBackendTrackReport* ]]; then
+    # FAKE_KIND 为空 => 探针「跑不起来/无输出」=> 闸门 B 应拒绝 (不猜 hardware)
+    if [[ -n "\${FAKE_KIND:-software}" ]]; then
+      echo "TRACK=wgpu kind=\${FAKE_KIND} backend=wgpu-synthetic available=true"
+    fi
+    exit 0
+  fi
+done
+exec "${REAL_GO}" "\$@"
+EOF
+
+# ---- 假 nvidia-smi: FAKE_GPU_MODEL/DRIVER 控制身份字段 (含 UNKNOWN 模拟「采不到」) ----
+cat > "$SHIM/nvidia-smi" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *name*)           printf '%s\n' "${FAKE_GPU_MODEL:-UNKNOWN (synthetic)}" ;;
+  *driver_version*) printf '%s\n' "${FAKE_GPU_DRIVER:-UNKNOWN (synthetic)}" ;;
+  *)                printf '%s\n' "UNKNOWN (synthetic)" ;;
+esac
+exit 0
+EOF
+chmod +x "$SHIM/go" "$SHIM/nvidia-smi"
+
+# make_variant <脚本名> <目标路径> <gate|env> —— 用唯一锚点精确插桩, 锚点不唯一即失败
+make_variant() {
+  local script="$1" dst="$2" mode="$3"
+  python3 - "$REPO/scripts/$script" "$dst" "$mode" "$script" <<'PY'
+import sys
+src, dst, mode, name = sys.argv[1:5]
+t = open(src, encoding='utf-8').read()
+if mode == 'gate':
+    if 'audit' in name:
+        anchor = '{\n  echo "# gpu-track-audit 环境口径（三轨核销 + 交叉编译矩阵）"'
+    else:
+        anchor = '{\n  echo "# bench-present-4k 环境口径"'
+    assert t.count(anchor) == 1, f'gate 锚点不唯一: count={t.count(anchor)}'
+    t = t.replace(anchor, f'echo "GATE_PASSED:{name}"; exit 0\n' + anchor, 1)
+else:
+    if 'audit' in name:
+        anchor = '} > "$REPORT"'
+        affix = anchor + '\ncat "$REPORT"; echo "ENV_DONE:' + name + '"; exit 0'
+    else:
+        anchor = '} | tee "$OUT/present-4k-env.txt"'
+        affix = anchor + '\ncat "$OUT/present-4k-env.txt"; echo "ENV_DONE:' + name + '"; exit 0'
+    assert t.count(anchor) == 1, f'env 锚点不唯一: count={t.count(anchor)}'
+    t = t.replace(anchor, affix, 1)
+open(dst, 'w', encoding='utf-8').write(t)
+PY
+}
+
+PASS=0
+FAIL=0
+# run_case <脚本> <mode> <场景名> <期望rc> <RUNNER> <REQUIRE> <FAKE_KIND> <MODEL> <DRIVER> <必须含(;分隔)> <不得含(;分隔)>
+run_case() {
+  local script="$1" mode="$2" label="$3" expect_rc="$4" runner="$5" require="$6" \
+        kind="$7" model="$8" driver="$9" contains="${10}" notcontains="${11:-}"
+  local variant="$WORK/${script%.sh}_${mode}_${label}.sh"
+  make_variant "$script" "$variant" "$mode" || { echo "  ERROR $script/$label 插桩失败"; FAIL=$((FAIL+1)); return; }
+
+  local out rc
+  out="$(PATH="$SHIM:$PATH" \
+         GPU_HARDWARE_RUNNER="$runner" GPU_REQUIRE_HW_IDENTITY="$require" \
+         FAKE_KIND="$kind" FAKE_GPU_MODEL="$model" FAKE_GPU_DRIVER="$driver" \
+         bash "$variant" 2>&1)"
+  rc=$?
+
+  local err=""
+  [[ "$rc" -eq "$expect_rc" ]] || err="rc=$rc (期望 $expect_rc)"
+  local tok
+  if [[ -n "$contains" ]]; then
+    IFS=';' read -ra toks <<<"$contains"
+    for tok in "${toks[@]}"; do grep -qF "$tok" <<<"$out" || err="$err; 缺少[$tok]"; done
+  fi
+  if [[ -n "$notcontains" ]]; then
+    IFS=';' read -ra toks <<<"$notcontains"
+    for tok in "${toks[@]}"; do grep -qF "$tok" <<<"$out" && err="$err; 不该出现[$tok]"; done
+  fi
+
+  if [[ -z "$err" ]]; then
+    echo "  PASS  $script / $label"
+    PASS=$((PASS+1))
+  else
+    echo "  FAIL  $script / $label : $err"
+    sed 's/^/          | /' <<<"$out"
+    FAIL=$((FAIL+1))
+  fi
+}
+
+ID_OK="NVIDIA A100-SXM4-40GB"
+DRV_OK="535.104.05"
+ID_BAD="UNKNOWN (synthetic)"
+DRV_BAD="UNKNOWN (synthetic)"
+
+echo "硬件可信口径双闸门回归 (黑盒 shim, 无 GPU 硬件) — $(date '+%F %T')"
+echo "环境: $(uname -srm) / $(go version)"
+
+for script in gpu-track-audit.sh bench-present-4k.sh; do
+  echo "--- $script ---"
+  # S1 兜底模式: 未声称硬件 runner => 不触发闸门 => 到达 GATE_PASSED 桩
+  run_case "$script" gate "S1_兜底放行" 0 "" "" "software" "" "" \
+           "GATE_PASSED:$script" "闸门 A;闸门 B"
+  # S2 身份闸门 A: 硬件 runner + 硬闸门, 身份采成 UNKNOWN, 后端 hardware => 仍须拦截
+  run_case "$script" gate "S2_身份闸门A拦截" 1 "true" "true" "hardware" "$ID_BAD" "$DRV_BAD" \
+           "闸门 A" "GATE_PASSED"
+  # S3 后端闸门 B (第十三窗口核心漏洞): 身份完整但 wgpu 落 software => 拦截, 数字不得冒充硬件
+  run_case "$script" gate "S3_后端闸门B拦截" 1 "true" "true" "software" "$ID_OK" "$DRV_OK" \
+           "闸门 B;software" "GATE_PASSED"
+  # S4 探测失败不猜 hardware: 探针无输出 => HW_KIND 空 => 闸门 B 拦截
+  run_case "$script" gate "S4_探测失败不猜hardware" 1 "true" "true" "" "$ID_OK" "$DRV_OK" \
+           "闸门 B;未探测到" "GATE_PASSED"
+  # S5 逃生阀: 显式豁免双硬闸门 => warning + 放行 (仅诊断, 数字不得对外)
+  run_case "$script" gate "S5_逃生阀放行带warning" 0 "true" "false" "software" "$ID_BAD" "$DRV_BAD" \
+           "GATE_PASSED:$script;::warning::" ""
+  # S6 环境头诚实性(豁免态): 不得仍自称 hard fail, 必须写「已豁免…不得对外」
+  run_case "$script" env "S6_豁免态环境头口径" 0 "true" "false" "software" "$ID_BAD" "$DRV_BAD" \
+           "ENV_DONE:$script;已豁免;不得对外" "任一不过即 hard fail"
+  # S7 环境头诚实性(硬闸门态): 全绿时应写「身份采集 + wgpu 后端实测双闸门」与 backend kind
+  run_case "$script" env "S7_硬闸门态环境头口径" 0 "true" "true" "hardware" "$ID_OK" "$DRV_OK" \
+           "ENV_DONE:$script;wgpu_backend_kind: hardware;双闸门" "已豁免"
+done
+
+echo "============================================================"
+echo "结果: PASS=$PASS FAIL=$FAIL"
+if [[ "$FAIL" -gt 0 ]]; then
+  echo "::error::硬件可信口径闸门回归 $FAIL 场景失败 —— 闸门语义可能被改坏, 修好再合"
+  exit 1
+fi
+echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径。"
+exit 0

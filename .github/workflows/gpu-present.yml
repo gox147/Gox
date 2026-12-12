@@ -34,11 +34,14 @@ on:
       - "cmd/gox/gpu_present_init.go"
       - "scripts/bench-present-4k.sh"
       - "scripts/gpu-track-audit.sh"
+      - "scripts/test-gpu-hardware-gate.sh"
       - ".github/workflows/gpu-present.yml"
   pull_request:
     paths:
       - "gfx/**"
       - "scripts/bench-present-4k.sh"
+      - "scripts/gpu-track-audit.sh"
+      - "scripts/test-gpu-hardware-gate.sh"
       - ".github/workflows/gpu-present.yml"
   workflow_dispatch:
 
@@ -145,6 +148,17 @@ jobs:
         run: set -o pipefail; GOX_GPU_X11_E2E=1 xvfb-run -a -s "-screen 0 1280x800x24" go test -tags gpu ./gfx/gpu -run TestSwapchainX11WindowE2E -v 2>&1 | tee gpu-swapchain-e2e.txt
 
       # 2) 三轨核销表：每条构建轨在这台 runner 上实际走的路径（可审计）
+      # 2.5) 硬件可信口径双闸门回归 (2026-12-12 第十四窗口): 黑盒 shim 驱动真实
+      #      脚本, 钉住身份闸门 A / 后端 kind 闸门 B / 探测失败拒绝 / 逃生阀 /
+      #      环境头两态口径。闸门逻辑与「机器有没有显卡」无关 (输入全由 shim 合成),
+      #      故兜底 runner 同样覆盖 —— 这是第九~十三窗口逐层加闸门却始终缺失的
+      #      入库自动化回归 (此前每窗口只在 /tmp 手工验证、测完即弃, 闸门被改坏
+      #      无人能拦, 与 G-4「跳过逻辑有测试钉住、不是靠 if 猜」相悖)。变异测试
+      #      已验证: 把闸门 B 改坏, 本测试 6 场景立刻 FAIL。不产出 GPU 性能数字。
+      - name: 硬件可信口径双闸门回归 (黑盒 shim, 无硬件也可测)
+        shell: bash
+        run: set -o pipefail; bash scripts/test-gpu-hardware-gate.sh 2>&1 | tee gpu-gate-regression.txt
+
       - name: scripts/gpu-track-audit.sh
         shell: bash
         run: set -o pipefail; ./scripts/gpu-track-audit.sh 2>&1 | tee gpu-track-audit.txt
@@ -165,6 +179,7 @@ jobs:
             gpu-test.txt
             gpu-snapshot-ab.txt
             gpu-swapchain-e2e.txt
+            gpu-gate-regression.txt
             gpu-track-audit.txt
             gpu-bench-full.txt
             bench-results/present-4k-*.txt
