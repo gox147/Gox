@@ -100,7 +100,7 @@ macOS 后端（cocoa）已知限制：
 | iOS | Swift（`UIView` + `CADisplayLink`） | 六个能力模块大部分齐备（`exitApp` 报 `unsupported` —— iOS 不允许应用自杀）；壳工程与构建脚本（含 TestFlight）齐备，**真机验收待做** |
 | 鸿蒙 | ArkTS（`PixelMap` + `onTouch`） | 只通了安全区与折叠上报两条**纯上报**通道，六个能力模块仍是桩；交叉编译 + HAP 构建通过，**设备上尚未实跑** |
 
-移动端独有的三处消费点（都是响应式、桌面端自动退化）：安全区 `useInsets()`、软键盘避让 `useKeyboardHeight()`、断点 `widthClass()`；折叠屏半折时 `RouterView` 自动双栏。壳与内核的分工、JNI / NAPI 契约、逐方法（模块 × 平台）状态表与首帧自检清单见 [`app/NATIVE-HOST.md`](../app/NATIVE-HOST.md)；移动端打包前置（**需 Gox 源码仓库** + 平台工具链）与三平台构建步骤见官网教程 <https://14752222.github.io/Gox/guide/gui>（「跑在手机上」一节）。
+移动端独有的三处消费点（都是响应式、桌面端自动退化）：安全区 `useInsets()`、软键盘避让 `useKeyboardHeight()`、断点 `widthClass()`；折叠屏半折时 `RouterView` 自动双栏。壳与内核的分工、JNI / NAPI 契约、逐方法（模块 × 平台）状态表与首帧自检清单见 [`app/NATIVE-HOST.md`](../app/NATIVE-HOST.md)；移动端打包前置（**需 Gox 源码仓库** + 平台工具链）与三平台构建步骤见官网教程 <https://gox147.github.io/Gox/guide/gui>（「跑在手机上」一节）。
 
 ## 3. 事件模型
 
