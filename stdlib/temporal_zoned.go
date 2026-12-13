@@ -11,9 +11,9 @@ import (
 // ZonedDateTime 是 Temporal 中最复杂也最有价值的类型——它同时携带精确时刻
 // 与时区，因此夏令时的空洞/重复可以直接判定，而不是像 Date 那样静默算错。
 
-func setupTemporalZonedDateTime(temporal *object.Object) {
+func setupTemporalZonedDateTime(temporal *object.Object, reg *object.RealmRegistry) {
 	proto := object.NewObject()
-	object.SetTemporalProto(object.TEMPORAL_ZONED_DATETIME_OBJ, proto)
+	setRealmTemporalProto(reg, object.TEMPORAL_ZONED_DATETIME_OBJ, proto)
 
 	// zdtISO 取出实例在当前时区下的墙钟字段。
 	zdtISO := func(t *object.TemporalZonedDateTime) object.ISODateTime {

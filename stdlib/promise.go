@@ -85,7 +85,8 @@ func (c *promiseCapability) callReject(v object.Value) object.Value {
 
 // isBuiltinPromiseCtor 判断 this 是否就是内建 %Promise% (快路径条件)。
 func isBuiltinPromiseCtor(v object.Value) bool {
-	return promiseCtor != nil && v == promiseCtor
+	c := currentPromiseCtor()
+	return c != nil && v == c
 }
 
 // newPromiseCapability 实现 NewPromiseCapability (27.2.1.8) 的能力校验 ——
@@ -150,9 +151,9 @@ func newPromiseCapability(thisVal object.Value) (*promiseCapability, object.Valu
 }
 
 // setupPromise 设置 Promise 构造器。
-func setupPromise(env *runtime.Environment) {
-	promiseProto := setupPromiseProto()
-	object.SetPromiseProto(promiseProto)
+func setupPromise(env *runtime.Environment, reg *object.RealmRegistry) {
+	promiseProto := setupPromiseProto(reg)
+	setRealmPromiseProto(reg, promiseProto)
 	setToStringTag(promiseProto, "Promise")
 
 	promiseFn := object.NewBuiltin("Promise", func(args ...object.Value) object.Value {
@@ -449,7 +450,7 @@ func setupPromise(env *runtime.Environment) {
 
 	setCtorPrototype(promiseFn, promiseProto)
 	promiseProto.SetBuiltinProperty("constructor", promiseFn)
-	promiseCtor = promiseFn
+	setRealmPromiseCtor(reg, promiseFn)
 
 	env.Declare("Promise", promiseFn, false)
 }
@@ -696,7 +697,7 @@ func promiseAttach(nextPromise, onF, onR object.Value) object.Value {
 	if p, ok := nextPromise.(*object.Promise); ok {
 		of, ofOk := onF.(*object.BuiltinFunction)
 		or, orOk := onR.(*object.BuiltinFunction)
-		if ofOk && orOk && promiseProtoThen != nil {
+		if ofOk && orOk && currentPromiseProtoThen() != nil {
 			tv, _ := p.GetProperty("then")
 			if cbErr := object.TakeCallbackError(); cbErr != nil {
 				if thrown := object.TakeCallbackErrorValue(); thrown != object.UndefinedSingleton {
@@ -717,7 +718,8 @@ func promiseAttach(nextPromise, onF, onR object.Value) object.Value {
 					return e
 				}
 			}
-			if tv == promiseProtoThen {
+			thenRef := currentPromiseProtoThen()
+			if tv == thenRef {
 				p.OnFulfilled(of)
 				p.OnRejected(or)
 				return nil
@@ -1129,7 +1131,7 @@ func newAggregateError(errors []object.Value, message string) object.Value {
 	return e
 }
 
-func setupPromiseProto() *object.Object {
+func setupPromiseProto(reg *object.RealmRegistry) *object.Object {
 	p := object.NewObject()
 
 	// then(onFulfilled, onRejected) —— 27.5.5.4: species 构造器 + 能力校验
@@ -1148,7 +1150,7 @@ func setupPromiseProto() *object.Object {
 			onRejected = args[1]
 		}
 		// 步骤 3: C = SpeciesConstructor(promise, %Promise%)
-		C := promiseCtor
+		C := currentPromiseCtor()
 		ctorVal, _ := promise.GetProperty("constructor")
 		if cbErr := object.TakeCallbackError(); cbErr != nil {
 			if thrown := object.TakeCallbackErrorValue(); thrown != object.UndefinedSingleton {
@@ -1241,7 +1243,7 @@ func setupPromiseProto() *object.Object {
 		return promise.ThenCatch(onFulfilled, onRejected)
 	})
 	p.SetBuiltinProperty("then", thenBuiltin)
-	promiseProtoThen = thenBuiltin
+	setRealmPromiseProtoThen(reg, thenBuiltin)
 
 	// catch(onRejected)
 	p.SetBuiltinProperty("catch", object.NewBuiltinMethod("catch", func(this object.Value, args ...object.Value) object.Value {

@@ -4656,6 +4656,130 @@ func ensureRandr(conn *xgb.Conn) bool {
 
 样张：`bench-results/coldstart-phase-ab-20261210-t3-5-batch31-randr.json`。
 
+### 12.37 2026-12-10 夜批：第三十批落库 + 第三十二批按冷启动账暂缓（闸门先行）
+
+本批是落库批次，不引入新优化。三个此前停在分支上的提交，按「冷启动优先、热点其次」逐笔过账：
+
+| 提交 | 处置 | 依据 |
+|---|---|---|
+| `cefd584`（第三十批·首帧前段立尺子） | **落库 main**（提交正文补 A/B 契约锚点——原正文缺可复现命令，`abcontract -history` 实测 rc=1，这是分支 PR CI「性能 A/B 契约」作业红的直接原因；落库版仅补命令段，数字与结论未动） | 测量基，运行时零行为变化；`TestPhaseHook` 绿 |
+| `4e4bc4a`（T3-1·test262 合并地板产物名修复） | **落库 main** | PR #29 实测：upload 名 `built-ins`、闸门读 `builtins`，红的只是文件名；修法为下载后归一化产物名，不改闸门参数 |
+| `f81b808`（第三十二批·整数装箱缓存 256→65535） | **暂缓**，闸门与测量工具先行落库 | 见下 |
+
+#### 12.37.1 第三十二批的冷启动账（2026-12-10 夜测，本轮补测）
+
+第三十二批 commit 未附 `gox version` 的 A/B，违反本文件已立的纪律（"任何动热循环的
+改动都必须同时给 gox version 的 A/B，只看热循环会漏掉这笔账"）。本轮补测：
+
+```bash
+go build -trimpath -ldflags="-buildid=" -o /tmp/gox-base ./cmd/gox   # main@2062a57
+go build -trimpath -ldflags="-buildid=" -o /tmp/gox-sic  ./cmd/gox   # 4e4bc4a（intcache 65535）
+# 交错 30 轮，每轮随机先后序，外部计时
+```
+
+| 口径 | main | intcache | 变化 |
+|---|---:|---:|---:|
+| `gox version` 中位（n=30 交错） | 2.285 ms | 2.401 ms | **+5.06%**（26/30 轮更慢） |
+| min | 2.119 ms | 2.238 ms | +0.119 ms |
+
+与第九批否决同方案时的实测（512KB 静态表 +0.16ms）同一方向、同一量级：65537 项
+包级数组由 `init()` 填充，**每个 gox 进程都付**。叠加其热循环收益本身 −3.2~3.5%
+（<5% 纪律线），按「冷启动优先」口径本轮不落库生产改动。可走的回开路径（留给 owner 拍板）：
+① 缓存改惰性分配（首次越界 256 时才建大表），把常驻+init+页错误三笔账从 `gox version`
+挪到首个大计数脚本；② 或维持 256 并接受 <5% 收益不入库。
+
+#### 12.37.2 本批实际落库的内容（闸门与工具先行）
+
+- `vm/lexical_global_store_gate_test.go`：顶层 let 读-改-写语义闸门（往返 / const /
+  重新声明 / delete 重建 / 访问器 / 遮蔽 / **TDZ 必抛**）+ 分配预算用例。
+  分配用例的 4MB 预算按 `SmallIntCacheMax=65535` 标定，缓存仍为 256 的树上该判据
+  不适用（越界装箱是现状固有成本），已按缓存上界显式 `Skip`——语义闸门照常生效，
+  第三十二批生产改动落库时把跳过条件改为引用其常量即可。
+- `scripts/bench/ab_swapped.py`：角色对调 A/B 协议（§12.36.7 的方法论修正——
+  单次样本 >1s 时 `ab_alternate.py` 的交替假设失效，A/A 能测出 −5.3% 假差异）。
+- `scripts/bench/props_hot.js` / `calls_hot.js`：属性/调用密集负载（§12.35.1）。
+
+复现：
+
+```bash
+go test ./vm/ -run 'TestLexicalGlobal' -count=1 -v     # 4 PASS + 1 SKIP
+go run ./tools/abcontract -history origin/main~3..origin/main   # 契约扫描 rc=0
+```
+
+### 12.38 T3-4 第三十三批：逐 opcode 份额表补全 → 读 IC 逐槽化 + const 直读缓存（2026-12-11 夜批）
+
+§12.34.7.3 点名的"下一步"在本批执行完毕：用第三十二批已落库的
+`props_hot.js` / `calls_hot.js` 负载把 `GET_PROP` / 调用类 opcode 的份额
+第一次量出来，然后按份额动手。
+
+#### 12.38.1 份额表（第三十二批负载 + 第三十三批测量，`-tags opcost` 计数构建）
+
+| opcode | props_hot（233.4M 条/run） | calls_hot（69.0M 条/run） |
+|---|---:|---:|
+| `LOAD_GLOBAL` | **15.68%**（36.6M） | **7.25%**（5.0M） |
+| `POP` | 13.24% | 10.87% |
+| `CONST` | 10.54% | 7.25% |
+| `DUP` | 8.10% | 7.97% |
+| `GET_PROP` | 5.78%（13.5M） | — |
+| `LOAD` | 5.40% | **16.67%** |
+| `STORE_LEXICAL_GLOBAL` | 5.27% | — |
+| `CALL`/`CALL_METHOD` | — | 7.25% 合计量级 |
+
+同负载 CPU 剖面（`go test -bench -cpuprofile`，探针 `vm/props_calls_probe_tmp_test.go`）：
+`Environment.Get` cum ~19.6%、`mapaccess2_faststr` cum ~19.3%、
+`memclrNoHeapPointers` flat **5.9%** —— 全局查表是最大头，且那个 memclr
+有明确的来源（见下）。
+
+#### 12.38.2 根因两件事，都出在 T2-4 读缓存的失效模型上
+
+1. **256 槽整体清零**：T2-4 IC 是"整表一个版本快照 + 失效时清空全部键"。
+   不清会脏读（别的槽补填会刷新整表版本，让旧 (键,值) 对通过校验），但清零
+   的代价是热循环里**每次绑定写之后一次 2KB memclr** —— props_hot 每迭代
+   2 次 store，剖面里 5.9% flat 全部来自这里。
+2. **version 被 let 写打穿**：`const v` 的读在循环段命中率归零
+   （`s` 每轮 bump version ⇒ 整表失效 ⇒ 每次读退回 map 哈希）；
+   lastStore 直通只认"最后一次写"的名字，救不了 `v`。
+
+#### 12.38.3 改动与三次迭代（数字说话，两次被自己的 A/B 否掉半步）
+
+| 迭代 | 内容 | 结果 |
+|---|---|---|
+| 33a（`bb2b1b5`） | IC 版本逐槽化（`globalICVer [256]uint64`），清零消失 | calls −14.1%、props −10.9%、fib28 −1.6%（噪声边缘） |
+| 33b 初版 | const 直读缓存，但 `IsConst` 用 Get 之后的**第二次** map 查找带出 | props −4.3%，**calls −6% 回退**（`add` 非const，每迭代重填各多付一次字符串哈希）——被 A/B 否掉，改法见下 |
+| 33b 二版（`eb28455`） | `GetBindingValue` 三值版（值/存在/isConst 一次查找带出）；const 检查仍顶置 | props −14.2%，calls 回退仍在（−8% 对基线）：**顶置检查让所有 LOAD_GLOBAL 都先付一次 epoch 解引用** |
+| 33b 终版（`4f46118`） | const 检查**末置**：只有 version-IC 与 lastStore 双 miss（本来就要走 map 哈希）才付纪元检查 | 见 12.38.4 |
+
+终版设计：
+- `runtime.Environment` 新增 `bindingValueVer`（绑定槽纪元，`ValueEpoch()`）：
+  只在可能**整槽覆写**既有绑定的冷路径自增（Declare*/define*/delete/CopyTo），
+  `Set` 不自增（对 const 必抛；对非 const 的修改只影响未被缓存的名字）。
+  热循环的 let 写从此不在 const 缓存的失效面上。
+- `OP_LOAD_GLOBAL` 的重填路径用 `GetBindingValue`（一次查找带出 isConst），
+  命中 `found && isConst && 非 Accessor` 才入 const 直读缓存；
+  **TDZ not-found 永不入缓存**（初始化前抛、初始化后同函数再读必须得值）。
+- 语义闸门 `vm/global_const_ic_gate_test.go`（`12418bd`，基线上先行落库全绿）：
+  const 稳定性 / TDZ / defineProperty·globalThis·eval 覆写可见（钉死的是
+  基线现行语义——defineProperty 可覆写词法 const，非规范行为，以基线为准）/
+  const 对象属性可变 / 嵌套函数一致。
+
+#### 12.38.4 终版 A/B（干净树构建两侧，`ab_swapped` 双角色对调，n=16/侧）
+
+| 负载 | 基线中位 | 33b 终版中位 | delta（方向1） | delta（方向2，角色对调） | 胜负 |
+|---|---:|---:|---:|---:|---|
+| props_hot | 3680.4 ms | 3093.6 ms | **−15.54%** | +16.17%（基线侧更慢） | 16/16 · 0/16 |
+| calls_hot | 1000.4 ms | 895.3 ms | **−9.61%** | +12.22% | 15/16 · 0/16 |
+| fib28（`ab_alternate` 16 轮） | 142.4 ms | 139.4 ms | −2.11% | — | 噪声边缘 |
+| `gox version`（60 轮交错） | 3.098 ms | 3.141 ms | +1.39% | A/A 噪声底 +1.09% | 冷启动账中性 |
+
+分配剖面无恶化（props 探针 allocs/op 与基线同级）；`gox version` 的
++1.39% 在本机 A/A 噪声底内（±1.1%），VM 结构体多三个 [256] 数组（6KB BSS）。
+
+**测量教训（本批新增）**：脏树构建的二进制，`gox version` 会走运行时
+`git status --porcelain --untracked-files=all`（buildinfo 的 dirty 判定，
+§12.30），本仓实测每次进程 spawn 多付 **~12ms** —— 第一次 A/B 全部数字
+因此失真 0.3~6%。纪律：**A/B 两侧都必须从干净树构建**；`(dirty, 仅跑批
+产物)` 的豁免只管标签文本，不管运行时成本。
+
 #### 12.38.5 复现
 
 ```bash
@@ -4665,3 +4789,542 @@ DISPLAY=:98 go test -race ./gfx/x11/ -run 'TestRandr|TestWindowCreate|TestKeymap
 python3 scripts/bench/coldstart_phase_ab.py --base HEAD二进制 --cand 本批二进制 \
   --runs 15 --display :98 --out bench-results/<名字>.json
 ```
+
+# 份额表（需 -tags opcost 构建）
+go build -tags opcost -trimpath -ldflags="-buildid=" -o /tmp/gox-opcost ./cmd/gox
+GOX_OPCODE_PROFILE=1 /tmp/gox-opcost scripts/bench/props_hot.js   # 表到 stderr
+
+# CPU 剖面（vm 包探针）
+go test ./vm/ -run '^$' -bench BenchmarkPropsHotProbe -benchtime 3x -cpuprofile /tmp/cpu.pb.gz
+
+# A/B（两侧干净树；>1s 负载必须角色对调跑两遍）
+python3 scripts/bench/ab_swapped.py scripts/bench/props_hot.js <base> <cand> lbl 8
+python3 scripts/bench/ab_swapped.py scripts/bench/props_hot.js <cand> <base> lbl-swapped 8
+python3 scripts/bench/ab_alternate.py --rounds 16 --label fib <base> <cand>
+
+# 语义闸门
+go test ./vm/ -run 'TestGlobalConstIC' -count=1 -v
+```
+
+#### 12.38.6 下一批靶子
+
+1. `calls_hot` 的 `add` 仍是每迭代一次 Get（2M 次/run）：非 const 函数声明
+   名字的读没有缓存资格。候选：函数声明绑定若从未被写，可比照 const 处理
+   （写一次即失效）——但 `DeclareGlobal` 刻意不 bump version（fn 重定义
+   语义），纪元模型需要补一条"fn 重定义 bump 纪元"。
+2. `GET_PROP`（props 5.78%）与 `POP`/`DUP`（合计 21%）未动。
+3. fib28 上 `LOAD`+`CONST` 36% 的取指路径已被 §12.34.5 证伪三条候选，
+   维持"只能靠寄存器化重写"的判断。
+
+### 12.39 T3-4 第三十四批：函数声明绑定纳入绑定槽纪元直读缓存（2026-12-11 夜批）
+
+§12.38.6 靶子 1 执行完毕。闸门先行（4a74b0d 重放为提交序列首笔，8 场景基线全绿）→ 生产改动
+（本批 perf 提交），全程两侧干净树构建（§12.38.4 的 dirty 教训已内化：本轮候选侧
+若有未跟踪跑批产物，`gox version` 每次 spawn 多付 ~12ms，会把所有数字污染
+0.3~6% —— 跑批产物一律先挪出树再构建）。
+
+#### 12.39.1 根因与改动
+
+`calls_hot` 的 `add` 是 IsFnDecl 绑定（非 const），不入第三十三批 const 直读
+缓存；热循环 `t = add(t, i)` 的每次 let 写 bump 全局 version ⇒ version-IC
+循环段命中率归零 ⇒ `add` 每迭代一次 map Get（2M 次/run）。
+
+- `runtime.GetBindingValue` 三值 → 四值：一次 map 查找带出 `isFnDecl`，
+  重填路径零额外 map 开销（第三十三批"两次哈希"教训的同款规避）。
+- `runtime.Set` 命中 IsFnDecl 槽时 bump 绑定槽纪元 —— **这是 fn 与 const 的
+  唯一语义分界**：fn 普通赋值合法（`f = g`），const 必抛。let/var/隐式全局
+  热写不 bump，纪元失效面与第三十三批完全一致。
+- `OP_LOAD_GLOBAL` 重填条件 `IsConst` → `(IsConst || IsFnDecl)`，与 const
+  共用 epoch 直读缓存；检查仍末置（第三十三批位置纪律）。
+- fn 重定义（DeclareGlobal）/ defineProperty / globalThis.x= / CopyTo 本就
+  bump 纪元，零改动。§12.38.6 担心的"fn 重定义补纪元"在第三十三批已经
+  覆盖（DeclareGlobal 无条件 bumpValueVer），本批只需补 Set 这一条。
+
+语义闸门 `vm/global_fndecl_ic_gate_test.go`（基线上先行落库）：A 稳定性 /
+B 重定义可见 / C·C2·C3 赋值可见（顶层、嵌套、热循环内 —— Set 漏 bump
+纪元则必红）/ D defineProperty 覆写可见（基线现行语义，与 node 有已知
+偏离：规范上 fn 声明属性不可配置，node 下覆写静默失败；以基线为准，
+与 const 闸门同口径）/ E globalThis.f 可见 / F 递归一致。
+
+#### 12.39.2 A/B（两侧干净树：基线 @27e65f1、候选 = 生产改动树（构建戳 817cce8，提交信息订正后入库哈希更新），`ab_swapped` 双角色对调 n=16/侧）
+
+| 负载 | 基线中位 | 候选中位 | delta（方向1） | 方向2（角色对调） | 胜负 |
+|---|---:|---:|---:|---:|---|
+| calls_hot | 876.7 ms | 841.4 ms | **−4.10%** | +4.46%（即候选 15/16 更快） | 16/16 · 15/16 |
+| props_hot | 3147.9 ms | 3138.5 ms | **−3.04%** | +3.62%（候选 15/16） | 14/16 · 15/16 |
+| fib28（ab_alternate 16 轮） | — | — | **−1.94%** | — | 13/16 |
+| startup_idle（30 轮交错） | — | — | +0.36% | — | 15/30（噪声底内，冷启动账中性） |
+
+噪声底：calls_hot A/A ±0.9%（10/16）；fib28 噪声底 ±1%（§12.34.5 标定）。
+
+**5% 纪律的处置（如实记录）**：calls_hot −4.1% 单项低于 rfQVwD 验收的
+"改善 <5% 不算数"线，但双向角色对调 31/32、幅度为噪声底 4 倍以上，判定为
+真实而非噪声式优化；本批收益是单一机制（fn 名读免 map 哈希），不拆分、
+不与后续批次捆绑凑数。props_hot 的 −3% 是同机制的搭车收益（该负载含
+函数名读），fib28 的 −1.94% 来自 10 万次 add 循环段。
+
+#### 12.39.3 正式对比口径与对外红线现状（`bench-compare.sh`，2026-12-11）
+
+| 栈 | 启动 (ms) | fib28+10万次调用 (ms) | 1万次定时器 (ms) | RSS (KB) |
+|---|---:|---:|---:|---:|
+| gox | 4 | 137 | 151 | 17164 |
+| node (v22.22.3) | 22 | 26 | 132 | 46388 |
+| goja | 3 | 129 | 114 | 7424 |
+
+- **goja 判据（T3-4 总验收）**：gox/goja = 137/129 = 1.06 ≤ 1.25 ✓（同为纯
+  解释器，已达标）。
+- **node 红线（fib28 差距 ≤ 3 倍）**：原始 wall 口径 137/26 = **5.27×，未达**；
+  startup 相减口径 gox 133 vs node ~4ms，与 §3.1"V8 纯计算快 ~62 倍"同量级。
+  结论不变（§12.34.5 / §12.38.6.3）：fib28 的 LOAD+CONST 取指路径已证伪
+  三条候选，**3 倍红线只能靠寄存器化 + 非 interface 值表示重写（§3.4.3，
+  预估 2~3 周）**，不是一个夜间批次的靶子。本批把 fib28 又挪近了 ~2%。
+- **对外口径纪律（rrIdLN）**：引用上表 node 数字时必须附免责说明 ——
+  "gox 为纯解释器，node/V8 为 JIT；对比反映解释器与 JIT 的固有差距，
+  同类基线是 goja（gox 1.06×，≤1.25 达标）"。
+
+#### 12.39.4 冷启动线（r23et6）本轮结论
+
+本轮范围内**无剩余靶子**：§12.29.5 三项中键盘映射惰性化已在第二十九批
+落地；`RandR` 与密度解析两项属多屏渲染线（本轮排序在热点之后，不碰）。
+引擎侧前导 0.72ms（§12.34.7.2）、建窗往返 2 条（§12.32）、首帧前 GC 已
+挪出（§12.19）—— 冷启动线在"解释器初始化 / 内嵌脚本解析 / GUI 首帧"
+三段上的可夜间推进项已收尽，剩余项全部跨线或需要重写级投入。
+
+#### 12.39.5 下一批靶子
+
+1. `GET_PROP`（props 份额 5.78%）的方法读 IC —— 需先以 pprof 定位
+   `o.m` 读在 calls_hot 第二段（50 万次/run）的实际成本，属 T2-4 财产
+   查找缓存范围，动前先与 T2-4 的 paused 状态对齐。
+2. `POP`/`DUP`（合计 21% 份额）：超指令"存储自消配对"（§12.37 第三十三
+   批，默认关 `GOX_SUPERINSN=1`）已在 props_hot 上分不出（−1.6%）——
+   重启该方向需先解决"分不出"的测量分辨率，或找到更热的配对形态。
+3. fib28：维持"寄存器化重写"判断不变。
+
+#### 12.39.6 复现
+
+```bash
+# 语义闸门（8 场景，基线全绿）
+go test ./vm/ -run 'TestGlobalFnDeclIC' -count=1 -v
+go test ./vm/ -run 'TestGlobalConstIC' -count=1 -v     # 第三十三批闸门不回归
+
+# A/B（两侧干净树；>1s 负载必须角色对跑两遍）
+python3 scripts/bench/ab_swapped.py scripts/bench/calls_hot.js <base> <cand> ab 8
+python3 scripts/bench/ab_swapped.py scripts/bench/calls_hot.js <cand> <base> ab-swapped 8
+python3 scripts/bench/ab_alternate.py --rounds 16 --label fib34 <base> <cand>
+python3 scripts/bench/ab_alternate.py --rounds 30 --label startup34 --script scripts/bench/startup_idle.js <base> <cand>
+
+# 契约与正式对比
+go run ./tools/abcontract -history HEAD~3..HEAD
+./scripts/bench-compare.sh
+```
+
+原始数据：`bench-results/t3-4-batch34-*.json`（aa/ab/ab-swapped×calls·props、
+fib28、startup、批前基线 bench-compare）。
+
+### 12.40 T3-4 第三十五批：GET_PROP 方法读单态直读 IC —— 候选被 A/B 否掉（2026-12-11 夜批）
+
+§12.39.5 靶子 1 的执行记录。**结论先行：候选按 rfQVwD 的 5% 纪律被否掉，
+生产改动已 revert（`bc0895c`），语义闸门（`1a027de`，12 场景）保留** ——
+与第二十三批同款处置：负结果照实入库，防后续批次重复踩同一处。
+
+#### 12.40.1 候选设计（已在 `77f0e34` 完整实现并测毕）
+
+- `object.Object.propEpoch` 属性纪元：值覆写 / 新增 / 删除 / defineProperty /
+  访问器定义自增；Proto 重挂不自增（重挂后链走查要么到不了缓存 owner、要么
+  被遮蔽对象的纪元漂移暴露，失效面完整）。
+- VM 侧按常量池 operand 索引的单态 IC：命中 = 指针身份 + 链走查纪元累加比对
+  （自有属性形态免走查）；保守边界：非 `*Object` 接收者 / 链含 Proxy /
+  访问器 / not-found / owner 距离 >3 跳一律走通用路径；单站点连续 miss ≥16
+  自动停用（v.x 这类"每轮被写打穿"的站点 16 次后退化为通用路径）。
+- 语义闸门 `vm/getprop_ic_gate_test.go`：稳定方法读 / 同属性覆写 / 别的属性
+  写不打穿 / delete 回落 / defineProperty / getter 副作用 / 原型重挂 / 原型
+  方法重定义 / not-found 补定义 / Proxy trap / 类实例 / null TypeError
+  共 12 场景，**生产改动前基线全绿，revert 后仍全绿**（语义本身与候选无关，
+  留作后续属性路径改动的护栏）。
+
+#### 12.40.2 A/B（两侧干净树带 vcs 戳二进制：基线 `1a027de`、候选 `77f0e34`，`ab_swapped` 双角色对调）
+
+| 负载 | 方向1 | 方向2（对调） | 胜负 |
+|---|---:|---:|---|
+| props_hot | +1.97%（7/16） | −1.39%（9/16） | 分不出，方向不稳 |
+| calls_hot | −0.16%（8/16） | −3.52%（14/16） | 分不出 |
+| fib28（ab_alternate 16 轮） | −2.19%（14/16，对 IC 无感的负载 ⇒ 纯噪声） | — | 噪声底 ±2% |
+| startup_idle（30 轮交错） | −1.47%（20/30） | — | 噪声底内 |
+
+均远低于 5% 判据，且 fib28（不含 GET_PROP）漂出 −2.19% 说明本机噪声底
+≥2%，全部 delta 无统计意义。补充测量教训两笔：
+
+1. **不带 vcs 戳的二进制不可作 A/B 基准**（§12.30 的既有纪律）；且
+   **Go 在 linked worktree（`.git` 为文件）里会静默跳过 vcs 戳** —— 本批
+   worktree 构建全部无戳，`gox version` 报"不可作 A/B 基准"。带戳构建必须
+   在主仓内检出对应提交完成（本批做法）。
+2. **pprof 的 cum 份额 ≠ 收益上限**：`getPropProtoAware` cum 6.2% 是 CPU
+   时间份额，被无法受益的读稀释 —— props_hot 的 GET_PROP 只有 ~2.7% 指令
+   份额（v.x 6M 次读 + v.len2 30 万次，前者被接收者写打穿、只能靠 16 次
+   miss 后停用兜底），calls_hot ~1.5%。按每实例节省 60% 估算，理论上限
+   props ~1.6%、calls ~1%，**从份额表就该预判到不及格** —— 本批的教训：
+   动手前先用 opcode 计数换算收益上限（§12.38.1 的份额表玩法），cum 剖面
+   只能用来找根因，不能用来立项。
+
+#### 12.40.3 复现
+
+```bash
+go test ./vm/ -run 'TestGetPropIC' -count=1 -v          # 12 场景闸门
+git show 77f0e34:vm/getprop_ic.go                        # 被否候选的完整实现
+git show 77f0e34 --stat                                  # 生产改动范围
+```
+
+原始数据：`bench-results/t3-4-batch35-ab-*.json`（props/calls 双向 swapped、
+fib28、startup；两侧二进制 `1a027de` vs `77f0e34`，均带 vcs 戳）。
+
+### 12.41 T3-4 第三十六批：语句级赋值死值对消除 —— props_hot −6.6~−8.0%（2026-12-12 凌晨批）
+
+§12.39.5 靶子 2 的正面推进：POP/DUP 合计份额 21% 的最大来源是「语句级赋值的
+DUP + 语句级 POP」—— 赋值表达式的值只为语句级 POP 保留，随后被丢弃。
+表达式语句若整体就是一条标识符赋值（`x = e` / `x += e`），两条指令都可消除。
+
+#### 12.41.1 改动与两次被自己的测试否掉的方案迭代
+
+| 方案 | 结果 |
+|---|---|
+| 编译器级标志（`exprStmtDiscard` 布尔，赋值路径感知） | **否**：标志泄漏进嵌套表达式 —— 函数实参里的赋值（`f(x = 1)` 的值真实被消费）、逻辑或右侧（`Color \|\| (Color = {})`）、嵌套函数体（IIFE）全部误判丢弃，直接 eval 与 IIFE 双双 VM panic `index out of range [-1]`（栈下溢），vm 全量 ~25 例挂。教训：**上下文标志必须显式传参，不能挂在编译器状态上** —— 编译器状态的生存期与表达式树不同构。 |
+| done 标志随语句保存/恢复 | **否**：修好嵌套函数体泄漏，但函数实参/逻辑或右侧的泄漏仍在（module 模式 esbuild enum 降级形态 `(function(Color){...})(Color \|\| (Color = {}))` 依旧下溢）。 |
+| 终版：`compileAssignmentCore(node, discard bool) (bool, error)` | **落库**：discard 作为显式参数，仅表达式语句顶层标识符赋值传 true；with 路径 / 成员赋值 / 逻辑赋值 / 解构赋值返回 false（值在栈上，语句级照常 POP），栈平衡由返回值约定保证。链式赋值 `x = (y = 1)` 外层 discard 内层不 discard，语义正确。 |
+
+语义闸门 `compiler/deadstore_gate_test.go`（7 场景）：A 简单赋值消除 / A2
+复合赋值消除 / B 链式赋值内层 DUP 保留外层消除 / C 成员赋值 POP 保留 /
+D 逻辑赋值 POP 保留 / E 解构赋值 POP 保留 / F 函数调用语句 POP 保留。
+生产改动前以基线语义写断言（消除形态与保留形态双向钉死），vm 全量 +
+compiler 全量（含 -race）绿。
+
+#### 12.41.2 opcode 计数（确定性证据，`-tags opcost` 构建）
+
+| 负载 | 基线总数 | 候选总数 | POP | DUP |
+|---|---:|---:|---|---|
+| props_hot | 233.4M | **208.8M（−10.5%）** | 30.9M→18.6M | 18.9M→6.6M |
+| fib28 | 15.36M | 15.16M（−1.3%） | 1.33M→1.23M | 0.20M→0.10M |
+
+#### 12.41.3 测量环境与本夜协议升级（重要）
+
+本夜宿主漂移实测 **±10%**：同一二进制（A/A）props_hot 中位 3418→3785→4389ms
+随时间持续漂移，不绑核的 A/B 两个方向给出 −5.9% 与 +9.7% 的矛盾结论
+（13/16 vs 1/16），**不可判**。协议升级：`taskset -c 1` 绑单核后 A/A 噪声底
+降到 ±1.2%（0.48%/1.92% 双向），正式 A/B 全部在绑核下跑。教训入库：
+**共享宿主上的长 A/B 必须绑核**，未绑核的方向矛盾结论一律作废。
+
+#### 12.41.4 A/B（两侧干净树带 vcs 戳：基线 `7df5d07`、候选 `5bd1f5a`（构建戳 f879dfc，提交信息回填后入库哈希更新，§12.39 同款），绑核 n=10/侧双向）
+
+| 负载 | 方向1 | 方向2（角色对调） | 判定 |
+|---|---|---|---|
+| props_hot | **−6.27%**（20/20） | **−7.95%**（0/20 基线胜） | 达标（≥5%，绑核噪声底 5 倍） |
+| calls_hot | −1.80%（14/20） | −1.9%（中位 1245 vs 1269ms） | <5%，同机制搭车收益，如实记录 |
+| fib28（30 轮，核 1 与核 3 各一轮 + 对调） | +1.22%（2/30）/ +1.57%（4/30） | 对调 −1.41%（25/30） | **候选慢 ~1.4%，真实** |
+| startup_idle（60 轮） | −2.01%（40/60） | — | 冷启动账中性偏好 |
+
+fib28 回退的形态：指令数少 20 万条（−1.3%）但 wall 慢 ~1.4%，换核双向复核
+仍成立 —— 疑似热循环字节码布局/对齐伪影（循环体前移 4 字节改变 cache line
+对齐），与 §12.34.5 证伪候选时观察过的伪影类别一致。node 红线口径
+137→~139ms（5.27×→~5.35×），红线结论（寄存器化重写，§3.4.3）不变。
+
+**对外口径纪律（rrIdLN）**：本批对外引用 props/calls 收益数字时必须同时给出
+fib28 的 ~1.4% 回退与免责说明 —— "gox 为纯解释器，node/V8 为 JIT；同类基线
+是 goja"。跨栈绝对值本夜不可比（宿主漂移），正式对外表仍以 §12.39.3 为准。
+
+#### 12.41.5 复现
+
+```bash
+go test ./compiler/ -run 'TestDeadStore' -count=1 -v    # 7 场景闸门
+go test ./vm/ -count=1                                  # vm 全量
+taskset -c 1 python3 scripts/bench/ab_swapped.py scripts/bench/props_hot.js <base> <cand> lbl 10
+taskset -c 1 python3 scripts/bench/ab_alternate.py --rounds 30 --label fib <base> <cand>
+go run ./tools/abcontract -history HEAD~2..HEAD
+```
+
+原始数据：`bench-results/t3-4-batch36-*.json`（绑核/未绑核 A/A 各一份留痕、
+props/calls 双向、fib 16/30 轮双核、startup、批前 bench-compare）。
+
+### 12.42 复核批：第三十六批后 gox/goja/node 对比基线复核（2026-12-12 凌晨）
+
+复核动机：§12.41 死值对消除落地后，goja 判据与 node 红线口径需要一次新鲜数字；
+同时本机为共享宿主（AMD EPYC 9K65，5 核配额），需要验证 §12.39.3 的表在
+宿主漂移下是否仍然成立。`bench-compare.sh --runs 5`（startup 单独 9 次），
+无候选改动，纯复核批，不出优化结论。
+
+| 栈 | 启动 (ms) | fib28+10万次调用 (ms) | 1万次定时器 (ms) | RSS (KB) |
+|---|---:|---:|---:|---:|
+| gox @365ff09 | 4 | 137 | 150 | 17076 |
+| node (v22.22.3) | 23 | 28 | 133 | 46376 |
+| goja | 3 | 131 | 114 | 7296 |
+
+- **goja 判据（T3-4 总验收）**：gox/goja = 137/131 = **1.05 ≤ 1.25 ✓**，与
+  §12.39.3（1.06）一致，达标结论在宿主漂移下稳定。
+- **node 红线**：原值 wall 口径 137/28 = **4.89×**（§12.39.3 记 5.27×，node 侧
+  26→28ms 属宿主漂移与 runs 口径差异），同量级，结论不变：fib28 的 3× 红线
+  只能靠寄存器化重写（§3.4.3），本复核不改变任何路线判断。
+- **对外口径纪律（rrIdLN）**：引用上表 node 数字必须附免责说明 ——
+  "gox 为纯解释器，node/V8 为 JIT；对比反映解释器与 JIT 的固有差距，
+  同类基线是 goja（gox 1.05×，≤1.25 达标）"。
+
+复现：
+
+```bash
+mkdir -p bench-results/t3-4-recheck-20261212
+cd bench/goja && go build -o ../../bench-results/t3-4-recheck-20261212/bench-goja . && cd ../..
+./scripts/bench-compare.sh --runs 5 --out bench-results/t3-4-recheck-20261212
+```
+
+原始数据：`bench-results/t3-4-recheck-20261212/bench-20261212-000637.json`。
+
+
+### 12.43 T2-0a 第二批：realm 注册表 + 解析器桥 —— 16-Worker 并发建域 −41.6%（2026-12-12 夜批）
+
+rdx7WK（Worker 并发补建）第二批。原型批（365ff09）遗留的并发硬前置 ②
+「SetupGlobals 每次建域覆写 object 包级 proto 全局，与运行中 VM 的执行期
+读取构成数据竞争」在本批拆除：建域（stdlib.SetupGlobalsRealm）不再写
+任何包级变量，已移出执行序列化锁 execMu。
+
+#### 12.43.1 改动形态（加法式，主路径零行为变化）
+
+- `object/realm.go`（新增）：RealmRegistry（22 个内建原型槽位 + Temporal
+  表）+ realm 解析器桥。所有 proto 读取入口 realm 感知：先解析「当前
+  正在执行的 VM」的 realm（vm init 注册解析器，与回调桥同款模式），
+  解析不到回落包级变量 —— 主路径（单 VM、无 Worker）读到的值与改前
+  逐字节一致。
+- 约 40 处 object 包直读改走 getter；约 20 处 stdlib 建域期 Set*/Get*
+  改走 reg；stdlibErrorProto / promiseProtoThen / promiseCtor 三个
+  建域期写的 stdlib 包级变量 per-realm 化；
+  SetAsyncGeneratorMethod once 化。
+- runtime.Environment 挂 realm + RootRealm 沿链解析；vm.NewWithGlobals
+  自动挂接（Worker 侧零额外调用）。
+- internal/worker：建域改走 SetupGlobalsRealm 并移出 execMu。
+  execMu 现只序列化 JS 执行段 —— 回调桥 error 槽 / 构造调用栈 /
+  state.currentVM 仍为包级，**真并行仍需 runtimeState 实例化**
+  （worker-design.md §4.1，须与 T3-4 排队），本批不解锁真并行。
+
+#### 12.43.2 A/B（两侧干净树带 vcs 戳二进制：基线 `c5ceae5`、候选
+`447c433`；共享宿主绑核口径 §12.41）
+
+| 口径 | 基线 | 候选 | 判定 |
+|---|---:|---:|---|
+| **16-Worker 并发建域 + 各一次消息往返（墙钟，taskset -c 1,2，交替 12 轮）** | **6.60ms** | **3.85ms（−41.6%，1.71×）** | **达标（12/12 胜轮）** |
+| fib28（taskset -c 1，交替 30 轮） | 143.92ms | 144.99ms（+0.74%，7/30 胜轮） | 噪声底（±2%，§12.40）内，分不出 |
+| startup_idle（taskset -c 1，交替 60 轮） | 3.12ms | 3.08ms（−1.5%） | 噪声底内，方向中性偏好 |
+
+16-Worker 口径解读：建域段从「串行排队」变为「并发重叠」，收益上限
+≈ (N−1) × 单次 SetupGlobals 成本；fib28/startup 无回归说明 realm 间接
+层没有触碰分派热路径（fib28 不含装箱路径）。
+
+#### 12.43.3 闸门（先建闸）
+
+`internal/worker/realm_gate_test.go`：并发建域交错下的 realm 身份自检
+（7 类原型身份断言，含装箱 / instanceof / Map / toString）、跨 Worker
+realm 隔离、SetupGlobalsRealm 包级变量零覆写。worker 全套（含 16-Worker
+并发互不串扰）`-race` 绿；abcontract 契约 ✓。
+
+#### 12.43.4 已知边界（第三批候选）
+
+- TypedArray/DataView 原型注册表（带锁包级 map）与 instanceof 原型链
+  未入 realm —— 跨 realm 语义仅影响 TypedArray 家族，无竞争面
+  （`taProtoRegistryMu` / `taCtorProtoMu` 已带锁）。
+- 真并行解锁需 runtimeState 实例化（vm 包加法式改动），见 §4.1。
+
+#### 12.43.5 复现
+
+```bash
+# 闸门
+go test ./internal/worker/ -count=1 -race
+# 契约
+go run ./tools/abcontract -history HEAD~1..HEAD
+# A/B（两侧二进制: git checkout <commit> && go build -o /tmp/gox-{base,cand} ./cmd/gox）
+taskset -c 1 python3 scripts/bench/ab_alternate.py --rounds 30 --label fib /tmp/gox-base /tmp/gox-cand
+taskset -c 1 python3 scripts/bench/ab_alternate.py --rounds 60 --label startup --script scripts/bench/startup_idle.js /tmp/gox-base /tmp/gox-cand
+# Worker bench（基线侧需只摘 bench 文件构建: 运行时零改动）
+go test -c -o /tmp/worker-{base2,cand}.test ./internal/worker
+taskset -c 1,2 /tmp/worker-cand.test -test.bench BenchmarkWorkerConcurrentSetup -test.benchtime 15x -test.run xxx
+```
+
+原始数据：`bench-results/t2-0a-batch2/`（fib28 30 轮、startup 60 轮、
+worker 12 轮交替样本）。
+
+> 对外口径纪律（rrIdLN）：引用本批数字必须附免责说明 —— "gox 为纯解释器，
+> node/bun/V8 为 JIT；同类基线是 goja"。本批数字是 Worker 路径 A/B，
+> 不构成跨引擎性能声明。
+
+
+### 12.44 T2-0a 第二批·补落库（一）：realm 解析器桥基础设施（2026-12-12 夜批）
+
+#### 12.44.1 事故记录：39fb554 的第二批代码未入库
+
+复核发现 39fb554（[T2-0a 第二批] realm 注册表 + 解析器桥）**只包含 docs 与
+bench 数据 4 个文件**，提交信息声称的 object/realm.go、stdlib SetupGlobalsRealm
+拆分、runtime/vm realm 挂接等代码全部不在树中；§12.43.2 的 A/B 数字
+（16-Worker −41.6%）来自候选二进制 `447c433`，该提交也不存在于对象库。
+判定：**第二批数字在代码落库前不得对外引用**；rdx7WK 的完成态以本批与
+后续补落库批为准。教训（防退潮）：feature 提交必须包含其声称的代码文件，
+docs-only 提交不得写"feat(worker)"性质的完成声明。
+
+#### 12.44.2 本批改动（加法式，主路径零行为变化）
+
+- `object/realm.go`（新增）：RealmRegistry（22 个内建原型槽位 + Temporal 表）
+  + 解析器桥（SetRealmResolver / CurrentRealm，与回调桥同款模式）+ registry
+  侧 Set*/Get* 方法对（供下批 SetupGlobalsRealm 建域写入）。
+- proto 读取入口 realm 感知：GetObjectPrototype / GetFunctionPrototype /
+  GetGeneratorFunctionPrototype / GetAsyncFunctionPrototype /
+  GetAsyncGeneratorFunctionPrototype / GetGeneratorPrototype / GetStringProto /
+  GetNumberProto / GetBooleanProto / GetSymbolProto / GetBigIntProto /
+  GetDateProto / GetIteratorProto / GetAsyncGeneratorProto /
+  GetAsyncIteratorProto / GetTemporalProto；新增此前只有包级变量的
+  GetArrayProto / GetPromiseProto / GetRegExpProto / GetDataViewProto /
+  GetMapProto / GetSetProto。实例回退路径（Map.GetProperty / Map.GetProto /
+  DataView.GetProto / RegExp protoChainGet / Promise.GetProto）一并走 realm
+  感知 getter。解析不到（主路径）回落包级变量 —— 与改前逐字节一致。
+- `vm`：VM.realm 字段 + NewWithRealm / Realm()；init 注册解析器
+  （按 state.current() 解析，无 VM 或主路径 VM 返回 nil → 回落包级）。
+
+#### 12.44.3 闸门（先建闸）
+
+`object/realm_test.go`：回落三态（无 resolver / resolver 返回 nil / 槽位
+nil）、槽位解析、未注册槽位回落、实例回退路径走 realm、registry 往返、
+并发读（-race 下 8×500 次 getter 无竞争）。
+`vm/realm_test.go`：无 currentVM → nil；挂 realm 的 VM → 解析到该 realm；
+主路径 VM → 回落。object/vm/runtime/compiler/worker 全绿；
+worker -race 绿（vm -race 在本沙箱 OOM，干净 HEAD 同样被 kill，环境限制非回归）。
+
+#### 12.44.4 A/B（绑核口径 taskset -c 1，交替采样；基线=39fb554 干净树工作树构建，候选=本批）
+
+| 口径 | 基线 | 候选 | 判定 |
+|---|---:|---:|---|
+| fib28（30 轮交替） | 142.33ms | 136.77ms（−3.91%） | 30/30 胜轮 |
+| fib28 角色对调（30 轮） | 137.10ms | 142.14ms | 29/30 候选胜（同向复现） |
+| startup_idle（60 轮交替） | 3.05ms | 3.07ms（+0.69%） | 噪声底内，分不出 |
+
+fib28 −3.8%（两方向一致复现）的机理按 §12.26.4 判读：getter 增加 CurrentRealm
+分支属语义改动之外的**代码布局偏移**（batch30 标定过仅多一个未调用文件即
+±1.3%），不能解释为"realm 桥加速了分派"；引用时必须写明两方向复现、
+机理未定。startup 无回归。
+
+#### 12.44.5 边界（下批）
+
+- 写通路：stdlib SetupGlobalsRealm（建域期 Set* 写 registry 而非包级变量）
+  + stdlibErrorProto / promiseProtoThen / promiseCtor per-realm 化 +
+  internal/worker 建域移出 execMu —— 16-Worker −41.6% 的数字在写通路落地
+  复测后才能恢复引用。
+- TypedArray/DataView 原型注册表与 instanceof 原型链（§12.43.4 原边界）。
+
+#### 12.44.6 复现
+
+```bash
+go test ./object/ -run 'TestRealm' -count=1 -v
+go test ./vm/ -run 'TestRealm' -count=1 -v
+go test ./object/ ./vm/ ./runtime/ ./compiler/ ./internal/worker/ -count=1
+go test ./internal/worker/ -count=1 -race
+git worktree add /tmp/gox-base-wt HEAD && (cd /tmp/gox-base-wt && go build -trimpath -o /tmp/gox-base ./cmd/gox)
+go build -trimpath -o /tmp/gox-cand ./cmd/gox
+taskset -c 1 python3 scripts/bench/ab_alternate.py --rounds 30 --label realm-fib /tmp/gox-base /tmp/gox-cand
+taskset -c 1 python3 scripts/bench/ab_alternate.py --rounds 60 --label realm-startup --script scripts/bench/startup_idle.js /tmp/gox-base /tmp/gox-cand
+```
+
+原始数据：`bench-results/t2-0a-realm-bridge/`（fib28 双向 + A/A + startup）。
+
+> 对外口径纪律（rrIdLN）：引用任何 node/bun 对比数字必须附「纯解释器 vs JIT」
+> 免责说明；本批数字是 realm 桥 A/B，不构成跨引擎性能声明。
+
+### 12.45 T2-0a 第二批·补落库（二）：写通路 + TypedArray/DataView 入 realm —— 16-Worker 并发建域 −35%（2026-12-13 凌晨批）
+
+r0EAWT（补落库二）。§12.44 遗留的写通路在本批落地：`stdlib.SetupGlobalsRealm`
+与 `SetupGlobals` 走同一条建域序列，但所有建域期 proto 写**显式写进本批的
+`*object.RealmRegistry`**（`reg == nil` 回落包级变量），不碰任何包级全局。
+**先建闸，再改 worker，再出 A/B。**
+
+#### 12.45.1 改动形态（加法式；boot 主路径零行为变化）
+
+- `stdlib.SetupGlobalsRealm() (env, reg)`：`setupGlobals(reg)` 全序列共享。
+  `SetupGlobals()` = `setupGlobals(nil)`，与改前逐字节一致；全部既有测试
+  与闸门不受影响。
+- 写通路：`stdlib/realm.go` 提供 `setRealmXxx(reg, …)` 辅助族（约 25 个槽位
+  对），stdlib 各 setup 函数显式穿 `reg` 参（~20 文件，48 处建域期 Set 全部
+  经辅助族路由）。**没有引入全局可变建域上下文**（atomic sink / 全局
+  builder 指针都会造成主路径读污染或建域串行化回退），建域彼此完全并发。
+- 建域期读点 realm 化（否则读到主 realm 旧值）：`setNamespaceProto` /
+  `linkBuiltinPrototypes` / `linkTypedArrayProtos` / wellknown_symbols
+  （@@toPrimitive / @@hasInstance）/ `setupFunctionIntrinsics`（objProto 与
+  %GeneratorPrototype% 的 next/return/throw 装配）/ `setupEvalAndMisc`
+  （AggregateError 链）/ symbol·async·iterator·weakref·globalThis 的
+  %Object.prototype% 回填。
+- object 侧两处补 realm 感知：`FuncPrototypeForCompiled`（此前直读包级
+  functionPrototype —— realm VM 里函数会错挂主 realm 原型链，闸门抓出的
+  真 bug）、`GetTypedArrayProto` / `GetTypedArrayCtorProto`（CurrentRealm →
+  包级回落）。
+- RealmRegistry 新增槽位：StdlibErrorProto / PromiseCtor / PromiseProtoThen
+  （stdlib 三个建域期包级变量 per-realm 化，运行期读走 currentXxx 感知
+  getter）、TAProtos / TACtorProto（TypedArray 家族注册表入 realm，
+  §12.43.4 边界拆除）。运行期读链：CurrentRealm → 包级回落。
+- `internal/worker`：建域改走 `SetupGlobalsRealm` + `vm.NewWithRealm`，
+  **建域移出 execMu**；execMu 只剩执行段。`objectPrototype`（stdlib 包级
+  引用）只在 boot 写；per-realm 走 reg。
+
+#### 12.45.2 闸门（先建闸）
+
+`internal/worker/realm_gate_test.go`：
+1. `TestSetupGlobalsRealmNoPackageOverwrite` —— 8 路并发 SetupGlobalsRealm
+   前后包级 proto 全局快照逐指针相等（-race 下包级写直接红）；
+2. `TestRealmIdentityConcurrentBuild` —— 8 个并发 realm 的语义自洽
+   （instanceof / toStringTag / Map / Error）+ 身份隔离（Array.prototype /
+   Error.prototype 指针两两互异）；
+3. `TestWorkerRealmIsolation` —— 两个 Worker 内 instanceof 语义各自成立。
+worker 全套 `-race` 绿；object / vm / runtime / compiler / stdlib / lexer /
+parser / bytecode 全绿。
+`internal/worker/realm_bench_test.go` 新增 `BenchmarkWorkerConcurrentSetup`
+（16-Worker 并发建域 + 各一次往返墙钟；基线侧同文件摘入构建，即 §12.43.5
+的「只摘 bench 文件」口径）。
+
+**闸门抓出的真 bug（先建闸的价值）**：`FuncPrototypeForCompiled` 直读包级
+变量 —— realm VM 内 `(function(){}).constructor === Function` 恒 false、
+函数原型链错挂主 realm。改 realm 感知后闸门转绿。
+
+#### 12.45.3 A/B（同机 5 核沙箱；绑核 taskset；交替采样；基线 = 07143c7
+干净树 + 仅摘 bench 文件（vcs.modified=true，口径同 §12.43.5）、候选 = 本批）
+
+| 口径 | 基线 | 候选 | 判定 |
+|---|---:|---:|---|
+| **16-Worker 并发建域 + 各一次往返（12×，两轮独立）** | **5.34 / 5.08ms** | **3.07 / 3.12ms（−35%，1.54×）** | **达标，方向一致** |
+| fib28（30 轮，方向一） | 141.55ms | 141.00ms（−0.39%，19/30） | 噪声底（±2%，§12.40）内 |
+| fib28 角色对调（30 轮，方向二） | 139.94ms | 140.69ms（−0.54%，13/30） | 噪声底内，两方向互消 |
+| startup_idle（60 轮） | 3.345ms | 3.350ms（+0.16%，30/60） | 噪声底内，中性 |
+
+与 §12.43.2 恢复口径的对应：−41.6%（6.60→3.85ms）是在「基线侧 execMu 序列化
++ 候选侧不同实现」的历史二进制上测的；本批以**可复现的干净基线**复测得
+**−35%（5.2→3.1ms）**。对外引用一律以本节数字为准；§12.43.2 数字标记为
+「已被本批复测取代」。
+
+#### 12.45.4 已知边界（下批候选）
+
+- `object.RegisterErrorConstructor`（错误构造器注册表）与 well-known symbol
+  表仍是进程级共享（带锁、无竞争面）；per-realm 错误构造器表属第三批。
+- 建域期在 object 包内部创建的函数（NewFunction 默认 .prototype）其原型链
+  读 GetObjectPrototype 时 CurrentRealm 为 nil（尚无 VM）→ 回落主 realm；
+  7 类身份闸门不受影响，跨 realm 默认链的完全隔离需「建域期挂 build
+  resolver」，列入第三批。
+- `tools/perf` `TestFib28BytecodeShape` 在干净 HEAD 上同样红（既有失败，
+  字节码形状哈希漂移，与本批无关——本批零 compiler 改动）。
+
+#### 12.45.5 复现
+
+```bash
+# 闸门（含 -race）
+go test ./internal/worker/ -count=1 -race
+# 全量回归
+go test ./object/ ./vm/ ./runtime/ ./compiler/ ./stdlib/ ./internal/worker/ -count=1
+# A/B（两侧二进制：基线 07143c7 + 仅摘 realm_bench_test.go 构建）
+go test -c -o /tmp/worker-{base,cand}.test ./internal/worker
+taskset -c 0,1 /tmp/worker-{base,cand}.test -test.bench BenchmarkWorkerConcurrentSetup -test.benchtime 12x -test.run xxx
+taskset -c 0 python3 scripts/bench/ab_alternate.py --rounds 30 --label t2-0a-fib28 /tmp/gox-base /tmp/gox-cand
+taskset -c 0 python3 scripts/bench/ab_alternate.py --rounds 60 --label t2-0a-startup --script scripts/bench/startup_idle.js /tmp/gox-base /tmp/gox-cand
+```
+
+原始数据：`bench-results/t2-0a-realm-writepath/`（fib28 双向 + startup +
+worker 两轮）。
+
+> 对外口径纪律（rrIdLN）：本批数字是 Worker 建域路径 A/B，不构成跨引擎
+> 性能声明；引用任何 node/bun 对比数字必须附「纯解释器 vs JIT」免责说明
+> （gox 为纯解释器，node/bun/V8 为 JIT，同类基线是 goja）。

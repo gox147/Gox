@@ -67,7 +67,7 @@ func (r *RegExp) GetProto() Value {
 	if r.ProtoOverride != nil {
 		return r.ProtoOverride
 	}
-	return RegExpProto
+	return GetRegExpProto()
 }
 
 // protoChainGet 沿 ProtoOverride (若派生类原型存在) 或 RegExpProto 链查 name,
@@ -82,8 +82,8 @@ func (r *RegExp) protoChainGet(name string) (Value, bool) {
 			}
 		}
 	}
-	if RegExpProto != nil {
-		return RegExpProto.GetProperty(name)
+	if p := GetRegExpProto(); p != nil {
+		return p.GetProperty(name)
 	}
 	return nil, false
 }

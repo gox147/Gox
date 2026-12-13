@@ -1,0 +1,11 @@
+{
+  "label": "t35-props-sw",
+  "script": "scripts/bench/props_hot.js",
+  "rounds_each_order": 6,
+  "a_median": 3192.8,
+  "b_median": 3126.9,
+  "delta_ab_pct": -3.45,
+  "delta_ba_pct": -2.1,
+  "delta_mean_pct": -2.77,
+  "b_faster_rounds": "10/12"
+}

@@ -13,9 +13,9 @@ import (
 
 // ==================== TimeZone ====================
 
-func setupTemporalTimeZone(temporal *object.Object) {
+func setupTemporalTimeZone(temporal *object.Object, reg *object.RealmRegistry) {
 	proto := object.NewObject()
-	object.SetTemporalProto(object.TEMPORAL_TIMEZONE_OBJ, proto)
+	setRealmTemporalProto(reg, object.TEMPORAL_TIMEZONE_OBJ, proto)
 
 	tgStrGetter(proto, "id", func(this object.Value) string {
 		t, ok := asTimeZone(this)
@@ -203,9 +203,9 @@ func setupTemporalTimeZone(temporal *object.Object) {
 
 // ==================== Calendar ====================
 
-func setupTemporalCalendar(temporal *object.Object) {
+func setupTemporalCalendar(temporal *object.Object, reg *object.RealmRegistry) {
 	proto := object.NewObject()
-	object.SetTemporalProto(object.TEMPORAL_CALENDAR_OBJ, proto)
+	setRealmTemporalProto(reg, object.TEMPORAL_CALENDAR_OBJ, proto)
 
 	tgStrGetter(proto, "id", func(this object.Value) string {
 		c, ok := asCalendar(this)
@@ -703,9 +703,9 @@ func monthDayFields(o propBag, overflow string) (int32, int32, object.Value) {
 
 // ==================== PlainYearMonth ====================
 
-func setupTemporalPlainYearMonth(temporal *object.Object) {
+func setupTemporalPlainYearMonth(temporal *object.Object, reg *object.RealmRegistry) {
 	proto := object.NewObject()
-	object.SetTemporalProto(object.TEMPORAL_PLAIN_YM_OBJ, proto)
+	setRealmTemporalProto(reg, object.TEMPORAL_PLAIN_YM_OBJ, proto)
 
 	tgGetter(proto, "year", func(this object.Value) object.Value {
 		t, ok := asPlainYearMonth(this)
@@ -1147,9 +1147,9 @@ func floorDiv64(a, b int64) int64 {
 
 // ==================== PlainMonthDay ====================
 
-func setupTemporalPlainMonthDay(temporal *object.Object) {
+func setupTemporalPlainMonthDay(temporal *object.Object, reg *object.RealmRegistry) {
 	proto := object.NewObject()
-	object.SetTemporalProto(object.TEMPORAL_PLAIN_MD_OBJ, proto)
+	setRealmTemporalProto(reg, object.TEMPORAL_PLAIN_MD_OBJ, proto)
 
 	tgGetter(proto, "monthCode", func(this object.Value) object.Value {
 		t, ok := asPlainMonthDay(this)

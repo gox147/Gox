@@ -1,0 +1,11 @@
+{
+  "label": "t36aa-pin",
+  "script": "scripts/bench/props_hot.js",
+  "rounds_each_order": 8,
+  "a_median": 4389.8,
+  "b_median": 4431.0,
+  "delta_ab_pct": 0.48,
+  "delta_ba_pct": 1.92,
+  "delta_mean_pct": 1.2,
+  "b_faster_rounds": "6/16"
+}

@@ -18,9 +18,9 @@ import (
 var datetimeUnits = []string{"year", "month", "week", "day",
 	"hour", "minute", "second", "millisecond", "microsecond", "nanosecond"}
 
-func setupTemporalPlainDateTime(temporal *object.Object) {
+func setupTemporalPlainDateTime(temporal *object.Object, reg *object.RealmRegistry) {
 	proto := object.NewObject()
-	object.SetTemporalProto(object.TEMPORAL_PLAIN_DATETIME_OBJ, proto)
+	setRealmTemporalProto(reg, object.TEMPORAL_PLAIN_DATETIME_OBJ, proto)
 
 	// ===== 墙钟字段 getter =====
 	dtGetter := func(name string, fn func(dt object.ISODateTime) int64) {

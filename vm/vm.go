@@ -68,6 +68,11 @@ type VM struct {
 	constants  *bytecode.ConstantPool
 	lastPopped object.Value // 最后弹出的值 (用于测试)
 
+	// realm 本 VM 所属的全局域注册表 (T2-0a 第二批)。nil 表示主 realm
+	// (包级全局) —— 主路径零行为变化；Worker 建域的 VM 挂独立 realm 后，
+	// object 包的 proto 读取入口经解析器桥按当前 VM 解析。
+	realm *object.RealmRegistry
+
 	// try-catch-finally 支持。
 	// 「进入 finally 后待重抛的异常」不是 VM 全局状态: 它挂在 tryStack 的条目上
 	// (tryEntry.inFinally / pendingVal), 这样控制转移离开 finally 时不会残留。
@@ -178,14 +183,42 @@ type VM struct {
 
 	// 全局读取内联缓存 (T2-4 热点优化): OP_LOAD_GLOBAL 以「常量池索引」
 	// 直映射到缓存槽, 键是常量池里的 *object.String 指针 (同一调用点的
-	// 名字字符串对象恒定)。globalICVersion 是全局环境绑定版本快照, 与
-	// runtime.Environment.Version() 不一致即整体作废 (绑定值变更必经
-	// Environment 的写方法, 全部带版本自增)。全局访问器 (Accessor) 的
-	// 缓存值同样安全: 绑定值被替换时版本已变, getter 每次访问仍照常执行。
-	globalICVersion uint64
-	globalICKey     [256]*object.String
-	globalICVal     [256]object.Value
-	globalICFound   [256]bool
+	// 名字字符串对象恒定)。globalICVer 是**逐槽**的版本快照 (T3-4 第三十三
+	// 批，由整表快照+整体清零改来)：槽有效 ⇔ globalICVer[idx] ==
+	// Environment.Version() 且键匹配。
+	//
+	// 为什么改成逐槽：旧方案是"整表一个版本 + 失效时把 256 个键清零"。
+	// 清零不是可有可无的优化——若只更新整表版本而不清键，别的调用点补填
+	// 自己的槽时会把"整表版本"刷新到当前值，使**其它槽里旧版本留下的
+	// (键, 值) 对**通过校验、被当成新值直读（脏读）。但清零的代价在热循环
+	// 上是每轮一次 2KB 的 memclr：props_hot 每迭代 2 次 STORE 都 bump
+	// version，剖面里 memclrNoHeapPointers 占 flat 5.9% 全部来自这里。
+	// 逐槽版本让"补填一个槽"只刷新该槽的有效性，语义等价而清零消失。
+	// 全局访问器 (Accessor) 的缓存值同样安全: 绑定值被替换时版本已变,
+	// getter 每次访问仍照常执行。
+	globalICVer   [256]uint64
+	globalICKey   [256]*object.String
+	globalICVal   [256]object.Value
+	globalICFound [256]bool
+
+	// const / fn 声明直读缓存 (T3-4 第三十三批, 第三十四批把 IsFnDecl 纳入):
+	// OP_LOAD_GLOBAL 对 IsConst 与 IsFnDecl 绑定的免校验直读。两者的值都只能
+	// 被「整槽覆写」类冷路径或 fn 专属路径改变 (defineProperty / globalThis.x=
+	// / eval 赋值 → Environment 的 Declare*/define* 系列; fn 重定义 →
+	// DeclareGlobal; fn 普通赋值 → Set 命中 IsFnDecl 槽时 bump 纪元)，普通
+	// Set 对 const 必抛 TypeError、对 let/var/隐式全局的热写不 bump 纪元 ——
+	// 因此失效判据用 Environment.ValueEpoch()（绑定槽纪元），而不是全量
+	// version: props_hot/calls_hot 里热循环每轮的 let 写把 version 打穿，
+	// T2-4 读缓存在循环段命中率归零，const/fn 名字（`const v = ...` 的 v、
+	// calls_hot 的函数名 `add`）每次读都退回 map 哈希。缓存只填 found &&
+	// (IsConst || IsFnDecl) && 非 Accessor 的读 —— TDZ 场景（not-found）永不
+	// 入缓存，初始化后同函数再读照常生效；Accessor 永不入缓存（getter 每次
+	// 照常执行）。
+	// 语义闸门: vm/global_const_ic_gate_test.go、vm/global_fndecl_ic_gate_test.go
+	// （均在基线上先行落库）。
+	globalConstICVer [256]uint64
+	globalConstICKey [256]*object.String
+	globalConstICVal [256]object.Value
 
 	// globalThis 缓存 (T3-4 热点优化二): sloppy 裸调用 (fib(n-1) 这类无接收者
 	// 调用) 的 this 归一要取 globalThis，此前每次 normalizedThis 都走
@@ -270,6 +303,19 @@ func NewWithGlobals(ins bytecode.Instructions, constants *bytecode.ConstantPool,
 		units:     newUnitRegistry(),
 	}
 }
+
+// NewWithRealm 创建带预设全局变量与独立 realm 注册表的虚拟机。
+// Worker 并发建域 (T2-0a 第二批): SetupGlobalsRealm 产出的 env 与其
+// realm 配对传入；执行期 object 包的 proto 读取经解析器桥解析到本 VM
+// 的 realm。realm 传 nil 等价于 NewWithGlobals (主路径)。
+func NewWithRealm(ins bytecode.Instructions, constants *bytecode.ConstantPool, numLocals int, globals *runtime.Environment, realm *object.RealmRegistry) *VM {
+	vm := NewWithGlobals(ins, constants, numLocals, globals)
+	vm.realm = realm
+	return vm
+}
+
+// Realm 返回本 VM 的 realm 注册表 (nil 表示主 realm)。
+func (vm *VM) Realm() *object.RealmRegistry { return vm.realm }
 
 // Globals 返回全局环境。
 

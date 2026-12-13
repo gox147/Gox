@@ -50,7 +50,7 @@
 仓库链接与官网链接**正文里已写好**（在「八、最后」一节）：
 
 - GitHub：<https://github.com/14752222/Gox>
-- 官网：<https://14752222.github.io/Gox/>
+- 官网：<https://gox147.github.io/Gox/>
 - npm：`npm i -g @goxjs/goxjs`
 
 平台侧可能还要补：

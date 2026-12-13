@@ -31,7 +31,7 @@ import (
 //  1. builtinLengths 里家族条目的 length (applyBuiltinLengthsPrefixes)
 //  2. prototype 链回 %Object.prototype% (linkTypedArrayProtos)
 //  3. 构造器 @@species 访问器 (applyTASpeciesAccessors)
-func setupTypedArrays(env *runtime.Environment) {
+func setupTypedArrays(env *runtime.Environment, reg *object.RealmRegistry) {
 	materialized := false
 	// shared 闭包按 env 逐次创建: SetupGlobals 可被多次调用 (每脚本一次
 	// 全新环境)，状态随 env 走，不引入包级可变状态。
@@ -40,9 +40,9 @@ func setupTypedArrays(env *runtime.Environment) {
 			return nil
 		}
 		materialized = true
-		buildTypedArrayGlobals(env)
+		buildTypedArrayGlobals(env, reg)
 		applyBuiltinLengthsPrefixes(env, taGlobalNames())
-		linkTypedArrayProtos(env)
+		linkTypedArrayProtos(env, reg)
 		applyTASpeciesAccessors(env)
 		return nil
 	}
@@ -66,8 +66,8 @@ func taGlobalNames() []string {
 // (SetupGlobals 末尾 linkBuiltinPrototypes 对惰性根跳过部分的补做)。
 // 名单与 linkBuiltinPrototypes 保持一致: ArrayBuffer / DataView + 十种具体
 // 构造器 (%TypedArray% 与 SharedArrayBuffer 不在原名单，行为不变)。
-func linkTypedArrayProtos(env *runtime.Environment) {
-	objProto := object.GetObjectPrototype()
+func linkTypedArrayProtos(env *runtime.Environment, reg *object.RealmRegistry) {
+	objProto := realmObjProto(reg)
 	if objProto == nil {
 		return
 	}
@@ -88,7 +88,7 @@ func linkTypedArrayProtos(env *runtime.Environment) {
 
 // buildTypedArrayGlobals 构造 TypedArray 家族并 Declare 到全局
 // (惰性工厂主体，原 setupTypedArrays 装配体)。
-func buildTypedArrayGlobals(env *runtime.Environment) {
+func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry) {
 	// ----- ArrayBuffer -----
 	abFn := object.NewBuiltin("ArrayBuffer", func(args ...object.Value) object.Value {
 		n := 0
@@ -313,7 +313,7 @@ func buildTypedArrayGlobals(env *runtime.Environment) {
 		proto.SetBuiltinProperty("constructor", ctor)
 		proto.SetBuiltinProperty("BYTES_PER_ELEMENT", object.NewInt(int64(kind.ElemSize)))
 		setCtorPrototype(ctor, proto)
-		object.SetTypedArrayProto(kind.Name, proto)
+		setRealmTypedArrayProto(reg, kind.Name, proto)
 		env.Declare(kind.Name, ctor, false)
 	}
 
@@ -422,7 +422,7 @@ func buildTypedArrayGlobals(env *runtime.Environment) {
 	taProto.SetBuiltinProperty("constructor", taFn)
 	setCtorPrototype(taFn, taProto)
 	env.Declare("TypedArray", taFn, false)
-	object.SetTypedArrayCtorProto(taFn)
+	setRealmTypedArrayCtorProto(reg, taFn)
 
 	// 各具体构造器的 prototype 链到 %TypedArray%.prototype。
 	for _, kind := range object.TAKindList() {
@@ -630,7 +630,7 @@ func buildTypedArrayGlobals(env *runtime.Environment) {
 		}), nil)
 	dvProto.SetBuiltinProperty("constructor", dvFn)
 	setCtorPrototype(dvFn, dvProto)
-	object.SetDataViewProto(dvProto)
+	setRealmDataViewProto(reg, dvProto)
 	env.Declare("DataView", dvFn, false)
 }
 

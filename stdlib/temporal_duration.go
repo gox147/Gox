@@ -46,9 +46,9 @@ func durationDefaultLargest(d *object.TemporalDuration, smallest string) string 
 	return largest
 }
 
-func setupTemporalDuration(temporal *object.Object) {
+func setupTemporalDuration(temporal *object.Object, reg *object.RealmRegistry) {
 	proto := object.NewObject()
-	object.SetTemporalProto(object.TEMPORAL_DURATION_OBJ, proto)
+	setRealmTemporalProto(reg, object.TEMPORAL_DURATION_OBJ, proto)
 
 	// ===== 字段 getter =====
 	intGetters := map[string]func(*object.TemporalDuration) int64{

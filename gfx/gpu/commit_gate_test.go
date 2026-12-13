@@ -27,6 +27,43 @@ func (f *fakeCommitSurface) CommitNativeWindow(ok bool) {
 	f.calls = append(f.calls, ok)
 }
 
+// fallbackProbeSurface 在 fakeCommitSurface 上叠加 ShowRegions 触达记录,
+// 钉住「swapBroken 运行期永久降级后, 每一帧都整帧委托 inner (CPU blit)」
+// —— 只委托失效当帧、把后续帧冻在离屏渲染 + 空 present 上 = 真窗口
+// 停更, 违反「降级而非失败」铁律。
+type fallbackProbeSurface struct {
+	fakeCommitSurface
+	showCalls  int
+	lastImg    *image.RGBA
+	lastRectsN int
+}
+
+func (f *fallbackProbeSurface) ShowRegions(img *image.RGBA, rects []image.Rectangle) {
+	f.showCalls++
+	f.lastImg = img
+	f.lastRectsN = len(rects)
+}
+
+func TestSwapchainBrokenFallback(t *testing.T) {
+	fp := &fallbackProbeSurface{}
+	s := &Surface{inner: fp}
+	s.swapBroken = true // 模拟运行期失效置位 (acquireSwap 失败分支的真实状态)
+	img := image.NewRGBA(image.Rect(0, 0, 64, 48))
+	s.ShowRegions(img, nil)
+	s.ShowRegions(img, nil)
+	dirty := []image.Rectangle{image.Rect(0, 0, 32, 16)}
+	s.ShowRegions(img, dirty)
+	if fp.showCalls != 3 {
+		t.Fatalf("swapBroken 后 3 次 ShowRegions 应各帧整帧委托 inner, 实得 %d 次", fp.showCalls)
+	}
+	if fp.lastImg != img {
+		t.Fatalf("委托给 inner 的必须是同一块帧缓冲像素")
+	}
+	if fp.lastRectsN != 1 || dirty[0] != image.Rect(0, 0, 32, 16) {
+		t.Fatalf("脏区信息必须原样交回 CPU blit 路径, 实得 %d 个区", fp.lastRectsN)
+	}
+}
+
 func TestSwapchainCommitGate(t *testing.T) {
 	if !Available() {
 		t.Skip("GPU 呈现路径不可用 (无适配器)")

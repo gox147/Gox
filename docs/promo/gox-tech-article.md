@@ -413,7 +413,7 @@ if (canIUse("video")) {
 如果你也在写解释器、写渲染层，或者只是想找个能"一个二进制交付"的脚本化桌面方案，欢迎来看看。
 
 - **GitHub**：<https://github.com/14752222/Gox>
-- **官网与教程**：<https://14752222.github.io/Gox/>
+- **官网与教程**：<https://gox147.github.io/Gox/>
 - **npm**：`npm i -g @goxjs/goxjs`
 
 欢迎 issue / star，尤其是那些"这个能力你没有"的 issue —— 我会明确回复"未做"还是"计划做"，不会假装已经做了。

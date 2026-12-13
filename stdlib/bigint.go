@@ -12,7 +12,7 @@ import (
 //
 // BigInt 是 Temporal 的前置依赖: Instant.prototype.epochNanoseconds 的
 // 规范类型是 BigInt (纳秒 epoch 约 1.7e18，超出 double 的安全整数范围)。
-func setupBigInt(env *runtime.Environment) {
+func setupBigInt(env *runtime.Environment, reg *object.RealmRegistry) {
 	proto := object.NewObject()
 
 	// ===== BigInt.prototype =====
@@ -50,7 +50,7 @@ func setupBigInt(env *runtime.Environment) {
 	}))
 
 	proto.SetBuiltinSymbolProperty(object.GetGlobalSymbol("Symbol.toStringTag"), object.NewString("BigInt"))
-	object.SetBigIntProto(proto)
+	setRealmBigIntProto(reg, proto)
 
 	// ===== BigInt() 构造器 =====
 	// 与 Symbol 一样，BigInt 不能用 new 调用 (new BigInt(1) 抛 TypeError)，

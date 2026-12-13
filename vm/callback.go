@@ -120,6 +120,17 @@ func init() {
 		}
 		return val, done
 	})
+	// 注册 realm 解析器桥 (T2-0a 第二批): object 包的 proto 读取入口按
+	// "当前正在执行的 VM" 解析 realm。执行段被 execMu 序列化，故 currentVM
+	// 读取是无竞争的；currentVM 无 realm (主路径) 时返回 nil → 回落包级
+	// 全局，主路径零行为变化。
+	object.SetRealmResolver(func() *object.RealmRegistry {
+		cur := state.current()
+		if cur == nil {
+			return nil
+		}
+		return cur.realm
+	})
 	// 注册 generator return 完成回调: object.GeneratorReturn → vm.genReturn
 	object.SetGeneratorReturn(func(gen *object.Generator, returnVal object.Value) (object.Value, bool) {
 		cur := state.current()

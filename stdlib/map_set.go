@@ -8,10 +8,10 @@ import (
 )
 
 // setupMapSet 设置 Map, Set, WeakMap, WeakSet 构造器。
-func setupMapSet(env *runtime.Environment) {
+func setupMapSet(env *runtime.Environment, reg *object.RealmRegistry) {
 	// ===== Map =====
 	mapProto := setupMapProto()
-	object.SetMapProto(mapProto)
+	setRealmMapProto(reg, mapProto)
 	// %Map.prototype%[@@toStringTag] = "Map" —— 实例的标签来自原型链。
 	setToStringTag(mapProto, "Map")
 
@@ -43,7 +43,7 @@ func setupMapSet(env *runtime.Environment) {
 
 	// ===== Set =====
 	setProto := setupSetProto()
-	object.SetSetProto(setProto)
+	setRealmSetProto(reg, setProto)
 	setToStringTag(setProto, "Set")
 
 	setFn := object.NewBuiltin("Set", func(args ...object.Value) object.Value {

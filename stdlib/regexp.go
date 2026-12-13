@@ -9,9 +9,9 @@ import (
 )
 
 // setupRegExp 设置 RegExp 构造器。
-func setupRegExp(env *runtime.Environment) {
+func setupRegExp(env *runtime.Environment, reg *object.RealmRegistry) {
 	regexpProto := setupRegExpProto()
-	object.SetRegExpProto(regexpProto)
+	setRealmRegExpProto(reg, regexpProto)
 
 	// RegExp 作为函数/构造器
 	regexpFn := object.NewBuiltin("RegExp", func(args ...object.Value) object.Value {

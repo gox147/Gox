@@ -123,7 +123,7 @@ darwin 目标需要本机 cgo 工具链（`CGO_ENABLED=1` + Apple 工具链）�
 | GPU_AppCPU（全帧） | 175.1 ms | 软件后端指纹：与 Total 差 <1% |
 | GPU_Total（全帧） | 181.0 ms | ≈ CPU 的 4.6x —— 与「慢约 5x」口径一致 |
 | GPU_Dirty（512²） | 147.9 ms | 与全帧几乎同速：软件 HAL 每 Draw 全量重建，脏区不省 |
-| GPU_UploadOnly | 2.68 ms | **唯一可迁移到真实硬件的数字**；硬件上应用 CPU 收益 ≈ 39.1 → 2.7ms（~14x） |
+| GPU_UploadOnly | 2.68 ms | 对应真机应用线程会付出的「提取+上传」段；但软件 HAL 实测值 ≠ 硬件 upload 时间，**不得据此推算硬件收益**（本表全为无硬件兜底口径） |
 
 ## 复跑核销（2026-11-15，Linux x86_64 32 核沙箱，无硬件）
 
@@ -697,8 +697,13 @@ GPU 侧（软件后端）不变——硬件相对收益收敛但仍为正：
 | GPU_UploadOnly | 2.68 ms | **2.67 ms** |
 
 结论：无硬件时 GPU 合成最差代价从 ~4.6x CPU 扩大到 ~12.9x（CPU 更快了，
-软件后端没变），「只在 hardware 包装」的降级纪律更重要；硬件上的应用 CPU
-收益仍 ≈ 13.9 → 2.7 ms（~5.2x）。AppCPU==Total（<1%）软件后端指纹不变。
+软件后端没变），「只在 hardware 包装」的降级纪律更重要。AppCPU==Total
+（<1%）软件后端指纹不变。
+> **口径订正（2026-12-11，承 12-10 第七窗口）**：原句「硬件上的应用 CPU
+> 收益仍 ≈ 13.9 → 2.7 ms（~5.2x）」已删除——13.9ms 出自 Xvfb 无硬件沙箱、
+> 2.7ms 出自 wgpu-software 软件 HAL，两者相除只是软件兜底口径下的相对值，
+> **不是硬件收益**。硬件收益只能由 GPU_HARDWARE_RUNNER=true 的真机 runner
+> 产出并注明 GPU 型号/驱动/OS；历史数字保留仅供溯源，不得据此引用。
 
 ### 诚实口径
 
@@ -778,9 +783,13 @@ ErrNotBuilt）—— 与 11-08 ~ 12-08 基线逐项一致，无漂移。交叉�
 | GPU_UploadOnly | 2.67 ms | 4.72 ms |
 
 AppCPU≈Total（差 <5%）软件后端指纹不变；Dirty 与全帧同量级不变。
-GPU_UploadOnly 2.67→4.72 ms 属沙箱代次/负载差异，同口径下无数量级漂移；
-本机硬件相对收益按 CPU_X11 13.9ms 计收敛至 ~2.9x，与 12-08 的 ~5.2x
-差异同源，均以真机数字为准。
+GPU_UploadOnly 2.67→4.72 ms 属沙箱代次/负载差异，同口径下无数量级漂移。
+
+> 口径订正（2026-12-11）：原句「本机硬件相对收益按 CPU_X11 13.9ms 计收敛
+> 至 ~2.9x，与 12-08 的 ~5.2x」已删除——13.9ms 出自 Xvfb 无硬件沙箱，
+> 2.67/4.72ms 出自 wgpu-software 软件 HAL，其比值不是「硬件相对收益」。
+> 硬件对照数字只能由 GPU_HARDWARE_RUNNER=true 真机产出并注明型号/驱动/OS，
+> 历史数字保留仅供溯源，不得据此引用。
 
 ### 诚实口径
 
@@ -814,3 +823,392 @@ Present 后仍须 PresentsToWindow=true（不许重配炸了走永久降级）�
 诚实口径：A 路径剩余（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin
 运行时语义）仍是硬件覆盖项，需 GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。
 B 路径（字形图集等）按 C 路径拍板口径未触碰。
+
+## 2026-12-09 第三窗口（20:07）—— 漂移复跑核销（基线 d545f7a → 60895e6，9 笔漂移，Linux x86_64 32 核沙箱，无 GPU 硬件 —— 全部为兜底口径：不进闸门、不对外）
+
+### 漂移面
+
+main 自上次核销 d545f7a（2026-12-09 04:00 窗口）漂移 9 笔至 60895e6（0.29.0）：
+44a8d1e（gpu/e2e resize 补钉，本已自带验证）、4ca653c / a14a287（T3-5 启动性能：
+InternAtom 流水化、键盘映射惰性化 —— 触及 gfx/x11，需复验）、1222149 / 8c12ef3 /
+4b0b6bc（T3-4 vm 侧与文档）、0faab64 / 8afa94e（buildinfo / 跑批产物）、60895e6
+（版本号同步）。本窗口为纯核销运行，不改任何 Go 渲染代码。
+
+### 三轨复跑（gpu-track-audit.sh）
+
+| 轨 | BackendKind | Backend | 结论 |
+|---|---|---|---|
+| nogpu | none | none | 恒 ErrNotBuilt，CPU blit |
+| wgpu | software | wgpu-software | 无硬件兜底口径：不进闸门、不对外 |
+| cgo | none | cgo | 骨架阶段恒 ErrNotBuilt |
+
+与 11-08 ~ 12-09 04:00 基线逐项一致，无漂移。
+
+### 回归与交叉编译矩阵
+
+- `go test ./gfx/...`（nogpu 轨全包）零失败（gfx 包 415s 长跑在内全部 ok）；
+  `go test -tags gpu ./gfx/gpu ./gfx/x11`（wgpu 轨）均绿。
+- `--xcompile` 矩阵（CGO_ENABLED=0）：windows/amd64+arm64、linux/amd64+arm64
+  （`-tags gpu`）、darwin/amd64+arm64（`-tags gpu,nofakecgo`）共 6 目标全 `ok`；
+  js/wasm 维持已知不支持（wgpu hal/allbackends 无 wasm 构建），诚实输出。
+
+### 视觉与 e2e 闸门（Xvfb + wgpu-software，兜底口径）
+
+- `TestGPUSnapshotAB26` PASS（阈值 0）—— Prism 视觉一致性零退化；
+- `TestGPUPresentPixelExact` PASS：差异像素 0 / 120000（软件适配器兜底口径）；
+- `TestSwapchainGate` PASS（降级 gate 语义全绿）；
+- `TestSwapchainX11WindowE2E` PASS（`GOX_GPU_X11_E2E=1` + xvfb-run 独立进程，
+  真窗口建链 + XGetImage 逐点比对）—— 44a8d1e 补钉的 resize 分支核销复绿。
+  补充口径记录：该测试 skip 条件需 `GOX_GPU_X11_E2E=1` 环境变量 + 独立进程，
+  同进程常规跑批恒 SKIP 属设计语义，非遗漏。
+
+### 诚实口径
+
+本窗口全部数字为无硬件兜底口径（Linux x86_64 沙箱，wgpu-software），不进
+闸门、不对外，不构成硬件成果。A 路径剩余真机项不变（三平台真机
+audit+bench、swapchain 真机点亮对照数字），属 G-1 硬件覆盖三项，需
+GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。B 路径按 C 路径拍板口径未触碰。
+
+## 2026-12-10 第四窗口（00:00）—— A 路径接线硬化：swapBroken 运行期永久降级的后续帧真回退 CPU blit（补洞 + 测试钉住）
+
+缺口（本轮修复）：`ShowRegions` 里 swapBroken 置位后只有**失效当帧**在 acquireSwap
+失败分支里委托 inner；后续帧因 `wgpuSurf != nil && !swapBroken` 恒为假，走**离屏
+渲染 + 空 present** —— 真窗口从降级那一刻起冻在陈旧帧上（x11/win32 无
+NativeWindowCommit 收拾载体，连"恢复原载体"都没有），违反「降级而非失败、窗口
+不许因为 GPU 疯掉而停更」铁律。x11 e2e 阶段 3 的断言（resize 后仍
+PresentsToWindow=true）只拦"不该降级时降级"，拦不住"该降级后持续出图"。
+
+修复：`gfx/gpu/backend_wgpu.go` `ShowRegions` 在 `ensureTargets` 之前增加
+swapBroken 早退分支 —— 降级后每一帧整帧委托 `inner.ShowRegions(img, rects)`
+（CPU blit），脏区原样交回；降级帧不再需要任何 GPU 目标纹理。
+
+测试：`gfx/gpu/commit_gate_test.go` 新增 `TestSwapchainBrokenFallback`：
+swapBroken 置位后连发 3 帧（全帧×2 + 脏区×1），逐帧断言 inner 恰好被委托、
+帧缓冲指针同一、脏区信息无损。
+
+验证（环境口径：Linux x86_64 4 核沙箱，无 GPU 硬件，go1.26.2 —— 全部为兜底
+口径：不进闸门、不对外）：
+- `go vet` 默认轨 + `-tags gpu` 双轨干净；`go build ./gfx/...` 干净；
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu -count=1` 全包绿
+  （swapchain gate / 两段式提交 / 像素精确 / 26 组件快照 A/B / x11 e2e 未触碰）；
+- 26 组件 CPU vs GPU 快照 A/B（`TestGPUSnapshotAB26`，软件适配器兜底口径）PASS，
+  抽样差异像素 0 —— Prism 视觉一致性零退化（G-4 闸门未触碰）；
+- `GOX_GPU_X11_E2E=1 xvfb-run ... -run TestSwapchainX11WindowE2E` PASS（Xvfb +
+  软件适配器，真窗口建链 + XGetImage 逐点比对，resize 分支复绿）；
+- 交叉编译抽检：windows/amd64（`-tags gpu`）、darwin/amd64（`-tags gpu,nofakecgo`）
+  编译期 ok（CGO_ENABLED=0）。
+
+诚实口径：本窗口为接线硬化 + 测试钉住，无性能数字；A 路径剩余真机项不变
+（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），
+属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。
+B 路径按 C 路径拍板口径未触碰。
+
+## 2026-12-10 第五窗口（04:00）—— A 路径接线硬化收尾：swapBroken 永久降级的真窗口 e2e 钉住（阶段 4）
+
+缺口（本窗口补钉，纯测试，零生产代码改动）：4b80e27 修复的「swapBroken 置位后
+每帧整帧委托 inner」此前只有**伪 inner 单测**（TestSwapchainBrokenFallback 钉
+委托语义：帧数/帧缓冲同一/脏区无损）——真窗口像素层从未验证过「降级后窗口仍
+持续出图」。若降级后续帧偷偷走离屏渲染 + 空 present，单测抓不到（伪 inner 照
+样被委托），只有真窗口 XGetImage 能抓。
+
+补钉：`gfx/gpu/swapchain_x11_e2e_test.go` 新增 e2e 阶段 4 —— 与 acquireSwap
+失败分支完全等价注入（同包置 `s.swapBroken = true` + `degradeSwapchain()`），
+断言降级后 `PresentsToWindow()` 仍 true（swapBroken 语义是「每帧委托 inner」
+而非拆 swapchain），随后连推两帧**内容互换**的不透明整帧（左橙右黑 ↔ 左黑右
+橙，互换设计排除「读到降级前残留」的蒙混），XGetImage 逐像素比对必须等于帧 2。
+
+验证（环境口径：Linux x86_64 4 核沙箱，无 GPU 硬件，go1.26.2，Xvfb + wgpu-
+software 适配器 —— 全部为兜底口径：不进闸门、不对外）：
+- `go vet ./gfx/...` + `go vet -tags gpu ./gfx/gpu` 双轨干净；
+- `GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1` 全绿
+  （26 组件快照 A/B 零差异、像素精确、swapchain gate、swapBroken 委托单测）；
+- `TestSwapchainX11WindowE2E` PASS，独立进程连跑 5/5 全绿（阶段 1~4 全覆盖）；
+- 首跑曾 FAIL，根因是**测试自身帧构造缺陷**（帧缓冲半帧留 alpha=0 透明黑，
+  XGetImage 读回窗口像素恒不透明）—— 已改为两半全填不透明实色（与阶段 1~3
+  整帧铺满同款纪律），非生产代码回归；
+- 交叉编译抽检：windows/amd64（`-tags gpu`）、darwin/amd64（`-tags gpu,
+  nofakecgo`）编译期 ok（CGO_ENABLED=0）。
+
+诚实口径：本窗口为测试钉住（接线硬化收尾），无性能数字、无生产代码改动；A
+路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、
+darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，不
+声称 A 路径完成。B 路径按 C 路径拍板口径未触碰。
+
+## 2026-12-10 第六窗口（08:00）—— 漂移核销：main 自 60895e6 漂移 2 笔（4b80e27 动了 ShowRegions 生产代码 + 7c317e3 e2e），全量复跑无漂移
+
+核销范围：4b80e27（swapBroken 置位后每帧整帧委托 inner —— 本窗口唯一生产
+代码变更）+ 7c317e3（e2e 阶段 4，纯测试）。逐项复跑：
+
+- `go build ./...` + `go vet ./gfx/... ./cmd/gox` 与 `-tags gpu` 双轨：干净
+  （Ubuntu 22.04 / go1.26.2，Linux x86_64 沙箱，无 GPU 硬件）；
+- `-tags gpu` 回归：gfx/gpu 全包 ok（swapchain gate 5 道 / 两段式提交 4 例 /
+  swapBroken 委托单测 / 像素精确 / 26 组件快照 A/B 零差异 / SnapshotABGate），
+  gfx/x11 ok，默认轨 gfx/gpu + gfx/x11 ok；
+- x11 swapchain e2e（GOX_GPU_X11_E2E=1 独立进程 + Xvfb + wgpu-software 适配
+  器，兜底口径）：连跑 **5/5 全绿**（阶段 1~4 全覆盖，含降级后窗口持续出图
+  逐像素验证）；首次裸跑 SKIP 为环境变量守卫语义（非 flake），带变量复跑全绿；
+- 交叉编译矩阵复跑（gpu-track-audit.sh --xcompile，CGO_ENABLED=0 编译期）：
+  windows/amd64+arm64、linux/amd64+arm64（-tags gpu）、darwin/amd64+arm64
+  （-tags gpu,nofakecgo）6 目标全 ok；js/wasm 维持已知不支持，诚实输出。
+
+诚实口径：本窗口纯核销，无生产代码改动、无性能数字；全部数字为 wgpu-software
+无硬件兜底口径，不进闸门、不对外。A 路径剩余真机项不变（三平台真机
+audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件
+覆盖三项，需 GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。B 路径按 C 路径
+拍板口径未触碰。G-1 维持暂停，未触碰。
+
+## 2026-12-10 第七窗口（20:00）—— 数字可信订正：拆除「无硬件兜底冒充硬件收益」的两处硬编码
+
+背景（本窗口挑的两个可推进子项，均不碰真机项）：
+
+1. **数字可信口径订正（有文件变更）**：`scripts/bench-present-4k.sh` 的「结论口径」
+   曾硬编码 `~12x, 实测 32.4ms -> 2.7ms` 并标注为「硬件上的应用 CPU 收益」；
+   两个数字都出自 Xvfb + wgpu-software 无硬件沙箱（32.4ms 是 CPU_X11，2.7ms 是
+   GPU_UploadOnly），把兜底口径的差值冒充硬件结论。且已被 2026-12-08 复跑证伪：
+   CPU_X11 随 35c11cfe 优化从 39.1ms 降到 13.9ms，同一 2.67ms upload 口径下
+   收益收敛到 ~5.2x。同一错误的第二处在本文「本机实测对照数字」表
+   GPU_UploadOnly 行（`硬件上应用 CPU 收益 ≈ 39.1 → 2.7ms（~14x）`），一并订正。
+2. **漂移复跑核销**：main 自上次核销点 3b0451d 漂移 1 笔至 2062a574（0.30.0，
+   仅 `cmd/gox/main.go` 版本号），GPU 渲染面零变更，按口径做复跑而非抽查。
+
+变更（仅脚本 + 文档，零生产渲染代码改动、零 Prism 面改动）：
+
+- 脚本头补口径铁律：无硬件沙箱只产兜底口径，不进闸门不对外；真机 CPU blit vs
+  GPU 合成对照只能由 `GPU_HARDWARE_RUNNER=true` 硬件 runner 产出并注明型号/驱动/OS。
+- 每次运行自动写 `bench-results/present-4k-env.txt`（date/host/go/GPU_HARDWARE_RUNNER/
+  GOX_GPU/DISPLAY/分辨率/benchtime）—— 数字与环境同落盘（溯源公理：数字离开
+  上下文即失效）。
+- 「GPU_UploadOnly 可迁移到硬件」的推断改为谨慎表述：软件 HAL 实测值不等于硬件
+  upload 时间；移除硬编码 ~12x / 32.4ms→2.7x，明确「硬件收益不由本脚本计算」，
+  并写明历史数字被证伪的经过。
+- 本文实测对照表 GPU_UploadOnly 行同步改为「不得据此推算硬件收益」。
+
+验证（环境口径：Linux x86_64 沙箱，Xvfb + wgpu-software，go1.26.2，**无 GPU 硬件**
+—— 全部为兜底口径：不进闸门、不对外）：
+
+- `bash -n scripts/bench-present-4k.sh` 干净；`--full 3` 快速跑全绿，
+  `present-4k-env.txt` 落盘正确（GPU_HARDWARE_RUNNER=<unset>、口径标注生效）；
+- 双轨 build/vet 干净（默认轨 / `-tags gpu`）；
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1`
+  全绿（26 组件快照 A/B 零差异、像素精确、swapchain gate、两段式提交、swapBroken 委托单测）；
+- x11 swapchain e2e（Xvfb + 软件适配器，独立进程）**5/5 全绿**（阶段 1~4 全覆盖）；
+- 交叉编译矩阵 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64
+  `-tags gpu,nofakecgo`）；js/wasm 维持已知不支持，诚实输出；
+- 默认轨 `go test ./gfx/...` 全量回归：`gfx` 414.881s ok，全包 ok（backend/bind/
+  gpu/hostbridge/hosttest/mobile/softmedia/win32/x11 零失败）
+
+诚实口径：本窗口为**口径订正 + 漂移核销**，未产出 GPU 对照性能数字、无生产渲染代码
+改动；Prism 视觉一致性零退化（26 组件 A/B 差异像素 0，G-4 闸门未触碰）。A 路径剩余
+真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），
+属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。B 路径按 C 路径
+拍板口径未触碰。G-1 维持暂停，未触碰。
+
+## 2026-12-11 00:00 第八窗口 —— 数字可信订正收尾（历史节残留两处）+ 漂移复跑核销
+
+背景：第七窗口（12-10 20:00）拆除了「无硬件兜底冒充硬件收益」的两处硬编码，但**同文档两处历史复跑节**仍残留同类违规表述（第七窗口漏改，非新引入）：
+
+1. 2026-12-08 窗口节结论：`硬件上的应用 CPU 收益仍 ≈ 13.9 → 2.7 ms（~5.2x）` —— 13.9ms 出自 Xvfb 无硬件沙箱的 CPU_X11，2.7ms 出自 wgpu-software 的 GPU_UploadOnly，两者相除冒充硬件收益。
+2. 2026-12-09 窗口节：`本机硬件相对收益按 CPU_X11 13.9ms 计收敛至 ~2.9x` —— 同类错误。
+
+本窗口处置（承第七窗口口径）：两处均删除「硬件收益 / 硬件相对收益」定性，改为就地口径订正块——历史数字保留仅供溯源，明确「硬件收益只能由 GPU_HARDWARE_RUNNER=true 真机 runner 产出并注明型号/驱动/OS，不得据此引用」。**未篡改历史实测数字本身**（溯源公理：保留原始观测，只纠正错误定性）。
+
+漂移核销：main 自上次核销点 8a971cd 漂移 3 笔至 a491536（e0aeab4 首帧测量钩子触及 cmd/gox/main.go 但仅 GOX_STARTUP_PHASE 时激活 / f0f4e32 test262 产物名 / a491536 vm 闸门工具），GPU 渲染面零变更，按口径全量复跑而非抽查。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+
+- `bash -n scripts/bench-present-4k.sh` 干净；双轨 build/vet 干净（默认轨 / `-tags gpu`）；
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1` 全绿；显式复跑视觉闸门：`TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、`TestGPUPresentPixelExact`、`TestGPUSnapshotABGate`、`TestSwapchainGate`(5 道)、`TestSwapchainCommitGate`(4 例) 全 PASS —— **Prism 视觉一致性零退化，G-4 闸门未触碰**；
+- x11 swapchain e2e（Xvfb + 软件适配器，独立进程）`-count=5` **5/5 全绿**（阶段 1~4 全覆盖）；
+- 默认轨 `go test ./gfx/... -count=1` 全量回归：`gfx` 414.791s ok，全包零失败；
+- 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）；js/wasm 维持已知不支持，诚实输出。
+
+诚实口径：本窗口为**口径订正收尾 + 漂移核销**，未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0（Prism 零退化）。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，不声称 A 路径完成。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。本单维持 running 不虚标 done。
+
+## 2026-12-11 04:00 第九窗口 —— 三轨核销环境落盘（堵同类口径漏洞）+ 漂移复跑核销
+
+本窗口挑的两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动）：
+
+**子项 1：三轨核销补上「环境随结果同落盘」——堵住与 4K 基准同源的口径漏洞。**
+第七窗口（12-10 20:00）给 `scripts/bench-present-4k.sh` 加了环境随数字落盘（`present-4k-env.txt`），但 `scripts/gpu-track-audit.sh` 的三轨核销表 / 交叉编译矩阵**此前无环境落盘**——这些同样是「GPU 事实」，尤其「交叉编译 6 目标 ok」极易脱离上下文被误读为「GPU 三平台可用」，正是用户口径明令拒绝的「无硬件兜底冒充硬件结论」温床。本窗口处置（仅脚本 + 文档 + .gitignore）：
+- 脚本运行先写 `bench-results/gpu-track-audit-report.txt` 环境头：`date_utc / host / go / git_commit / GPU_HARDWARE_RUNNER / GOX_GPU` + 口径声明（无硬件时明写「kind=software 不进闸门、交叉编译 ok 仅编译期验证 ≠ 运行时可用」）；核销结果随后 `tee -a` 同文件追加，数字与环境同处一份、可整体溯源引用。
+- 交叉编译矩阵输出加口径尾注：ok 只表示 `CGO_ENABLED=0` 能编译过，不涉及 GPU 硬件/驱动，不构成三平台可用证据（真机点亮属 G-1 硬件项）。
+- `.gitignore` 追加 `bench-results/gpu-track-audit-*.txt`（观测产物不入库，结论进提交信息/文档，与 present-4k-*.txt 同款）。
+
+**子项 2：漂移复跑核销。** main 自上次核销点 `878bc903` 漂移 4 笔至 `27e65f1`（b26700d/0e8d86d/c256865/27e65f1，均 T3-4 perf(vm)/test(vm)，`gfx/gpu` 与 gfx 渲染面零变更），按口径全量复跑而非抽查。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+- `bash -n` 脚本干净；快速试跑落盘产物正确（环境头 + 三轨表同文件、`GPU_HARDWARE_RUNNER=<unset>` 口径标注生效、gitignore 命中）；
+- 双轨 build/vet 干净（默认轨 / `-tags gpu`）；`GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1` 全绿；
+- 视觉闸门显式复跑：`TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、`TestGPUPresentPixelExact`（0/120000）、`TestGPUSnapshotABGate`、`TestSwapchainGate`(5 道)、`TestSwapchainCommitGate`(4 例)、`TestSwapchainBrokenFallback` 全 PASS，FAIL 0 —— **Prism 视觉一致性零退化，G-4 闸门未触碰**；
+- x11 swapchain e2e（Xvfb + 软件适配器，独立进程）`-count=5 -v` **5/5 真 PASS**（非 SKIP，阶段 1~4 全覆盖）；
+- 默认轨 `go test ./gfx/... -count=1` 全量：gfx 416.163s ok，全包零失败；
+- 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）；js/wasm 维持已知不支持，诚实输出；新增口径尾注生效。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，本沙箱不可达，**不声称 A 路径完成，本单维持 running 不虚标 done**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-11 08:00 第十窗口 —— CI 硬件信号闭环修复 + 硬件身份自动采集 + 漂移复跑核销
+
+本窗口挑的两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动）：
+
+**子项 1：修复 hardware job 的「口径信号错配」——堵住真机数字被自我去合法化的开环漏洞。**
+`.github/workflows/gpu-present.yml` 的 hardware job 由 `if: vars.GPU_HARDWARE_RUNNER == 'true'`（Actions context）启用，但两个脚本读的是**进程环境变量** `${GPU_HARDWARE_RUNNER:-}`——两者不是一回事，此前 step 未显式 `env:` 导出。后果：真机 runner 上跑出的数字，脚本仍读到 `<unset>`，环境头误落「无硬件兜底口径、不进闸门、不对外」——真机数字被自我去合法化，直接违反用户「数字必须注明硬件/环境」铁律。本窗口在 hardware job 的 step 显式注入 `env: GPU_HARDWARE_RUNNER: "true"`，保证脚本信号与 if 守卫同源。
+
+**子项 2：硬件身份自动采集落盘——把「人工补记」口头要求变成闭环。**
+`bench-present-4k.sh` 与 `gpu-track-audit.sh` 在 `GPU_HARDWARE_RUNNER=true` 时仅打印「仍须人工补记 GPU 型号/驱动/OS 方可对外引用」，但无人补记、脚本也不采集——开环点。本窗口给两脚本各加自包含 `gpu_identity()`：型号 NVIDIA(`nvidia-smi`)→AMD(`rocm-smi`)→`/sys/class/drm`→`lspci`→`glxinfo` 逐级回退；驱动 NVIDIA→`/proc`→ROCm；OS=`os-release`+内核；全部命令容错（超时 + `|| true`）。采不到即诚实写 `UNKNOWN`，**绝不编造硬件身份**；口径声明同步改为「任一字段 UNKNOWN 不得对外引用，须先在 runner 暴露对应工具/节点后重跑」。无硬件兜底沙箱里该函数不触发、零开销。
+
+**子项 3：漂移复跑核销。** main 自上次核销点 `c7c624f` 漂移 9 笔至 `7bf3780`（均 T3-4 perf(vm) 批次，14 文件，GPU 渲染面零变更），按口径全量复跑而非抽查。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+- `bash -n` 两脚本干净；隔离实跑 `gpu_identity()`：兜底模式不采集、真机守卫模式采到 OS 真实值而型号/驱动诚实标 `UNKNOWN`、0 秒返回无卡顿；兜底/真机两模式环境头分流正确；
+- 双轨 build/vet 干净（默认轨 / `-tags gpu`）；`GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1` 全绿；
+- 视觉闸门显式复跑：`TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、`TestGPUPresentPixelExact`、`TestGPUSnapshotABGate`、`TestSwapchainGate`(5 道)、`TestSwapchainCommitGate`、`TestSwapchainBrokenFallback` 全 PASS —— **Prism 视觉一致性零退化，G-4 闸门未触碰**；
+- x11 swapchain e2e（Xvfb + 软件适配器，独立进程）`-count=5` **5/5 真 PASS**；
+- 默认轨 `go test ./gfx/... -count=1` 全量：gfx 416.849s ok，全包零失败（FAIL 行 0）；
+- 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）；js/wasm 维持已知不支持（wgpu `hal/allbackends` 无 wasm 构建，脚本容错、整体 exit 0），诚实输出——非本次改动引入，与基线逐项一致。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。子项 1/2 修的是「数字与环境的绑定闭环」，不产出也不需要真机数字；子项 2 在真机 runner 上能否采到真实身份取决于 runner 是否暴露工具/节点——本沙箱无法验证真实采集成功路径，仅验证降级路径（UNKNOWN 诚实标注）。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，本沙箱不可达，**不声称 A 路径完成，本单维持 running 不虚标 done**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-11 20:00 第十一窗口 —— 4K 基准环境口径自包含订正 + `--dirty` 参数闭环 + 漂移复跑核销
+
+本窗口挑的两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动）：
+
+**子项 1：`bench-present-4k.sh` 数字与环境的绑定闭环补全（两处开环点）。**
+第九窗口给三轨审计表加了环境随结果落盘、第十窗口给两脚本加了 CI 硬件信号同源 + 硬件身份自动采集，但 4K 基准脚本自身仍留两个开环点：
+
+1. **缺 `git_commit` 锚点**：同仓库 `gpu-track-audit.sh` 的环境头早有 `git_commit:`，4K 基准环境头却没有——同一批 GPU 事实两份产物，一份绑 commit、一份不绑；真机数字一旦脱离 commit 被单独引用即无法精确溯源。本窗口对齐：环境头补 `git_commit: $(git rev-parse --short HEAD ...)`（不可得时 `<unknown>` 诚实兜底）。
+2. **`--dirty` 参数解析后闲置、环境头却虚报未执行的口径**：`DIRTY_X` 全程只出现在 usage/初始化/解析/`echo "benchtime: ... dirty=${DIRTY_X}x"` 四处，从未驱动任何 benchmark；且全帧段用裸前缀 `-bench 'BenchmarkPresent4K_CPU'`/`'BenchmarkPresent4K_GPU'` 做匹配，实测顺带把 `_Dirty` 变体混进全帧产物——等于环境头声称了 dirty 口径、产物归属又混乱。本窗口三处订正：
+   - `--dirty N` 接上仓库已存在的三项 dirty benchmark（`BenchmarkPresent4K_CPU_X11_Dirty` / `BenchmarkPresent4K_GPU_AppCPU_Dirty` / `BenchmarkPresent4K_GPU_Total_Dirty`，均 512x512 脏区），产物单独落 `present-4k-{cpu,gpu}-dirty.txt`（已被既有 .gitignore 命中）；
+   - 全帧段 benchmark 正则收紧为 `^...$` 全锚定（`^BenchmarkPresent4K_CPU_X11$` / `^BenchmarkPresent4K_GPU_(AppCPU|Total|UploadOnly)$`），Dirty 变体不再混入全帧产物、`--dirty` 时也不会重复跑；
+   - 环境头 `benchtime:` 按实际执行写：未给 `--dirty` 明写「dirty 未执行；需 --dirty N 启用」，给了才写 dirty 字段——**不再声称未发生的口径**。
+
+**子项 2：漂移复跑核销。** main 自上次核销点 `0d1dced` 漂移 1 笔至 `f92cdbb`（`chore(release)` 自动发版 v0.31.0，GPU 渲染面零变更），按口径全量复跑而非抽查。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+
+- `bash -n` 两脚本干净；**端到端最小实跑**（`--full 1 --dirty 1` + 默认模式各一次）确认：`git_commit: f92cdbb` 落盘、默认模式 `benchtime: full=1x (dirty 未执行...)`、`--dirty` 模式 dirty 字段与实际三项 benchmark 一一对应、全帧段无 `_Dirty` 混入、每个 dirty benchmark 仅跑一次、四份 txt 产物归属清晰。观测产物实跑后被 `git checkout --` 复位，未污染提交。
+- 双轨 build/vet 干净（默认轨 / `-tags gpu`）；
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1` 全绿；视觉闸门显式复跑：`TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、`TestGPUPresentPixelExact`（0/120000）、`TestGPUSnapshotABGate`、`TestSwapchainGate`(5 道)、`TestSwapchainCommitGate`、`TestSwapchainBrokenFallback` 全 PASS —— **Prism 视觉一致性零退化，G-4 闸门未触碰**；
+- x11 swapchain e2e（Xvfb + 软件适配器，独立进程）`-count=1` × 5 次 **5/5 真 PASS**；
+- 默认轨 `go test ./gfx/... -count=1` 全量回归：`gfx` 415.450s ok，9 包全绿（FAIL 行 0）；
+- 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）；js/wasm 维持已知不支持（wgpu `hal/allbackends` 无 wasm 构建），诚实输出——非本次改动引入，与基线逐项一致。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。子项 1 修的是「数字与环境的绑定闭环 + 环境头诚实性」，不产出也不需要真机数字；实跑出现的 CPU/GPU ns/op 仅为 `--full 1 --dirty 1` 的冒烟验证值（无硬件兜底、不进闸门、不对外），未写入提交信息之外的任何结论。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，本沙箱不可达，**不声称 A 路径完成，本单维持 running 不虚标 done**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-12 04:00 第十二窗口 —— 身份豁免口径诚实性订正 + 硬件 artifact 身份件补传 + 漂移复跑核销
+
+本窗口挑的两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动）：
+
+**子项 1：环境头在身份硬闸门被豁免时仍自称 hard fail —— 「口径与实际行为背离」订正。**
+第九窗口给两脚本加了身份 fail-fast 硬闸门 + `GPU_REQUIRE_HW_IDENTITY=false` 逃生阀，逃生阀命中时脚本已打 `::warning::` 并跳过身份校验、继续产出数字。但两脚本的环境头在 `GPU_HARDWARE_RUNNER=true` 分支里**无条件写「身份缺失即 hard fail」**——逃生阀场景下产物口径与闸门实际行为直接矛盾：数字明明是在身份未校验、不得对外的状态下产出的，环境头却声称闸门仍生效。这违反溯源公理（口径脱离实际即失效），也可能误导后续引用者把豁免态数字当已校验真机数字。本窗口两脚本同步订正：环境头按 `GPU_REQUIRE_HW_IDENTITY` 实际取值分流——`true` 时维持原 hard fail 声明，`false` 时改写为「已豁免身份硬闸门 —— 本次硬件身份可能不完整，数字不得对外引用」。
+
+**子项 2：hardware job artifact 漏传审计身份落盘件 —— 数字与身份分离的 artifact 开环补全。**
+`.github/workflows/gpu-present.yml` 的 hardware job 上传 `gpu-track-audit-hw.txt`（stdout 副本）与 `present-4k-*.txt`，但三轨审计的**环境头 + 硬件身份落盘件** `bench-results/gpu-track-audit-report.txt` 未纳入上传清单。后果：真正承载「git_commit / GPU 型号 / 驱动 / OS / 口径声明」的那份文件留在 runner 上不进产物，审查者拿到的 stdout 副本与数字分离——正是「数字离开上下文即失效」的反例。本窗口把该文件加入 hardware artifact 的 `path:`，使硬件数字与身份声明同包归档。
+
+**子项 3：漂移复跑核销。** main 自上次核销点 `f92cdbb` 漂移 10 笔至 `8c323a1`。其中 `8d6d1a6 fix(gpu)`（身份 fail-fast 硬闸门）、`b83e7f1 perf(gpu)`（4K 基准环境口径订正）为我方前序窗口自有提交，已在前序窗口核销；其余 8 笔均 T3-4 perf(vm)/test(compiler) 批次（死值对消除、GET_PROP 单态 IC 等），`gfx/gpu` 渲染面零变更。按口径对 GPU 面全量复跑而非抽查。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+
+- `bash -n` 两脚本干净，workflow YAML `safe_load` 通过；
+- **环境头三场景隔离测试**（从两脚本原文抽取「身份闸门 + 环境头」代码块，注入模拟 `gpu_identity` 恒 UNKNOWN）：A 默认兜底 → 两脚本均写兜底口径、无 error/warning；B 闸门开 + 身份缺 → `exit 1` + `::error::`、闸门在产出前拦截、无环境头；C 逃生阀 `GPU_REQUIRE_HW_IDENTITY=false` → `::warning::` + 两环境头均写「已豁免身份硬闸门…数字不得对外引用」、不再虚报 hard fail。三场景断言全绿；
+- 双轨 build/vet 干净（默认轨 / `-tags gpu`）；`GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1` 全绿；
+- 视觉闸门显式复跑：`TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、`TestGPUPresentPixelExact`（0/120000）、`TestGPUSnapshotABGate`、`TestSwapchainGate`、`TestSwapchainCommitGate`、`TestSwapchainBrokenFallback` 全 PASS —— **Prism 视觉一致性零退化，G-4 闸门未触碰**；
+- x11 swapchain e2e（`xvfb-run` + `GOX_GPU_X11_E2E=1`，独立进程）`-count=5` **5/5 真 PASS**（非 SKIP，已识别需显式开关 + X server）；
+- 默认轨 `go test ./gfx/... -count=1` 全量：gfx 415.128s ok，10 包全绿（FAIL 行 0）；
+- 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）；
+- 端到端冒烟：两脚本默认兜底模式实跑 `exit 0`、环境头 `git_commit: 8c323a1` 锚定、口径分流正确、full+dirty benchmark 归属清晰；观测产物实跑后清理，未污染提交。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。两子项修的是「环境头口径诚实性 + 数字与身份的 artifact 绑定闭环」，不产出也不需要真机数字；实跑出现的 CPU/GPU ns/op 仅为 `--full 1 --dirty 1` 的兜底冒烟值（无硬件、不进闸门、不对外），未写入任何结论。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true，本沙箱不可达，**不声称 A 路径完成，本单维持 running 不虚标 done**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-12 08:00 第十三窗口 —— 硬件可信口径补「wgpu 实际后端」闸门 + 漂移复跑核销
+
+本窗口挑的两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动）：
+
+**子项 1：硬件可信口径缺「实际后端 kind」闸门 —— 软件兜底数字披显卡身份冒充硬件结论的开环补全。**
+第九~十二窗口把身份采集、fail-fast 硬闸门、逃生阀、环境头诚实性、artifact 身份件逐层做实，但所有硬件守卫只验证 `gpu_identity()`（采型号/驱动/OS）——它只回答「这台机器**有没有**显卡」，不回答「这次数**是不是那块显卡跑出来的**」。危险场景：hardware runner 上驱动异常 / Vulkan loader 缺失 / wgpu 选了 software 适配器时，`BackendKind()=="software"`，benchmark 数字实为软件兜底，却带着完整 RTX/驱动/OS 身份被闸门放行、进可信口径——正是用户明令拒绝的「无硬件兜底冒充硬件结论」，且前序所有窗口都没堵这一层。本窗口两脚本同步补第二道闸门：
+
+- 新增 `gpu_backend_kind()`：跑 `go test -tags gpu ./gfx/gpu -run '^TestBackendTrackReport$'`，解析 `TRACK=wgpu kind=...`——**与 benchmark 共用同一探测源** `gfx/gpu.BackendKind()`（`probe_gpu_test.go`），保证闸门校验的后端就是数字产出的后端；探针失败返回空串、由闸门拒绝（不猜 hardware）。
+- 硬闸门由「单一身份闸门」升级为「身份 + 后端双闸门」：`GPU_HARDWARE_RUNNER=true` 且 `GPU_REQUIRE_HW_IDENTITY=true` 时，身份采到 UNKNOWN **或** `HW_KIND != "hardware"`（含 `<未探测到>`）任一命中即 `exit 1`，在产出任何数字前拦截；逃生阀 `GPU_REQUIRE_HW_IDENTITY=false` 同时豁免两道并打 warning。两脚本环境头新增 `wgpu_backend_kind:` 与身份、git_commit 同落盘（三者同源，缺一失效）；口径行同步改为「身份采集 + wgpu 后端实测双闸门」。
+- `.github/workflows/gpu-present.yml` hardware job 注释同步：仓库变量只启用 job，身份采不到**或后端落软件适配器**都没资格产出可信数字，job 报红而非假绿（脚本逻辑无需改——`GPU_REQUIRE_HW_IDENTITY=true` 已注入，闸门 B 自动生效）。
+
+**子项 2：漂移复跑核销。** main 自上次核销点 `573d046` 漂移 1 笔至 `365ff09`（T2-0a Worker 口径设计与原型：`internal/worker/` + `docs/worker-design.md` + `vm/workerapi.go`），GPU 渲染面零变更，按口径全量复跑而非抽查。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+
+- `bash -n` 两脚本干净，workflow YAML `safe_load` 通过；
+- **双闸门隔离测试 5 场景全绿**（临时副本注入模拟 `gpu_identity` + 环境头后提前退出，测完清理未污染提交）：① 身份采全但 `kind=software` + 硬闸门 → `exit 1` + `::error::` 明文拒绝（核心漏洞被堵，且无 benchmark 数字产出）；② 逃生阀 → warning + 到达环境头 + 口径注明「已豁免双硬闸门、不得对外」；③ 兜底模式 → 不采集、无闸门、兜底口径；④ audit 脚本同场景① → `exit 1`；⑤ audit 同场景② → warning。另在 /tmp 跑的副本因 ROOT 偏移致探针失败（`HW_KIND=<未探测到>`）时也被闸门 B 拒绝，验证了「探测失败不猜 hardware」的容错分支。
+- 双轨 vet 干净（默认轨 / `-tags gpu`）；`GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 ./cmd/gox -count=1` 全绿；
+- 视觉闸门显式复跑：`TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、`TestGPUPresentPixelExact`（0/120000）、`TestGPUSnapshotABGate`、`TestSwapchainGate`、`TestSwapchainCommitGate`、`TestSwapchainBrokenFallback` 全 PASS —— **Prism 视觉一致性零退化，G-4 闸门未触碰**；
+- x11 swapchain e2e（`xvfb-run` + `GOX_GPU_X11_E2E=1`，独立进程）`-v` 确认 `--- PASS` 真跑（非 SKIP）、`-count=5` 全绿；
+- 默认轨 `go test ./gfx/... -count=1` 全量：gfx 415.729s ok，10 包全绿（FAIL 行 0）；
+- 交叉编译 6 目标全 ok（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`）。
+
+漂移补记：推送前 main 自 `573d046` 又漂移 1 笔至 `c5ceae51`（arch bench-20261212 归档 JSON + docs/performance.md，GPU 渲染面零变更），已 rebase 到该点后推送；核销结论对最新 main 同样成立（GPU 面代码一致）。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。子项 1 修的是「数字与实际后端的绑定闭环」，不产出也不需要真机数字；闸门 B 的**真机硬件成功路径**（`kind=hardware` 放行）本沙箱无 GPU 硬件无法验证，仅验证了软件后端/探测失败/逃生阀三条负向与降级路径——这与硬闸门「采不到就没资格」的设计一致。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 GPU_HARDWARE_RUNNER=true 硬件 runner，本沙箱不可达，**不声称 A 路径完成，本单维持 running 不虚标 done**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-12 20:00 第十四窗口 —— 硬件可信口径双闸门入库自动化回归 + 漂移复跑核销
+
+本窗口挑的两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动、不产出 GPU 性能数字）：
+
+**子项 1：把硬件可信口径双闸门从「每窗口手工验证」固化为入库 CI 自动化回归。**
+第九~十三窗口逐层给 `bench-present-4k.sh` / `gpu-track-audit.sh` 加了硬件身份采集、fail-fast、wgpu 后端 kind 双闸门、逃生阀、环境头诚实性、artifact 身份件，**但每一窗口都只在 /tmp 抽取代码块手工验证、测完即弃，闸门本身从无入库自动化测试**——闸门被改坏无人能拦；且两脚本闸门代码是逐字复制的双份，改一处忘一处即漂移。这与 G-4「跳过逻辑有测试钉住，不是靠 if 猜」的精神直接相悖。本窗口处置（仅新增测试脚本 + workflow + 文档，两个生产脚本零改动）：
+
+- 新增 `scripts/test-gpu-hardware-gate.sh`：黑盒方式驱动**真实**生产脚本（不抽取代码片段）——用 PATH shim 的假 `go`/假 `nvidia-smi` 合成「后端 kind」与「硬件身份」两个闸门外部输入，把两脚本各复制两份并在唯一锚点精确插桩（`-gate` 模式在环境头块前插 `GATE_PASSED; exit 0` 断言闸门是否放行；`-env` 模式在环境头块后插 `cat report; exit 0` 断言口径文本），跑 7 场景 × 2 脚本，断言退出码 + 关键输出串。
+- 7 场景覆盖：S1 兜底放行 / S2 身份闸门 A 拦截 / S3 后端闸门 B 拦截（第十三窗口核心漏洞：身份完整但 wgpu 落 software）/ S4 探针失败不猜 hardware / S5 逃生阀放行带 warning / S6 豁免态环境头口径（不得自称 hard fail）/ S7 硬闸门态环境头口径（须写 backend kind + 双闸门）。
+- **闸门逻辑与「机器有没有显卡」无关**（输入全由 shim 合成），故兜底 runner / 本沙箱同样覆盖真实闸门代码；本测试**不产出、不校验任何 GPU 性能数字**，只钉「该拦就拦、该放行就放行、环境头说法与实际一致」。
+- **变异测试自证有效**：把两脚本闸门 B 判断从 `!= hardware` 故意改成 `== hardware`，本测试立刻 6 场景 FAIL 并报 `::error::`——证明测试真能拦住闸门被改坏，不是摆设。
+- `.github/workflows/gpu-present.yml`：no-hardware job 新增 step「硬件可信口径双闸门回归」跑本脚本，产物 `gpu-gate-regression.txt` 入 artifact；push/PR 的 paths 触发补上 `scripts/test-gpu-hardware-gate.sh`。
+
+**子项 2：漂移复跑核销。** main 自上次核销点 `1c45ddb`（第十三窗口）漂移 3 笔至 `0c45357`（release v0.32.0）、`0df4646`（官网域名归位 gox147.github.io）等，均 GPU 渲染面零变更，按口径全量复跑而非抽查。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+
+- `bash -n` 新测试脚本干净，workflow YAML `safe_load` 通过；闸门回归 **14/14 全 PASS**（2 脚本 × 7 场景）；变异测试确认闸门被改坏时 6 场景 FAIL。
+- 双轨 build/vet 干净（默认轨 `go build ./...` / `go vet ./gfx/... ./cmd/gox`；`-tags gpu` 轨同样通过）；后端探针 `TRACK=wgpu kind=software`（兜底口径确认）。
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 ./cmd/gox -count=1` 全绿（gfx/gpu 0.380s + gfx/x11 1.042s + cmd/gox 0.320s）。
+- 视觉闸门显式复跑：`TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、`TestGPUPresentPixelExact`（0/120000）、`TestGPUSnapshotABGate`、`TestSwapchainGate`(5 道)、`TestSwapchainCommitGate`(4 例)、`TestSwapchainBrokenFallback` 全 PASS —— **Prism 视觉一致性零退化，G-4 闸门未触碰**。
+- 默认轨 `go test ./gfx/... -count=1` 全量：gfx 415.430s ok，10 包全绿（backend 无测试文件），FAIL 0。
+- x11 swapchain e2e（Xvfb + 软件适配器，独立进程）`-count=5` **5/5 真 PASS**（非 SKIP）。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。子项 1 新增的是「闸门回归测试」——它验证闸门逻辑本身（软件/硬件后端输入均由 shim 合成），其中 S7 的 `kind=hardware` 放行与 S3 的 `software` 拦截都是**模拟输入下的闸门语义测试**，不是真机硬件跑批，不构成「硬件数字可信」的证据。真机硬件成功路径（真 RTX/驱动跑出可信数字）仍需 GPU_HARDWARE_RUNNER=true 硬件 runner，本沙箱不可达。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-13 00:10 第十五窗口 —— ae99bde..39fb554 漂移复跑核销 + 双闸门与视觉一致性全量复验
+
+本窗口唯一可推进子项：**漂移复跑核销**（零生产代码改动、不碰 G-1、不碰 B 路径、不产出 GPU 数字）。任务面板 5/6 子项已 done、G-1 暂停，无剩余可虚标 done 的真机子项，故只落审计记录 + 父任务留言。
+
+**为何不再重构共享闸门库（否决项，留痕）**：`gpu-track-audit.sh` / `bench-present-4k.sh` 的身份/后端双闸门代码确为逐字复制双份，理论上可抽公共库；但（1）第十四窗口的 `test-gpu-hardware-gate.sh` 已用 PATH shim 对**两个生产脚本本体**做 7 场景 × 2 的黑盒语义钉死，漂移即 FAIL，风险已被覆盖；（2）抽库会改变黑盒测试里临时目录 variant 脚本的插桩锚点，可能削弱覆盖而非增强；（3）本窗口无真机项可做，保守复跑优于结构性改动。结论：**暂不重构**，待后续有实质闸门变更时连同回归测试一起改。
+
+**漂移范围**：`ae99bde..39fb554` 仅 1 笔 —— `39fb554 feat(worker): [T2-0a 第二批] realm 注册表 + 解析器桥`。4 文件 325 行新增，全部为 worker 解释器性能 bench 归档（`ab-fib28-batch2.json` / `ab-startup-batch2.json` / `ab-worker-batch2.txt`）与 `docs/performance.md` 台账。逐行扫描确认：新增行无任何 GPU / 上屏 / hardware 宣称，且已带 rrIdLN 免责口径（纯解释器与 JIT 差距说明）。**GPU 渲染面（gfx/gpu、两闸门脚本、workflow、26 组件快照）零变更。**
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+
+- `bash -n` 三脚本（`gpu-track-audit.sh` / `bench-present-4k.sh` / `test-gpu-hardware-gate.sh`）干净；硬件可信口径双闸门回归 **14/14 全 PASS**（身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径，语义全部钉住）。
+- 双轨 build/vet 干净（默认轨 `go build ./...`、`go vet ./gfx/... ./cmd/gox`；`-tags gpu` 轨 vet 同过）；后端探针 `TRACK=wgpu kind=software backend=wgpu-software`（兜底口径确认，非 hardware）。
+- 交叉编译 6 目标全绿：windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`。
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 -count=1 -v`：`TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、`TestGPUPresentPixelExact`（**0/120000**）、`TestGPUSnapshotABGate`、`TestSwapchainGate`(5 道)、`TestSwapchainCommitGate`(4 例)、`TestSwapchainBrokenFallback` 全 PASS —— **Prism 视觉一致性零退化，G-4 闸门未触碰**。
+- 默认轨 `go test ./gfx/... -count=1` 全量：**gfx 415.367s ok，10 包全绿，FAIL 0**（backend 无测试文件）。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。本记录是**漂移复跑核销**，不是新能力交付——它把「`ae99bde` 之后 GPU 面零漂移、闸门与视觉全绿」固化入档供后续窗口引用。闸门回归的 `kind=hardware` 放行是 shim 合成输入下的语义测试，非真机跑批。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-13 04:00 第十六窗口 —— 双闸门回归补正向放行场景 S8 + CI PR 触发路径对称修复 + 漂移复跑核销
+
+本窗口挑两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动、不产出 GPU 性能数字）：
+
+**子项 1：硬件可信口径双闸门回归补「硬闸门全绿正向放行」场景 S8。**
+第十四窗口入库的 `scripts/test-gpu-hardware-gate.sh` 原有 7 场景里，S1 是「runner 未声称硬件」兜底放行、S5 是「显式豁免」放行——两者都不是「真硬件全绿」路径。缺口：若把两生产脚本闸门 B 判断从 `!= hardware` 改坏为 `== hardware`，S3（software 应拦）会红，但「hardware 应放行」的正向语义没有任何场景钉住；S7 虽喂 `kind=hardware`，只断言环境头文本、不断言闸门放行到 GATE_PASSED，变异测试因此只能单向证伪。本窗口补 S8：身份完整 + `kind=hardware` + 双闸门全开，断言静默放行到 GATE_PASSED 且不带逃生阀 warning，正向/负向双向钉死；注释与收尾横幅同步「7 场景 → 8 场景」。
+
+**子项 2：CI PR 触发路径补 `cmd/gox/gpu_present_init.go`，消除 push/PR 不对称。**
+`.github/workflows/gpu-present.yml` 的 `push.paths` 含 `cmd/gox/gpu_present_init.go`（A 路径接入层 `planGPUPresent`/`gpuPresentWrapper` 判定文件），但 `pull_request.paths` 遗漏该路径——PR 单独改判定逻辑不会触发 GPU present CI，可能绕过视觉/闸门门禁。补齐后 push/PR 路径集合一致。
+
+**漂移核销**：自第十五窗口核销点 `08faa88` 漂移 1 笔至 HEAD `07143c7`（realm 解析器桥基础设施：bench-results 归档 + docs/performance 台账 + object/* + vm/*），逐行扫描无 GPU/上屏/hardware 宣称，GPU 渲染面（gfx/gpu、两闸门脚本、workflow、26 组件快照）零变更。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+
+- `bash -n` 三脚本干净，workflow YAML `safe_load` 通过；硬件可信口径双闸门回归 **16/16 全 PASS**（2 脚本 × 8 场景，含新增 S8 正向放行）。
+- **变异测试自证有效**：把两脚本闸门 B 从 `!= hardware` 故意改成 `== hardware`，回归立即 **8 FAIL / 8 PASS**，S3/S4 负向与 S8 正向同时转红——证明新增场景真把「该放行」也钉住，测试非摆设（临时副本测完清理，未污染提交）。
+- 双轨 build/vet 干净（默认轨 `go build ./...` / `go vet ./gfx/... ./cmd/gox`；`-tags gpu` 轨 vet 同过）；后端探针 `kind=software`（兜底确认）。
+- 交叉编译 6 目标全绿：windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`。
+- `GOX_GPU_PROBE=1 GOX_GPU=software go test -tags gpu ./gfx/gpu ./gfx/x11 ./cmd/gox -count=1` 全绿；视觉闸门 `TestGPUSnapshotAB26` **26/26 组件逐像素差异 0**、其余视觉闸门全 PASS —— **Prism 视觉一致性零退化，G-4 闸门未触碰**；x11 swapchain e2e（Xvfb + 软件适配器）`-count=5` **5/5 真 PASS**。
+- 默认轨 `go test ./gfx/... -count=1` 全量：**gfx 415.047s ok，10 包全绿，FAIL 0**。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。子项 1 的 S8 与子项 2 的 PR 路径均不依赖真机硬件；S8 的 `kind=hardware` 放行是 shim 合成输入下的闸门语义测试，非真机跑批。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。

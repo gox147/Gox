@@ -14,6 +14,11 @@
 #     runs-on 标签守卫 —— 仓库没有 [gpu-hardware] runner 时标签不匹配会让
 #     job 停在 queued 直到 timeout 报红，而不是自动 skip（2026-11-15 首跑
 #     实测踩中，f6c64d3 修复）。硬件 runner 挂上后本 job 无需改动即为可信口径。
+#     硬闸门（2026-12-12）：本 job 注入 GPU_REQUIRE_HW_IDENTITY=true，两个脚本
+#     在硬件身份任一字段采成 UNKNOWN、或 wgpu 实测后端 kind != hardware 时 exit 1
+#     —— 身份采不到（机器无显卡证据）或后端落软件适配器（数字非显卡产出）都没资格
+#     产出可信数字，job 报红而非假绿。单采身份不够：软件兜底数字披完整显卡身份冒充
+#     硬件结论是被明令拒绝的口径。仓库变量只负责「启用 job」，不再等于「数字可信」。
 #
 # 与其它工作流的关系：与 ci.yml 互不阻塞（本工作流失败说明 GPU 回归，
 # 不拦普通提交；需要变闸门时靠分支保护把对应 job 设为 required）。
@@ -29,11 +34,15 @@ on:
       - "cmd/gox/gpu_present_init.go"
       - "scripts/bench-present-4k.sh"
       - "scripts/gpu-track-audit.sh"
+      - "scripts/test-gpu-hardware-gate.sh"
       - ".github/workflows/gpu-present.yml"
   pull_request:
     paths:
       - "gfx/**"
+      - "cmd/gox/gpu_present_init.go"
       - "scripts/bench-present-4k.sh"
+      - "scripts/gpu-track-audit.sh"
+      - "scripts/test-gpu-hardware-gate.sh"
       - ".github/workflows/gpu-present.yml"
   workflow_dispatch:
 
@@ -140,6 +149,17 @@ jobs:
         run: set -o pipefail; GOX_GPU_X11_E2E=1 xvfb-run -a -s "-screen 0 1280x800x24" go test -tags gpu ./gfx/gpu -run TestSwapchainX11WindowE2E -v 2>&1 | tee gpu-swapchain-e2e.txt
 
       # 2) 三轨核销表：每条构建轨在这台 runner 上实际走的路径（可审计）
+      # 2.5) 硬件可信口径双闸门回归 (2026-12-12 第十四窗口): 黑盒 shim 驱动真实
+      #      脚本, 钉住身份闸门 A / 后端 kind 闸门 B / 探测失败拒绝 / 逃生阀 /
+      #      环境头两态口径。闸门逻辑与「机器有没有显卡」无关 (输入全由 shim 合成),
+      #      故兜底 runner 同样覆盖 —— 这是第九~十三窗口逐层加闸门却始终缺失的
+      #      入库自动化回归 (此前每窗口只在 /tmp 手工验证、测完即弃, 闸门被改坏
+      #      无人能拦, 与 G-4「跳过逻辑有测试钉住、不是靠 if 猜」相悖)。变异测试
+      #      已验证: 把闸门 B 改坏, 本测试 6 场景立刻 FAIL。不产出 GPU 性能数字。
+      - name: 硬件可信口径双闸门回归 (黑盒 shim, 无硬件也可测)
+        shell: bash
+        run: set -o pipefail; bash scripts/test-gpu-hardware-gate.sh 2>&1 | tee gpu-gate-regression.txt
+
       - name: scripts/gpu-track-audit.sh
         shell: bash
         run: set -o pipefail; ./scripts/gpu-track-audit.sh 2>&1 | tee gpu-track-audit.txt
@@ -160,6 +180,7 @@ jobs:
             gpu-test.txt
             gpu-snapshot-ab.txt
             gpu-swapchain-e2e.txt
+            gpu-gate-regression.txt
             gpu-track-audit.txt
             gpu-bench-full.txt
             bench-results/present-4k-*.txt
@@ -183,6 +204,15 @@ jobs:
           go-version-file: go.mod
       - name: 三轨核销 + 4K 基准 (硬件)
         shell: bash
+        # 口径闭环：job 的 if 守卫读 Actions context (vars.GPU_HARDWARE_RUNNER)，
+        # 但脚本读的是进程环境变量 ${GPU_HARDWARE_RUNNER}。两者不是一回事：
+        # 此前未显式导出，硬件 runner 上脚本仍读到 <unset>，环境头误落「无硬件
+        # 兜底口径」，真机数字被自我去合法化。这里显式注入，保证脚本与 if 同信号。
+        # GPU_REQUIRE_HW_IDENTITY=true 显式开启身份硬闸门：runner 声称硬件却采不到
+        # 型号/驱动/OS 时脚本 exit 1，job 报红而非假绿（2026-12-12 第九窗口）。
+        env:
+          GPU_HARDWARE_RUNNER: "true"
+          GPU_REQUIRE_HW_IDENTITY: "true"
         run: |
           set -o pipefail
           ./scripts/gpu-track-audit.sh 2>&1 | tee gpu-track-audit-hw.txt
@@ -190,8 +220,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: gpu-present-hardware
+          # 数字必须与硬件身份同传: 审计环境头/身份落盘件此前漏传, 只上传 stdout 副本
+          # gpu-track-audit-hw.txt。补上 gpu-track-audit-report.txt, 否则数字脱离身份即失效。
           path: |
             gpu-track-audit-hw.txt
             gpu-bench-hw.txt
             bench-results/present-4k-*.txt
+            bench-results/gpu-track-audit-report.txt
           retention-days: 90

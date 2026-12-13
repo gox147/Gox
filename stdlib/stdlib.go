@@ -21,21 +21,35 @@ import (
 	"github.com/14752222/Gox/runtime"
 )
 
-// SetupGlobals 创建并返回带有所有标准库对象的全局环境。
+// SetupGlobals 创建并返回带有所有标准库对象的全局环境（主 realm / boot 路径）。
+// 不写任何 RealmRegistry；所有建域期 proto 写回落包级变量 —— 行为与本批
+// （T2-0a 补落库二）之前逐字节一致。
 func SetupGlobals() *runtime.Environment {
+	return setupGlobals(nil)
+}
+
+// SetupGlobalsRealm 创建独立 realm 的全局环境：所有建域期 proto 写显式写进
+// reg，包级 proto 全局零覆写。可并发调用（Worker 并发建域，T2-0a 第二批）。
+func SetupGlobalsRealm() (*runtime.Environment, *object.RealmRegistry) {
+	reg := object.NewRealmRegistry()
+	env := setupGlobals(reg)
+	return env, reg
+}
+
+func setupGlobals(reg *object.RealmRegistry) *runtime.Environment {
 	env := runtime.NewEnvironment()
 
 	// ===== 原型对象 =====
 	// 必须先于构造器创建: 构造器需要 prototype 属性，
 	// 原型需要 constructor 反向引用。
 	arrayProto := setupArrayProto()
-	object.SetArrayProto(arrayProto)
+	setRealmArrayProto(reg, arrayProto)
 
 	stringProto := setupStringProto()
-	object.SetStringProto(stringProto)
+	setRealmStringProto(reg, stringProto)
 
 	numberProto := setupNumberProto()
-	object.SetNumberProto(numberProto)
+	setRealmNumberProto(reg, numberProto)
 
 	// ===== console =====
 	console := setupConsole()
@@ -60,24 +74,26 @@ func SetupGlobals() *runtime.Environment {
 	// 这类反射写法全部失效。
 	setupObjectPrototype(objectObj)
 	if p, ok := objectObj.GetProperty("prototype"); ok {
-		SetObjectPrototypeRef(p)
+		if reg == nil {
+			SetObjectPrototypeRef(p) // boot 路径写 stdlib 包级引用; per-realm 走 reg
+		}
 		// 同时注册到 object 层: 供函数 .prototype 对象设置默认 [[Prototype]]。
-		object.SetObjectPrototype(p)
+		setRealmObjectPrototype(reg, p)
 	}
 	env.Declare("Object", objectObj, false)
 
 	// Math / JSON / console 在此前创建 (Object.prototype 尚未就绪), 此处回填其
 	// [[Prototype]] = %Object.prototype% —— 它们是"普通对象"，规范要求原型链含
 	// Object.prototype。
-	setNamespaceProto(mathObj)
-	setNamespaceProto(jsonObj)
-	setNamespaceProto(console)
+	setNamespaceProto(mathObj, reg)
+	setNamespaceProto(jsonObj, reg)
+	setNamespaceProto(console, reg)
 
 	// ===== 函数对象原型链 (Function / GeneratorFunction / AsyncFunction) =====
 	// 必须在 setupAsync 之前: 后者要把 %AsyncGeneratorFunction.prototype% 链接到
 	// %Function.prototype%。本函数同时注册全局 Function 构造器 (原先在
 	// setupGlobalFunctions 里创建)。
-	setupFunctionIntrinsics(env)
+	setupFunctionIntrinsics(env, reg)
 
 	// ===== Array =====
 	arrayObj := setupArrayGlobal()
@@ -91,31 +107,32 @@ func SetupGlobals() *runtime.Environment {
 	// (Number.MAX_VALUE、Number.parseInt 等) 被后来的空壳对象覆盖丢失。
 
 	// ===== Error 类型 =====
-	setupErrorTypes(env)
+	setupErrorTypes(env, reg)
 
 	// ===== Symbol =====
-	setupSymbolFunction(env)
+	setupSymbolFunction(env, reg)
 
 	// ===== BigInt (Temporal 的前置依赖) =====
-	setupBigInt(env)
+	setupBigInt(env, reg)
 
 	// ===== Temporal (ES2027) =====
-	setupTemporal(env)
+	setupTemporal(env, reg)
 
 	// ===== Map / Set / WeakMap / WeakSet =====
-	setupMapSet(env)
+	setupMapSet(env, reg)
 
 	// ===== Promise =====
-	setupPromise(env)
+	setupPromise(env, reg)
 
 	// ===== async/await 运行时辅助 =====
-	setupAsync(env)
+	setupAsync(env, reg)
 
 	// ===== RegExp =====
-	setupRegExp(env)
+	setupRegExp(env, reg)
 
 	// ===== Date / performance (看板 ryGXAJ: 此前全仓零注册) =====
-	setupDate(env)
+	setupDate(env, reg)
+	setupPerformance(env, reg)
 
 	// ===== setTimeout / setInterval 定时器 =====
 	setupTimers(env)
@@ -127,7 +144,7 @@ func SetupGlobals() *runtime.Environment {
 	setupStrictTimers(env)
 
 	// ===== Reflect / Proxy =====
-	setupReflectProxy(env)
+	setupReflectProxy(env, reg)
 
 	// ===== fs / path / http / process (宿主能力) =====
 	setupFS(env)
@@ -136,10 +153,10 @@ func SetupGlobals() *runtime.Environment {
 	setupProcess(env)
 
 	// ===== TypedArray / ArrayBuffer / DataView =====
-	setupTypedArrays(env)
+	setupTypedArrays(env, reg)
 
 	// ===== 全局函数 =====
-	setupGlobalFunctions(env)
+	setupGlobalFunctions(env, reg)
 
 	// ===== parseInt, parseFloat, isNaN, isFinite =====
 	setupNumberFunctions(env)
@@ -155,22 +172,22 @@ func SetupGlobals() *runtime.Environment {
 	attachPrototype(env, "Number", numberProto)
 
 	// ===== ES2025 Iterator / WeakRef / FinalizationRegistry / globalThis =====
-	env.Declare("Iterator", setupIteratorGlobal(), false)
+	env.Declare("Iterator", setupIteratorGlobal(reg), false)
 	// 规范: %GeneratorPrototype%.[[Prototype]] = %Iterator.prototype%
 	// (Iterator helpers 在生成器实例上可达; 查找仍由 Generator.GetProperty
 	// 的 registry 兜底, 这里补齐原型链供 instanceof/反射口径一致)。
-	if gp := object.GetGeneratorPrototype(); gp != nil {
+	if gp := realmGenProto(reg); gp != nil {
 		if o, ok := gp.(*object.Object); ok {
-			if p := object.GetIteratorProto(); p != nil {
+			if p := realmIterProto(reg); p != nil {
 				o.Proto = p
 			}
 		}
 	}
-	setupWeakRefGlobals(env)
-	setupGlobalThis(env)
+	setupWeakRefGlobals(env, reg)
+	setupGlobalThis(env, reg)
 
 	// ===== eval / AggregateError / Function.prototype =====
-	setupEvalAndMisc(env)
+	setupEvalAndMisc(env, reg)
 
 	// ===== 响应式 (Dart GetX 风格 obs/computed/ever/once) =====
 	setupObs(env)
@@ -185,20 +202,20 @@ func SetupGlobals() *runtime.Environment {
 	setupUpdate(env)
 
 	// ===== 摘要与随机数 (内置模块 gx/crypto, 看板 ru3TZK) =====
-	setupCrypto(env)
+	setupCrypto(env, reg)
 
 	// ===== 聚合模块 "gox" (gx/* 导出并集, 一行导入) =====
 	setupGoxUmbrella(env)
 
 	// ===== 内建原型对象统一接入 %Object.prototype% =====
 	// 必须放在最后: 前面各 setup 造出的原型对象此刻均已注册完毕。
-	linkBuiltinPrototypes(env)
+	linkBuiltinPrototypes(env, reg)
 
 	// ===== 内建对象的 well-known Symbol 成员 (@@iterator / @@species /
 	// @@toPrimitive / @@hasInstance) =====
 	// 同样必须放在最后: 要从环境取回构造器与原型, 且 @@iterator 复用既有的
 	// values / entries 方法对象。见 wellknown_symbols.go 的说明。
-	setupWellKnownSymbolMembers(env)
+	setupWellKnownSymbolMembers(env, reg)
 
 	// ===== 内建函数/方法统一设置规范 length 值 =====
 	// 必须放在最后: 所有内建此刻均已注册, 限定名 (如 "Array.prototype.map")
@@ -229,8 +246,8 @@ func attachPrototype(env *runtime.Environment, name string, proto *object.Object
 // object.NewObject() 把 [[Prototype]] 默认置为 null (为宿主侧纯数据对象保留),
 // 命名空间必须显式回填。调用时机: Object.prototype 装配之后 (GetObjectPrototype
 // 已就绪)。
-func setNamespaceProto(obj *object.Object) {
-	if p := object.GetObjectPrototype(); p != nil {
+func setNamespaceProto(obj *object.Object, reg *object.RealmRegistry) {
+	if p := realmObjProto(reg); p != nil {
 		obj.Proto = p
 	}
 }
@@ -246,8 +263,8 @@ func setNamespaceProto(obj *object.Object) {
 // 只回填"当前为 null"的原型对象 —— 已显式接好者 (Function / Boolean / Symbol /
 // %GeneratorPrototype% 等) 的链不受影响。必须在 SetupGlobals 末尾调用: 各原型
 // 对象此刻均已注册完毕。
-func linkBuiltinPrototypes(env *runtime.Environment) {
-	objProto := object.GetObjectPrototype()
+func linkBuiltinPrototypes(env *runtime.Environment, reg *object.RealmRegistry) {
+	objProto := realmObjProto(reg)
 	if objProto == nil {
 		return
 	}
@@ -256,16 +273,16 @@ func linkBuiltinPrototypes(env *runtime.Environment) {
 	// (1) 直接注册在 object 包里的原型对象 (部分未暴露为全局的 .prototype，
 	//     例如 RegExp.prototype)。
 	for _, p := range []object.Value{
-		object.ArrayProto,
-		object.StringProto,
-		object.NumberProto,
-		object.GetBooleanProto(),
-		object.GetSymbolProto(),
-		object.GetBigIntProto(),
-		object.MapProto,
-		object.SetProto,
-		object.PromiseProto,
-		object.RegExpProto,
+		realmDirect(reg, (*object.RealmRegistry).GetArrayProto, object.GetArrayProto),
+		realmDirect(reg, (*object.RealmRegistry).GetStringProto, object.GetStringProto),
+		realmDirect(reg, (*object.RealmRegistry).GetNumberProto, object.GetNumberProto),
+		realmDirect(reg, (*object.RealmRegistry).GetBooleanProto, object.GetBooleanProto),
+		realmDirect(reg, (*object.RealmRegistry).GetSymbolProto, object.GetSymbolProto),
+		realmDirect(reg, (*object.RealmRegistry).GetBigIntProto, object.GetBigIntProto),
+		realmDirect(reg, (*object.RealmRegistry).GetMapProto, object.GetMapProto),
+		realmDirect(reg, (*object.RealmRegistry).GetSetProto, object.GetSetProto),
+		realmDirect(reg, (*object.RealmRegistry).GetPromiseProto, object.GetPromiseProto),
+		realmDirect(reg, (*object.RealmRegistry).GetRegExpProto, object.GetRegExpProto),
 	} {
 		link(p)
 	}

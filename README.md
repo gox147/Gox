@@ -11,7 +11,7 @@
 [![test262 language](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2F14752222%2FGox%2Fmain%2Fdocs%2Ftest262-compliance.json)](docs/test262-t04-report.md)
 [![test262 built-ins](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2F14752222%2FGox%2Fmain%2Fdocs%2Ftest262-compliance-builtins.json)](docs/test262-builtins-clusters.md)
 
-📖 **[官网与使用教程](https://14752222.github.io/Gox/)** ｜ **[GUI 开发指南](docs/gui-guide.md)** ｜ **[npm 包](https://www.npmjs.com/package/@goxjs/goxjs)**
+📖 **[官网与使用教程](https://gox147.github.io/Gox/)** ｜ **[GUI 开发指南](docs/gui-guide.md)** ｜ **[npm 包](https://www.npmjs.com/package/@goxjs/goxjs)**
 
 > English version: [README.en.md](README.en.md)。两份 README 同步维护，描述同一个构建。
 
@@ -91,7 +91,7 @@ Gox 处于 **0.x 活跃开发期** —— 公共 API 可能在 minor 版本间�
 
 > 两个套件**分母不同、构成完全不同**，所以各守一条独立的下限基线；`intl402`（需 i18n）Gox 未实现，不在 runner 的套件内。
 > 合规率是**趋势观测**而非验收门禁 —— 失败面按「目录族 × 失败形态」聚类成 502 个簇，排期按簇开单。
-> 完整口径与跑法见 [官网 · 性能与合规](https://14752222.github.io/Gox/guide/performance)。
+> 完整口径与跑法见 [官网 · 性能与合规](https://gox147.github.io/Gox/guide/performance)。
 
 ### 平台支持矩阵
 
@@ -109,7 +109,7 @@ Gox 处于 **0.x 活跃开发期** —— 公共 API 可能在 minor 版本间�
 - 富文本（行内混排样式）尚未封装；虚拟化长列表已由 `<scroll vlist>` 落地
 - 原生能力层中依赖真机的部分（相机 / 定位 / 相册 / 权限）桌面端诚实报 `unsupported`
 - CommonJS / `require` 明确不做；npm 生态仅 `uuid` 等极少数库部分可用
-- 逐项见 [docs/gui-guide.md](docs/gui-guide.md) 与官网 [限制与常见误区](https://14752222.github.io/Gox/components/limits)
+- 逐项见 [docs/gui-guide.md](docs/gui-guide.md) 与官网 [限制与常见误区](https://gox147.github.io/Gox/components/limits)
 
 ---
 
@@ -676,7 +676,7 @@ go run ./packager app.js --gui --target linux/amd64    # 纯 Go 交叉编译，�
 ## 性能
 
 > **数字真相源**：`docs/perf-numbers.json`（由 `scripts/gen-perf-numbers.py` 从 `bench-results/`
-> 的原始 JSON 提炼）→ 本节表格与 [官网](https://14752222.github.io/Gox/guide/performance)。
+> 的原始 JSON 提炼）→ 本节表格与 [官网](https://gox147.github.io/Gox/guide/performance)。
 > **禁止手抄数字**：`python3 scripts/gen-perf-numbers.py --check` 在 CI 里校验，表格与 JSON 不一致即红。
 > 口径、测量条件、复现命令与历史存档在 `docs/performance.md`。
 > **含未达标项** —— 口径与阈值全部公开。
@@ -713,7 +713,7 @@ go run ./packager app.js --gui --target linux/amd64    # 纯 Go 交叉编译，�
 虚拟化长列表（`<scroll vlist>`）与行数脱钩：十万行首帧 89ms vs 全量 2187ms（约 24 倍），
 滚动帧恒在 0.11~0.17ms vs 全量 999ms。
 
-完整数字、跑法与判定阈值见 [官网 · 性能与合规](https://14752222.github.io/Gox/guide/performance)。
+完整数字、跑法与判定阈值见 [官网 · 性能与合规](https://gox147.github.io/Gox/guide/performance)。
 
 ---
 
@@ -737,7 +737,7 @@ go run ./packager app.js --gui --target linux/amd64    # 纯 Go 交叉编译，�
 | [docs/permissions.md](docs/permissions.md) | 脚本运行时权限模型 |
 | [docs/compat-matrix.md](docs/compat-matrix.md) | 主流 npm 库实测兼容性 |
 | [docs/npm-release.md](docs/npm-release.md) | `@goxjs/goxjs` 发版手册 |
-| [官网](https://14752222.github.io/Gox/) | 安装、运行脚本、写 GUI 应用与打包的在线教程（中英双语） |
+| [官网](https://gox147.github.io/Gox/) | 安装、运行脚本、写 GUI 应用与打包的在线教程（中英双语） |
 
 ---
 

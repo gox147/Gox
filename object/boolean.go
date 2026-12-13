@@ -40,7 +40,12 @@ var BooleanProto Value
 func SetBooleanProto(p Value) { BooleanProto = p }
 
 // GetBooleanProto 返回全局布尔原型。
-func GetBooleanProto() Value { return BooleanProto }
+func GetBooleanProto() Value {
+	if r := CurrentRealm(); r != nil && r.BooleanProto != nil {
+		return r.BooleanProto
+	}
+	return BooleanProto
+}
 
 // NewBoolean 返回布尔原始值对应的对象。
 //

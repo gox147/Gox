@@ -278,7 +278,12 @@ var DateProto Value
 func SetDateProto(p Value) { DateProto = p }
 
 // GetDateProto 返回 %Date.prototype%。
-func GetDateProto() Value { return DateProto }
+func GetDateProto() Value {
+	if r := CurrentRealm(); r != nil && r.DateProto != nil {
+		return r.DateProto
+	}
+	return DateProto
+}
 
 // ===== 解析辅助 =====
 

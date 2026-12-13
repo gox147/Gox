@@ -20,9 +20,9 @@ var timeOnlyUnits = []string{"hour", "minute", "second", "millisecond", "microse
 
 // ==================== PlainDate ====================
 
-func setupTemporalPlainDate(temporal *object.Object) {
+func setupTemporalPlainDate(temporal *object.Object, reg *object.RealmRegistry) {
 	proto := object.NewObject()
-	object.SetTemporalProto(object.TEMPORAL_PLAIN_DATE_OBJ, proto)
+	setRealmTemporalProto(reg, object.TEMPORAL_PLAIN_DATE_OBJ, proto)
 
 	dateGetter := func(name string, fn func(d object.ISODate) int64) {
 		tgGetter(proto, name, func(this object.Value) object.Value {
@@ -505,9 +505,9 @@ func mergeDateFields(base object.ISODate, src object.Value) (object.ISODate, boo
 
 // ==================== PlainTime ====================
 
-func setupTemporalPlainTime(temporal *object.Object) {
+func setupTemporalPlainTime(temporal *object.Object, reg *object.RealmRegistry) {
 	proto := object.NewObject()
-	object.SetTemporalProto(object.TEMPORAL_PLAIN_TIME_OBJ, proto)
+	setRealmTemporalProto(reg, object.TEMPORAL_PLAIN_TIME_OBJ, proto)
 
 	timeGetter := func(name string, fn func(t object.ISOTime) int64) {
 		tgGetter(proto, name, func(this object.Value) object.Value {

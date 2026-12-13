@@ -279,37 +279,67 @@ var (
 func SetObjectPrototype(v Value) { objectPrototypeRef = v }
 
 // GetObjectPrototype 返回全局 %Object.prototype%。
-func GetObjectPrototype() Value { return objectPrototypeRef }
+func GetObjectPrototype() Value {
+	if r := CurrentRealm(); r != nil && r.ObjectProto != nil {
+		return r.ObjectProto
+	}
+	return objectPrototypeRef
+}
 
 // SetFunctionPrototype 注册全局 %Function.prototype%。
 func SetFunctionPrototype(v Value) { functionPrototype = v }
 
 // GetFunctionPrototype 返回全局 %Function.prototype%。
-func GetFunctionPrototype() Value { return functionPrototype }
+func GetFunctionPrototype() Value {
+	if r := CurrentRealm(); r != nil && r.FunctionProto != nil {
+		return r.FunctionProto
+	}
+	return functionPrototype
+}
 
 // SetGeneratorFunctionPrototype 注册 %GeneratorFunction.prototype%。
 func SetGeneratorFunctionPrototype(v Value) { generatorFunctionPrototype = v }
 
 // GetGeneratorFunctionPrototype 返回 %GeneratorFunction.prototype%。
-func GetGeneratorFunctionPrototype() Value { return generatorFunctionPrototype }
+func GetGeneratorFunctionPrototype() Value {
+	if r := CurrentRealm(); r != nil && r.GeneratorFunctionProto != nil {
+		return r.GeneratorFunctionProto
+	}
+	return generatorFunctionPrototype
+}
 
 // SetAsyncFunctionPrototype 注册 %AsyncFunction.prototype%。
 func SetAsyncFunctionPrototype(v Value) { asyncFunctionPrototype = v }
 
 // GetAsyncFunctionPrototype 返回 %AsyncFunction.prototype%。
-func GetAsyncFunctionPrototype() Value { return asyncFunctionPrototype }
+func GetAsyncFunctionPrototype() Value {
+	if r := CurrentRealm(); r != nil && r.AsyncFunctionProto != nil {
+		return r.AsyncFunctionProto
+	}
+	return asyncFunctionPrototype
+}
 
 // SetAsyncGeneratorFunctionPrototype 注册 %AsyncGeneratorFunction.prototype%。
 func SetAsyncGeneratorFunctionPrototype(v Value) { asyncGeneratorFunctionPrototype = v }
 
 // GetAsyncGeneratorFunctionPrototype 返回 %AsyncGeneratorFunction.prototype%。
-func GetAsyncGeneratorFunctionPrototype() Value { return asyncGeneratorFunctionPrototype }
+func GetAsyncGeneratorFunctionPrototype() Value {
+	if r := CurrentRealm(); r != nil && r.AsyncGeneratorFunctionProto != nil {
+		return r.AsyncGeneratorFunctionProto
+	}
+	return asyncGeneratorFunctionPrototype
+}
 
 // SetGeneratorPrototype 注册 %GeneratorPrototype% (生成器实例的 [[Prototype]])。
 func SetGeneratorPrototype(v Value) { generatorPrototype = v }
 
 // GetGeneratorPrototype 返回 %GeneratorPrototype%。
-func GetGeneratorPrototype() Value { return generatorPrototype }
+func GetGeneratorPrototype() Value {
+	if r := CurrentRealm(); r != nil && r.GeneratorProto != nil {
+		return r.GeneratorProto
+	}
+	return generatorPrototype
+}
 
 // FuncPrototypeOf 返回函数对象自身的 [[Prototype]]；非函数对象返回 nil。
 // 内建函数默认继承全局 %Function.prototype% (除非显式指定 FuncPrototype，
@@ -354,23 +384,26 @@ func (b *BuiltinMethod) GetProto() Value { return FuncPrototypeOf(b) }
 //
 // 未注册对应内建原型时回退到 %Function.prototype% (乃至 nil)。
 func FuncPrototypeForCompiled(fn *CompiledFunction) Value {
+	// realm 感知（T2-0a 补落库二）：统一走 GetXxxPrototype（内部先解析
+	// CurrentRealm 再回落包级），Worker realm 内创建的函数才挂本 realm 的
+	// 函数原型链。此前直读包级变量，realm VM 里函数会错挂主 realm 原型。
 	if fn != nil {
 		switch {
 		case fn.IsAsyncGenerator:
-			if asyncGeneratorFunctionPrototype != nil {
-				return asyncGeneratorFunctionPrototype
+			if p := GetAsyncGeneratorFunctionPrototype(); p != nil {
+				return p
 			}
 		case fn.IsGenerator:
-			if generatorFunctionPrototype != nil {
-				return generatorFunctionPrototype
+			if p := GetGeneratorFunctionPrototype(); p != nil {
+				return p
 			}
 		case fn.IsAsync:
-			if asyncFunctionPrototype != nil {
-				return asyncFunctionPrototype
+			if p := GetAsyncFunctionPrototype(); p != nil {
+				return p
 			}
 		}
 	}
-	return functionPrototype
+	return GetFunctionPrototype()
 }
 
 // funcProtoLookupChain 沿函数对象的 [[Prototype]] 链查找属性。

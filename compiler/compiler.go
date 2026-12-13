@@ -376,6 +376,23 @@ func (c *Compiler) compileStatement(stmt ast.Statement) error {
 			// 空语句 (单独的 ;): 无操作
 			return nil
 		}
+		// 死值对消除 (T3-4 第三十六批): 表达式语句若整体就是一条标识符赋值
+		// (x = e / x += e), 赋值值本来只为语句级 POP 保留 —— 直接不 DUP、
+		// 不发射语句级 POP, 每条赋值语句省 2 条指令 (POP+DUP 合计份额 21%,
+		// §12.38.1)。discard 作为显式参数传入赋值编译核心, 绝不用编译器级
+		// 标志: 标志会泄漏进嵌套表达式 (函数实参里的赋值、逻辑或右侧),
+		// 那些位置的赋值值是真实被消费的 (实测 IIFE / eval 双双栈失衡)。
+		// 其余形态 (函数调用、成员赋值等) 照原样求值 + POP。
+		if asg, ok := node.Expression.(*ast.AssignmentExpression); ok {
+			discarded, err := c.compileAssignmentCore(asg, true)
+			if err != nil {
+				return err
+			}
+			if !discarded {
+				c.emitter.EmitNoOperand(bytecode.OP_POP) // 丢弃结果
+			}
+			return nil
+		}
 		if err := c.compileExpression(node.Expression); err != nil {
 			return err
 		}

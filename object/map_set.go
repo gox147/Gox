@@ -40,7 +40,7 @@ func (m *Map) GetProperty(name string) (Value, bool) {
 	}
 	p := m.proto
 	if p == nil {
-		p = MapProto
+		p = GetMapProto()
 	}
 	if p != nil {
 		return p.GetProperty(name)
@@ -65,7 +65,7 @@ func (m *Map) GetProto() Value {
 	if m.proto != nil {
 		return m.proto
 	}
-	return MapProto
+	return GetMapProto()
 }
 
 // mapKeyHash 为原始类型键生成哈希键字符串。
