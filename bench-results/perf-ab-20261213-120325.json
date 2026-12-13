@@ -1,0 +1,84 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-13T12:03:25Z",
+  "label": "T3-4 复核批: 回归信号复核 origin/main vs 分支HEAD",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 12,
+  "base": {
+    "rev": "origin/main",
+    "commit": "c8b9a0a",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "07c201b",
+    "dirty": false
+  },
+  "ns_per_op": {
+    "base_median": 133071447.0,
+    "candidate_median": 134703293.0,
+    "gain_pct": -1.2262931205670289
+  },
+  "b_per_op": {
+    "base_median": 10714756.0,
+    "candidate_median": 10714277.5
+  },
+  "allocs_per_op": {
+    "base_median": 402751.0,
+    "candidate_median": 402750.5
+  },
+  "rounds_candidate_faster": 3,
+  "rounds_counted": 12,
+  "outlier": "drop",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      131501184.0,
+      139586099.0,
+      133784382.0,
+      135183593.0,
+      131680275.0,
+      130657580.0,
+      133806680.0,
+      131893231.0,
+      131154862.0,
+      132358512.0,
+      136782391.0,
+      134528092.0
+    ],
+    "candidate": [
+      135035928.0,
+      132068689.0,
+      131664726.0,
+      135906661.0,
+      133066993.0,
+      131982005.0,
+      134789835.0,
+      132858742.0,
+      137081422.0,
+      134835089.0,
+      136752969.0,
+      134616751.0
+    ]
+  }
+}
