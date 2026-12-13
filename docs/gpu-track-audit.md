@@ -1233,3 +1233,28 @@ audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），�
 - 默认轨 `go test ./gfx/... -count=1` 全量：**gfx 415.284s ok，10 包全绿，FAIL 0**。
 
 诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。S9 是闸门语义测试，其 UNKNOWN/software 输入均为 shim 合成，非真机跑批。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-14 00:00 第十九窗口 —— 第十八窗口占位身份 fail-open 修复「本地滞留→落地远端」闭环 + 漂移复跑核销
+
+本窗口挑两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动、不产出 GPU 性能数字）：
+
+**子项 1：把第十八窗口因无写凭据滞留本地的 fail-open 修复落地远端。**
+第十八窗口已完成 `scripts/gpu-track-audit.sh` / `scripts/bench-present-4k.sh` 的 `identity_is_placeholder()` 加固与 `scripts/test-gpu-hardware-gate.sh` 的 S10/S11 回归（本地 commit `74525d5`，父 `c8b9a0a`），但当次环境无任何可用 GitHub 写凭据，commit 仅存本地、远端未更新。本窗口发现会话上下文中的 PAT 可用（`api.github.com/user` 校验 login=gox147），直连 `git push origin` 仍返回 502（既定现象），按预案走 `api.github.com` Git Data API。
+
+**漂移处理（两次重建，全程无强推、无覆盖他人提交）**：本地 `74525d5` 的父提交 `c8b9a0a` 已落后远端 — 第一次 API 预检检测到远端 main 为 `d19e210`（T3-4/T3-5 核销批），安全中止；基于 `d19e210` cherry-pick 得 `292ff87`，API 推送前二次预检又发现远端已并到 `db0852d`（新增两个 bench-results JSON），再次安全中止；基于 `db0852d` 重建 `71b2f5f`，第三次预检父提交匹配后经 Git Data API 落地为远端 `f6c54d7cfc9123cb4a2fc85f2a2521bd349d7247`。两笔漂移 `c8b9a0a..db0852d` 逐行扫描确认 GPU 渲染面（gfx/gpu、两闸门脚本、workflow、26 组件快照）零变更，纯 bench 归档，无回归风险。
+
+**子项 2：落地后全套证据复跑核销。**
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 兜底口径：不进闸门、不对外）：
+
+- `bash -n` 三脚本全 OK；三脚本 mode 保持 `100755`（远端 tree 递归核验，blob sha 与本地逐字节一致）。
+- 硬件可信口径双闸门回归 **22/22 全 PASS**（2 脚本 × 11 场景，含 S10 N/A+小写 unknown / S11 (null)+0x0000 占位身份拦截）。
+- **变异测试自证有效**：把三字段占位归一短路后回归立即 **PASS=18 / FAIL=4**，S10/S11 在两个脚本上均因闸门 A 未触发、错误出现 `GATE_PASSED` 而转红 —— 证明新增场景真把占位身份 fail-open 钉住（临时副本测完清理，未污染提交）。
+- `go test -tags gpu ./gfx/gpu -count=1` 通过；`go vet -tags gpu ./gfx/gpu ./cmd/gox` 干净。
+- 26 组件 CPU vs GPU 双轨像素级 A/B **26/26，差异像素 0** —— **Prism 视觉一致性零退化，本单既有视觉闸门未触碰**。
+- 六目标交叉编译全绿：windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`。
+- 默认轨 `go test ./gfx/... -count=1` 全量：**gfx 415.714s ok，10 包全绿，RC=0**。
+
+**入库核验**：远端 `main=f6c54d7`，父提交 `db0852d`；三个脚本 blob sha 与本地完全一致、mode `100755` 未丢。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。S10/S11 的输入由 PATH shim 合成（fake `nvidia-smi`），闸门语义测试非真机跑批。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
