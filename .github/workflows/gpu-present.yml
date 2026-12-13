@@ -213,8 +213,16 @@ jobs:
         env:
           GPU_HARDWARE_RUNNER: "true"
           GPU_REQUIRE_HW_IDENTITY: "true"
+          # 跨命令退出码传播 (2026-12-14 第二十窗口 fail-open 修复): 本 run 块有
+          # 两个脚本串行, 仅 `set -o pipefail` 只保证「每个管道内取脚本退出码」,
+          # 不保证管道与管道之间。若首脚本 gpu-track-audit.sh 闸门 exit 1、尾脚本
+          # bench-present-4k.sh exit 0, run 块整体退出码取最后一条 = 0 → step 假绿,
+          # upload-artifact 仍把数字以 gpu-present-hardware 名义上传 —— 硬闸门被
+          # 跨命令吞掉 (与 2026-11-18 修过的单管道 `xxx | tee` 吞码同源, 这是
+          # 多命令遗漏点)。set -e 让任一脚本失败即终止 step, 后续不执行、artifact
+          # 不上传。由 scripts/test-gpu-hardware-gate.sh 的 workflow 静态守卫钉住。
         run: |
-          set -o pipefail
+          set -eo pipefail
           ./scripts/gpu-track-audit.sh 2>&1 | tee gpu-track-audit-hw.txt
           ./scripts/bench-present-4k.sh 2>&1 | tee gpu-bench-hw.txt
       - uses: actions/upload-artifact@v4

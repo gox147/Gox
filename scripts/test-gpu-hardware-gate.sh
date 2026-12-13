@@ -189,6 +189,66 @@ for script in gpu-track-audit.sh bench-present-4k.sh; do
            "闸门 A" "GATE_PASSED"
 done
 
+# ---- S12 workflow 静态守卫 (2026-12-14 第二十窗口): 把「可信数字 job」的
+#      跨命令退出码传播钉进回归, 防止 set -e 被误删回退成吞码 fail-open。 ----
+# 为什么单列一节而不复用 run_case: 上面 S1~S11 黑盒测的是两个脚本内部的闸门
+# 语义, 但 hardware job 的 run 块是「两个脚本串行」的调用方, 调用方若只有
+# `set -o pipefail` 没有 `-e`, 首脚本闸门 exit 1 会被尾脚本 exit 0 吞掉 ——
+# 闸门再严也只是被调用, step 照样假绿、artifact 照样以 hardware 名义上传。
+# 这一层与脚本内部逻辑正交, 必须单独钉。解析 YAML (不 eval、不执行) 取
+# hardware job「三轨核销 + 4K 基准」step 的 run/env, 断言:
+#   (1) run 块含 set -e 语义 (-e 或 -eo/-euo pipefail 均可);
+#   (2) 两个脚本都在 set -e 行之后才被调用 (顺序保护);
+#   (3) env 注入 GPU_HARDWARE_RUNNER=true 与 GPU_REQUIRE_HW_IDENTITY=true。
+python3 - "$REPO/.github/workflows/gpu-present.yml" <<'PY'
+import sys
+try:
+    import yaml
+except ImportError:
+    print("  SKIP  S12_workflow退出码守卫 (PyYAML 不可用)")
+    sys.exit(0)
+wf = sys.argv[1]
+d = yaml.safe_load(open(wf, encoding='utf-8'))
+hw = d.get('jobs', {}).get('hardware')
+errs = []
+if not isinstance(hw, dict):
+    errs.append('缺 jobs.hardware')
+else:
+    target = None
+    for s in hw.get('steps', []):
+        if isinstance(s, dict) and 'run' in s and 'gpu-track-audit.sh' in s['run']:
+            target = s
+            break
+    if target is None:
+        errs.append('未找到调用 gpu-track-audit.sh 的 hardware step')
+    else:
+        run = target['run']
+        lines = [l.strip() for l in run.splitlines() if l.strip() and not l.strip().startswith('#')]
+        # (1) set -e 语义: -e 单独或组合 (-eo / -euo 等), 不含 -e 即失败
+        sete_idx = next((i for i, l in enumerate(lines)
+                         if l.startswith('set ') and ('-e' in l.split()[1])), None)
+        if sete_idx is None:
+            errs.append('run 块缺 set -e (单 -o pipefail 会吞首脚本失败)')
+        # (2) 两脚本调用须在 set -e 之后
+        for script in ('gpu-track-audit.sh', 'bench-present-4k.sh'):
+            call_idx = next((i for i, l in enumerate(lines) if script in l), None)
+            if call_idx is None:
+                errs.append(f'run 块未调用 {script}')
+            elif sete_idx is not None and call_idx < sete_idx:
+                errs.append(f'{script} 调用在 set -e 之前')
+        # (3) env 注入齐全
+        env = target.get('env', {}) or {}
+        if env.get('GPU_HARDWARE_RUNNER') != 'true':
+            errs.append('env 缺 GPU_HARDWARE_RUNNER=true')
+        if env.get('GPU_REQUIRE_HW_IDENTITY') != 'true':
+            errs.append('env 缺 GPU_REQUIRE_HW_IDENTITY=true')
+if errs:
+    print('  FAIL  S12_workflow退出码守卫 : ' + '; '.join(errs))
+    sys.exit(1)
+print('  PASS  S12_workflow退出码守卫 (hardware step: set -e + 双脚本顺序 + env 注入)')
+PY
+if [[ $? -eq 0 ]]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); fi
+
 echo "============================================================"
 echo "结果: PASS=$PASS FAIL=$FAIL"
 if [[ "$FAIL" -gt 0 ]]; then

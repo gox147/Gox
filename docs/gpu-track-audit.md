@@ -1258,3 +1258,29 @@ audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），�
 **入库核验**：远端 `main=f6c54d7`，父提交 `db0852d`；三个脚本 blob sha 与本地完全一致、mode `100755` 未丢。
 
 诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。S10/S11 的输入由 PATH shim 合成（fake `nvidia-smi`），闸门语义测试非真机跑批。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
+
+## 2026-12-14 04:00 第二十窗口 —— hardware job 跨命令吞码 fail-open 封堵 + S12 workflow 静态守卫
+
+本窗口挑两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动、不产出 GPU 性能数字），落在 G-4「数字可信」主线上：
+
+**子项 1：堵住 hardware job 的跨命令退出码吞码 fail-open。**
+`gpu-present.yml` 的 hardware job 是唯一产出「可信数字」的 job，其 run 块两个脚本串行（`gpu-track-audit.sh` → `bench-present-4k.sh`），此前仅 `set -o pipefail`。pipefail 只保证**单个管道内**取脚本退出码，不保证**管道与管道之间**：若首脚本闸门失败 exit 1、尾脚本 exit 0，run 块整体退出码取最后一条 = 0 → step 假绿，`upload-artifact` 仍把数字以 `gpu-present-hardware` 名义上传，硬闸门被跨命令吞掉。这与 2026-11-18 修过的单管道 `xxx | tee` 吞码同源，属多命令遗漏点。改为 `set -eo pipefail`：任一脚本失败即终止 step，后续不执行、artifact 不上传。已用 bash 实验复现缺口（`set -o pipefail` 下 `false|tee; true|tee` 整体退出码 = 0）。
+
+**子项 2：新增 S12 workflow 静态守卫防止回退。**
+`test-gpu-hardware-gate.sh` 末尾新增 S12 场景，用 `python3 + PyYAML` 直接解析 workflow，断言 hardware step 的 (1) run 块含 `set -e` 语义（`set -e`/`-eo`/`-euo` 均可）、(2) 两个脚本调用均在 set -e 行之后（顺序保护）、(3) `GPU_HARDWARE_RUNNER=true` 与 `GPU_REQUIRE_HW_IDENTITY=true` 双开关注入齐全。守卫不依赖运行 shim，纯静态解析。**变异测试自证有效**：临时副本把 `set -eo` 回退成 `set -o`、以及把 `GPU_REQUIRE_HW_IDENTITY` 改 `false`，两种变异均被 S12 判红（副本测完清理，未污染提交）。
+
+**漂移核销**：本地起点 `dba7b9c`，fetch 后远端 main 已到 `daf1949`（父即 dba7b9c）。逐文件核销 `daf1949` = bench 凌晨核销批，仅新增 `bench-results/` 两个 JSON，GPU 渲染面（gfx/gpu、两闸门脚本、workflow、26 组件快照）零变更，无冲突。改动 commit 后 `git rebase origin/main` 干净落地，HEAD `77452ef`、父 `daf1949`，全程无强推。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 兜底口径：不进闸门、不对外）：
+
+- `bash -n` 三脚本全 OK；PyYAML `safe_load` 解析 workflow 通过，env 为 step 级、与 run 同级，结构正确。
+- 硬件可信口径双闸门回归 **23/23 全 PASS**（2 脚本 × 11 场景 + S12 workflow 静态守卫）。
+- 变异测试：set -e 回退 / env 豁免两种变异均被 S12 判红，守卫有效。
+- `go vet ./gfx/... ./cmd/gox` 与 `go vet -tags gpu ./gfx/gpu ./cmd/gox` 双轨干净。
+- `go test -tags gpu ./gfx/gpu -count=1` 通过；26 组件 CPU vs GPU 双轨像素级 A/B **26/26 全 PASS、逐组件差异像素 0**，present 全帧 `TestGPUPresentPixelExact` 差异 **0/120000** —— **Prism 视觉一致性零退化，本单既有视觉闸门未触碰**。
+- 默认轨 `go test ./gfx/... -count=1` 全量：**gfx 415.272s ok，10 包全绿，RC=0**。
+- 六目标交叉编译全绿：windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`。
+
+**改动文件**：`.github/workflows/gpu-present.yml`（set -o→set -eo pipefail + 守卫注释）、`scripts/test-gpu-hardware-gate.sh`（+S12 60 行）、本文档（+本条）。零生产渲染代码改动。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。S12 是 workflow 静态语义守卫、S1–S11 的输入由 PATH shim 合成，均为闸门语义测试而非真机跑批。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
