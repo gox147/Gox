@@ -17,7 +17,7 @@
 #        -gate 模式: 环境头块前插 `echo GATE_PASSED; exit 0` —— 闸门放行才到达,
 #                    拦截则提前 exit 1, 据此断言退出码;
 #        -env  模式: 环境头块后插 `cat <report>; exit 0` —— 断言环境头口径文本;
-#   3. 跑 9 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
+#   3. 跑 11 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
 #
 #   闸门逻辑与「机器有没有显卡」无关 (输入全由 shim 合成), 因此本测试在无 GPU
 #   的 CI/沙箱上照样覆盖真实闸门代码。它不产出、不校验任何 GPU 性能数字 ——
@@ -173,6 +173,20 @@ for script in gpu-track-audit.sh bench-present-4k.sh; do
   #    S9 钉死: 双失败必须同时报出「闸门 A」与「闸门 B」, 且不得放行到 GATE_PASSED。
   run_case "$script" gate "S9_双闸门同时失败收集全因" 1 "true" "true" "software" "$ID_BAD" "$DRV_BAD" \
            "闸门 A;闸门 B" "GATE_PASSED"
+  # S10 非空占位身份 fail-open 缺口 (第十八窗口): 驱动异常/设备未暴露时,
+  #    nvidia-smi / rocm-smi / lspci 可能返回非空但无意义的占位串 (N/A / n/a /
+  #    小写 unknown / (null) / 0x0000 / none)。旧闸门 A 只 grep 大写 'UNKNOWN',
+  #    这些占位串会被当成「身份完整」蒙混过关 —— 产物带着 gpu_model=N/A 的伪
+  #    身份披着全绿闸门出库, 违背「数字必须注明真实硬件/环境」与用户明令拒绝的
+  #    「无硬件兜底冒充硬件结论」。S10 钉死: 占位身份必须与 UNKNOWN 同等拦截。
+  #    后端特意给 hardware: 单钉闸门 A, 排除闸门 B 混淆 (若 B=software 则双闸门
+  #    都会报, 无法证明是身份识别修好的)。
+  run_case "$script" gate "S10_占位身份N-A拦截" 1 "true" "true" "hardware" "N/A" "unknown" \
+           "闸门 A" "GATE_PASSED"
+  # S11 另一类占位串: (null) / 0x0000 / none —— 与 S10 同因不同形态, 防止修复时
+  #     只特判 N/A 一种而漏掉其余真实驱动返回形态。
+  run_case "$script" gate "S11_占位身份null拦截" 1 "true" "true" "hardware" "(null)" "0x0000" \
+           "闸门 A" "GATE_PASSED"
 done
 
 echo "============================================================"
@@ -181,5 +195,5 @@ if [[ "$FAIL" -gt 0 ]]; then
   echo "::error::硬件可信口径闸门回归 $FAIL 场景失败 —— 闸门语义可能被改坏, 修好再合"
   exit 1
 fi
-echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因。"
+echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因 / 非空占位身份识别 (N/A / 小写 unknown / null / 0x0000)。"
 exit 0

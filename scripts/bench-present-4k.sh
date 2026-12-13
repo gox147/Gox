@@ -46,6 +46,23 @@ mkdir -p "$OUT"
 # 把「人工补记型号/驱动/OS」的口头要求变成自动落盘 + 缺失即标 UNKNOWN 的闭环:
 # 采不到就诚实写 UNKNOWN, 绝不编造硬件身份 (溯源公理: 数字离开真实环境即失效)。
 # 探测命令全部容错 (超时 + || true), 无工具/无硬件的兜底沙箱里也不会拖垮脚本。
+# 身份占位值识别 (2026-12-13 第十八窗口): 驱动异常/设备未暴露时, nvidia-smi /
+# rocm-smi / lspci 可能返回「非空但无意义」的占位串 —— N/A, n/a, 小写 unknown,
+# (null), null, 0x0000, none 等。这些串不含大写 UNKNOWN, 旧闸门 A 只 grep
+# 'UNKNOWN' 会放行, 产物便带着 gpu_model=N/A 的伪身份冒充可信硬件口径。
+# 统一归一成 UNKNOWN, 让闸门判定与人工阅读看到同一结论 (溯源公理: 口径不可自相矛盾)。
+# 只匹配「整段就是占位值」的形态, 不误伤合法型号 (NVIDIA A100 -> nvidiaa100 不命中);
+# 用 bash 4+ 的 ${var,,} 小写展开, 本仓库 CI 跑 bash 5。
+identity_is_placeholder() {
+  local v
+  v="$(printf '%s' "${1:-}" | tr -d '[:space:]')"
+  [[ -z "$v" ]] && return 0
+  case "${v,,}" in
+    unknown*|n/a|na|null|\(null\)|0x0*|\[notsupported\]|notavailable|none|-) return 0 ;;
+  esac
+  return 1
+}
+
 gpu_identity() {
   local model="" driver="" os=""
   # 型号: NVIDIA → AMD → /sys DRM → lspci → glxinfo, 逐级回退。
@@ -64,7 +81,7 @@ gpu_identity() {
   if [[ -z "$model" ]] && command -v glxinfo >/dev/null 2>&1; then
     model=$(timeout 10 glxinfo -B 2>/dev/null | grep -i 'OpenGL renderer string' | head -1) || model=""
   fi
-  [[ -z "$model" ]] && model="UNKNOWN (runner 无 nvidia-smi/rocm-smi/lspci 或未暴露 DRM 节点)"
+  identity_is_placeholder "$model" && model="UNKNOWN (runner 未暴露有效 GPU 型号/DRM 节点)"
   # 驱动: NVIDIA 版本 → /proc → AMD 版本。
   if command -v nvidia-smi >/dev/null 2>&1; then
     driver=$(timeout 10 nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1) || driver=""
@@ -75,10 +92,10 @@ gpu_identity() {
   if [[ -z "$driver" ]] && command -v rocm-smi >/dev/null 2>&1; then
     driver=$(timeout 10 rocm-smi --showdriverversion 2>/dev/null | grep -i 'version' | head -1) || driver=""
   fi
-  [[ -z "$driver" ]] && driver="UNKNOWN (runner 未暴露驱动版本)"
+  identity_is_placeholder "$driver" && driver="UNKNOWN (runner 未暴露有效驱动版本)"
   # OS: /etc/os-release PRETTY_NAME + 内核。
   os=$( ( . /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-}" ) || true )
-  [[ -z "$os" ]] && os="UNKNOWN distro"
+  identity_is_placeholder "$os" && os="UNKNOWN distro"
   os="${os} / $(uname -srm)"
   printf 'gpu_model: %s\ngpu_driver: %s\nos: %s\n' "$model" "$driver" "$os"
 }
