@@ -1,0 +1,13 @@
+{
+  "date": "2026-12-13",
+  "base": "origin/main@df48413",
+  "cand": "perf/t3-5-keymap-lazy@b94fea6 (merge)",
+  "runs": 10,
+  "base_fib28_net_ms": 125.44,
+  "cand_fib28_net_ms": 136.19,
+  "base_raw_median_ms": 129.52,
+  "cand_raw_median_ms": 139.85,
+  "delta_pct": 8.56,
+  "metric": "wall median - startup_idle median, n=10 alternating",
+  "note": "merge-only verification; intcache 65535 \u6309\u4e3b\u7ebf\u4e0a 2026-12-10 \u6682\u7f13\u51b3\u7b56\u7ef4\u6301 256"
+}
