@@ -1212,3 +1212,24 @@ audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），�
 - 默认轨 `go test ./gfx/... -count=1` 全量：**gfx 415.047s ok，10 包全绿，FAIL 0**。
 
 诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。子项 1 的 S8 与子项 2 的 PR 路径均不依赖真机硬件；S8 的 `kind=hardware` 放行是 shim 合成输入下的闸门语义测试，非真机跑批。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。
+
+## 2026-12-13 08:14 第十七窗口 —— 双闸门回归补「全因收集」场景 S9 + 六目标交叉编译验证修正
+
+本窗口挑两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动、不产出 GPU 性能数字）：
+
+**子项 1：硬件可信口径双闸门回归补「双闸门同时失败收集全因」场景 S9。**
+第十四窗口入库的 `scripts/test-gpu-hardware-gate.sh` 至 S8 共 8 场景，S2 只钉「闸门 A 单独失败」、S3 只钉「闸门 B 单独失败」。但生产脚本 `bench-present-4k.sh` / `gpu-track-audit.sh` 的闸门实现是 `gate_fail=0` + 两个**独立** `if` + 末尾统一 `exit 1`，设计意图是「一次报出全部失败原因」（溯源公理：数字必须与产生它的环境完整绑定）。缺口：没有任何场景覆盖「A、B 同时失败必须两条诊断都在」。若有人把第二个 `if` 误改成 `elif` 或提前 `return`，S2/S3 单闸门场景仍全绿，双失败时却只报一条 —— 全因语义静默退化而回归无感。本窗口补 S9：身份采成 UNKNOWN（触发闸门 A）+ wgpu 落 software（触发闸门 B），断言输出同时含「闸门 A」与「闸门 B」且不得放行到 GATE_PASSED；头部注释与收尾横幅同步「8 场景 → 9 场景」。
+
+**子项 2：六目标交叉编译验证修正（消除上一窗口的无效核销）。**
+上一窗口的交叉编译后台命令在 zsh 下用 `set -- $spec`，zsh 默认不对未加引号的变量做单词分割，`GOARCH` 被解析成 `amd64 gpu`，六目标全报 `unsupported GOOS/GOARCH pair`，验证结果无效却被当成「全绿」写入记录。本窗口改用显式 bash + `IFS=' ' read -r os arch tags <<< "$spec"` 重跑，六目标全绿，产物落 /tmp 核销后清理，并把「zsh 不分词」这一坑留痕，避免复现。
+
+**漂移核销**：自第十六窗口核销点 `07143c7` 至 HEAD `df48413` 共 2 笔 —— `e9bb774`（第十六窗口 S8 + CI PR 路径对齐的入库提交）与 `df48413`（worker realm 写通路性能改动）。逐行扫描确认 `df48413` 无 GPU/上屏/hardware 宣称；GPU 渲染面除本窗口 S9 测试外无生产代码变更。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 全部兜底口径：不进闸门、不对外）：
+
+- `bash -n` 脚本干净；硬件可信口径双闸门回归 **18/18 全 PASS**（2 脚本 × 9 场景，含新增 S9 双失败全因收集）。
+- **变异测试自证有效**：把两脚本闸门 B 的独立 `if` 故意改成 `elif`，回归立即 **2 FAIL / 16 PASS**，S9 在两个脚本上均因「缺少闸门 B」转红 —— 证明新增场景真把「全因收集」钉住，测试非摆设（临时副本测完清理，未污染提交）。
+- 六目标交叉编译全绿：windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`（产物 /tmp/gox-xc-* 核销后清理）。
+- 默认轨 `go test ./gfx/... -count=1` 全量：**gfx 415.284s ok，10 包全绿，FAIL 0**。
+
+诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。S9 是闸门语义测试，其 UNKNOWN/software 输入均为 shim 合成，非真机跑批。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径按 C 路径拍板口径未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused。

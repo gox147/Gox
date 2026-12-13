@@ -17,7 +17,7 @@
 #        -gate 模式: 环境头块前插 `echo GATE_PASSED; exit 0` —— 闸门放行才到达,
 #                    拦截则提前 exit 1, 据此断言退出码;
 #        -env  模式: 环境头块后插 `cat <report>; exit 0` —— 断言环境头口径文本;
-#   3. 跑 8 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
+#   3. 跑 9 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
 #
 #   闸门逻辑与「机器有没有显卡」无关 (输入全由 shim 合成), 因此本测试在无 GPU
 #   的 CI/沙箱上照样覆盖真实闸门代码。它不产出、不校验任何 GPU 性能数字 ——
@@ -166,6 +166,13 @@ for script in gpu-track-audit.sh bench-present-4k.sh; do
   #    测试只能单向证伪。补 S8 后正向/负向双向都钉死: 全绿真放行 + 无 warning。
   run_case "$script" gate "S8_硬闸门全绿静默放行" 0 "true" "true" "hardware" "$ID_OK" "$DRV_OK" \
            "GATE_PASSED:$script" "::warning::;闸门 A;闸门 B"
+  # S9 双闸门同时失败收集全因 (第十七窗口): 身份采集不完整(闸门 A) + wgpu 落 software(闸门 B)
+  #    两者同时触发。生产脚本用 gate_fail=0 + 两个独立 if + 末尾统一 exit 1 的设计意图是
+  #    「一次收集全部失败原因」。S2(仅 A 失败)/S3(仅 B 失败)只钉住单闸门, 若有人把第二个
+  #    if 改成 elif/提前 return, 单闸门场景仍过, 双失败时却只报一条 —— 全因语义静默退化无人拦。
+  #    S9 钉死: 双失败必须同时报出「闸门 A」与「闸门 B」, 且不得放行到 GATE_PASSED。
+  run_case "$script" gate "S9_双闸门同时失败收集全因" 1 "true" "true" "software" "$ID_BAD" "$DRV_BAD" \
+           "闸门 A;闸门 B" "GATE_PASSED"
 done
 
 echo "============================================================"
@@ -174,5 +181,5 @@ if [[ "$FAIL" -gt 0 ]]; then
   echo "::error::硬件可信口径闸门回归 $FAIL 场景失败 —— 闸门语义可能被改坏, 修好再合"
   exit 1
 fi
-echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行。"
+echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因。"
 exit 0
