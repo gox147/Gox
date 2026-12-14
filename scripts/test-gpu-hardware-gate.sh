@@ -17,7 +17,8 @@
 #        -gate 模式: 环境头块前插 `echo GATE_PASSED; exit 0` —— 闸门放行才到达,
 #                    拦截则提前 exit 1, 据此断言退出码;
 #        -env  模式: 环境头块后插 `cat <report>; exit 0` —— 断言环境头口径文本;
-#   3. 跑 11 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
+#   3. 跑 14 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
+#      S13 为第二十一窗口新增: 带后缀/CSV 占位身份拦截 + 合法型号防误杀。
 #
 #   闸门逻辑与「机器有没有显卡」无关 (输入全由 shim 合成), 因此本测试在无 GPU
 #   的 CI/沙箱上照样覆盖真实闸门代码。它不产出、不校验任何 GPU 性能数字 ——
@@ -187,6 +188,20 @@ for script in gpu-track-audit.sh bench-present-4k.sh; do
   #     只特判 N/A 一种而漏掉其余真实驱动返回形态。
   run_case "$script" gate "S11_占位身份null拦截" 1 "true" "true" "hardware" "(null)" "0x0000" \
            "闸门 A" "GATE_PASSED"
+  # S13 带后缀/CSV 占位身份 fail-open (第二十一窗口): 第十八窗口 identity_is_placeholder
+  #     用整段精确匹配, 只认裸 "N/A"/"(null)" 等; 真实驱动异常/多卡 CSV 会返回
+  #     "N/A, N/A"(smi 多卡) / "[Not Supported] by the NVIDIA driver"(glxinfo) /
+  #     "N/A (Graphics Device)" —— 去空格后整段不再是裸占位串, 旧实现误判为有效身份,
+  #     闸门 A 放行, 伪身份数字披全绿出库。S13 钉死: 占位值「带后缀/并列」仍须拦截。
+  #     后端给 hardware 单钉闸门 A; 同时用合法型号走一次正向放行(见 S13b)防误杀。
+  run_case "$script" gate "S13a_占位带CSV拦截" 1 "true" "true" "hardware" "N/A, N/A" "N/A (Graphics Device)" \
+           "闸门 A" "GATE_PASSED"
+  run_case "$script" gate "S13b_占位带后缀拦截" 1 "true" "true" "hardware" "[Not Supported] by the NVIDIA driver" "null, null" \
+           "闸门 A" "GATE_PASSED"
+  # S13c 防误杀反向哨兵: 合法型号含逗号/括号 (NVIDIA A100, 80GB / Intel(R) UHD Graphics)
+  #     不得被前缀通配误判为占位而拒绝真硬件 —— 否则硬件 runner 全被挡, 闸门形同虚设。
+  run_case "$script" gate "S13c_合法型号不误杀" 0 "true" "true" "hardware" "NVIDIA A100, 80GB HBM2e" "Intel(R) UHD Graphics 770 (ADL)" \
+           "GATE_PASSED:$script" "闸门 A;闸门 B;::warning::"
 done
 
 # ---- S12 workflow 静态守卫 (2026-12-14 第二十窗口): 把「可信数字 job」的
@@ -255,5 +270,5 @@ if [[ "$FAIL" -gt 0 ]]; then
   echo "::error::硬件可信口径闸门回归 $FAIL 场景失败 —— 闸门语义可能被改坏, 修好再合"
   exit 1
 fi
-echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因 / 非空占位身份识别 (N/A / 小写 unknown / null / 0x0000)。"
+echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因 / 非空占位身份识别 (N/A / 小写 unknown / null / 0x0000) / 带后缀与 CSV 占位身份识别 (S13, 含合法型号防误杀)。"
 exit 0

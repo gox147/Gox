@@ -1284,3 +1284,38 @@ audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），�
 **改动文件**：`.github/workflows/gpu-present.yml`（set -o→set -eo pipefail + 守卫注释）、`scripts/test-gpu-hardware-gate.sh`（+S12 60 行）、本文档（+本条）。零生产渲染代码改动。
 
 诚实口径：本窗口未产出 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。S12 是 workflow 静态语义守卫、S1–S11 的输入由 PATH shim 合成，均为闸门语义测试而非真机跑批。A 路径剩余真机项不变（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），属 G-1 硬件覆盖三项，需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
+
+## 2026-12-14 08:00 第二十一窗口 —— 占位身份「带后缀/CSV」fail-open 封堵 + S13 回归与变异自证
+
+本窗口挑两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动、不产出 GPU 性能数字），落在 G-4「数字可信」身份闸门主线上：
+
+**子项 1：堵住 `identity_is_placeholder()` 的「带后缀/CSV 并列」占位身份 fail-open。**
+第十八窗口（`f6c54d7`）把 N/A / 小写 unknown / (null) / 0x0000 / none 等占位串归一为 UNKNOWN，但两个生产脚本的 `identity_is_placeholder()` 用**整段精确匹配**（`case "${v,,}" in ... n/a|null|\(null\)|\[notsupported\] ...`），只认「去空格后整段就是裸占位值」。真实驱动异常/多卡场景会返回带后缀或逗号的形态：
+- `N/A, N/A`（nvidia-smi 多卡 CSV，`head -1` 取到含逗号整行）；
+- `[Not Supported] by the NVIDIA driver`（glxinfo -B 驱动异常时 `OpenGL renderer string` 的真实输出）；
+- `N/A (Graphics Device)`、`null, null` 等同族形态。
+
+去空格后整段不再是裸占位值 → 旧实现**误判为有效身份**，闸门 A 放行。若此时 wgpu 仍拿到 hardware 适配器（Vulkan loader 正常但 smi/glxinfo 异常），产物便带着伪身份 `gpu_model=N/A, N/A` 披着「身份采集完整」的全绿闸门出库，正是用户明令拒绝的「无硬件兜底冒充硬件结论」，违背溯源公理（数字离开真实环境即失效）。
+修复：把 case 模式改为对已知占位值做**前缀通配** —— `n/a* | null* | \(null\)* | \[notsupported\]* | notavailable*`（`unknown*` / `0x0*` 本就是前缀），只匹配「整段以占位值开头」的形态。合法型号（NVIDIA A100 / AMD Radeon / Intel(R) UHD / llvmpipe / Mesa）不以这些串开头，不被误杀。两个生产脚本逐字同步（避免双份闸门漂移）。
+
+**子项 2：`test-gpu-hardware-gate.sh` 新增 S13 场景 + 变异自证。**
+- S13a：model=`N/A, N/A`、driver=`N/A (Graphics Device)` → 闸门 A 必拦；
+- S13b：model=`[Not Supported] by the NVIDIA driver`、driver=`null, null` → 闸门 A 必拦；
+- S13c（防误杀哨兵）：合法型号含逗号/括号 `NVIDIA A100, 80GB HBM2e` / `Intel(R) UHD Graphics 770 (ADL)` → 必须静默放行到 GATE_PASSED。后端均给 hardware 单钉闸门 A，排除闸门 B 混淆。场景数 11→14（×2 脚本），头部注释与末尾汇总同步更新。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 兜底口径：不进闸门、不对外）：
+
+| 项 | 结果 |
+|---|---|
+| `bash -n` 三脚本 | 全 OK |
+| 硬件可信口径双闸门回归 | **29/29 全 PASS**（2 脚本 × 14 场景 + S12 workflow 静态守卫） |
+| **红/绿闭环变异自证** | 临时把两脚本 case 回退为第十八窗口旧精确匹配 → **S13a/S13b 两脚本均转红（PASS=25 FAIL=4）**，S13c 稳定；副本测完即清理，未污染提交 → 证明新场景真把 fail-open 钉死，测试非摆设 |
+| 归一函数边界实测 | 11 种带后缀/CSV 占位形态全拦截、6 种合法型号零误杀 |
+| `go test -tags gpu ./gfx/gpu` / `go vet`（双轨） | 全通过 / 干净 |
+| 26 组件 CPU vs GPU 像素级 A/B | **26/26，逐组件差异像素 0** —— **Prism 视觉一致性零退化，本单既有视觉闸门未触碰**；present 全帧 `TestGPUPresentPixelExact` 差异 0/120000 |
+| 默认轨 `go test ./gfx/... -count=1` | **gfx 415.291s ok，10 包全绿，RC=0** |
+| 六目标交叉编译 | windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo` 全绿 |
+
+**改动文件**：`scripts/gpu-track-audit.sh`、`scripts/bench-present-4k.sh`（各 +10 行：注释 + case 前缀通配）、`scripts/test-gpu-hardware-gate.sh`（+19 行 S13）、本文档（+本条）。零 .go / workflow / 生产渲染代码改动。
+
+诚实口径：本窗口未产出任何 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。S13 输入由 PATH shim（fake nvidia-smi/go）合成，闸门语义测试非真机跑批。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。

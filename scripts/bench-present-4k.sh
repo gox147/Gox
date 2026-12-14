@@ -53,12 +53,20 @@ mkdir -p "$OUT"
 # 统一归一成 UNKNOWN, 让闸门判定与人工阅读看到同一结论 (溯源公理: 口径不可自相矛盾)。
 # 只匹配「整段就是占位值」的形态, 不误伤合法型号 (NVIDIA A100 -> nvidiaa100 不命中);
 # 用 bash 4+ 的 ${var,,} 小写展开, 本仓库 CI 跑 bash 5。
+# 带后缀/CSV 形态 (2026-12-14 第二十一窗口): 第十八窗口的整段精确匹配认不出
+#   "N/A, N/A"(smi 多卡 CSV) / "N/A (Graphics Device)" /
+#   "[Not Supported] by the NVIDIA driver"(glxinfo 驱动异常真实输出) /
+#   "null, null" —— 这些占位串后跟补充说明或以逗号并列时被误判为有效身份,
+#   带伪身份的数字可披着「身份采集完整」的全绿闸门出库, 违背溯源公理。
+#   改为对已知占位值做「前缀通配」(n/a* / \(null\)* / \[notsupported\]* / null* ...),
+#   只匹配整段以占位值开头的形态。合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD /
+#   llvmpipe / Mesa ...) 不以这些串开头, 不会被误杀 (见 S13 回归与变异自证)。
 identity_is_placeholder() {
   local v
   v="$(printf '%s' "${1:-}" | tr -d '[:space:]')"
   [[ -z "$v" ]] && return 0
   case "${v,,}" in
-    unknown*|n/a|na|null|\(null\)|0x0*|\[notsupported\]|notavailable|none|-) return 0 ;;
+    unknown*|n/a*|na|null*|\(null\)*|0x0*|\[notsupported\]*|notavailable*|none|-) return 0 ;;
   esac
   return 1
 }
