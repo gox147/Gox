@@ -47,14 +47,15 @@ row() { # track platform kind backend available extra...
 #   "null, null" —— 这些占位串后跟补充说明或以逗号并列时被误判为有效身份,
 #   带伪身份的数字可披着「身份采集完整」的全绿闸门出库, 违背溯源公理。
 #   改为对已知占位值做「前缀通配」(n/a* / \(null\)* / \[notsupported\]* / null* ...),
-#   只匹配整段以占位值开头的形态。合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD /
-#   llvmpipe / Mesa ...) 不以这些串开头, 不会被误杀 (见 S13 回归与变异自证)。
+#   只匹配整段以占位值开头的形态 (含 S15 新增 <unknown>/undefined/notfound/invalid/
+#   PCI 空域 BDF 0000:/(empty))。合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD /
+#   llvmpipe / Mesa ...) 不以这些串开头, 不会被误杀 (见 S13/S15 回归与变异自证)。
 identity_is_placeholder() {
   local v
   v="$(printf '%s' "${1:-}" | tr -d '[:space:]')"
   [[ -z "$v" ]] && return 0
   case "${v,,}" in
-    unknown*|n/a*|na|null*|\(null\)*|0x0*|\[notsupported\]*|notavailable*|none|-) return 0 ;;
+    unknown*|n/a*|na|null*|\(null\)*|0x0*|\[notsupported\]*|notavailable*|none|-|'<unknown>'*|undefined*|notfound*|invalid*|0000:*|\(empty\)*) return 0 ;;
   esac
   return 1
 }

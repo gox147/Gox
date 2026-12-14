@@ -17,8 +17,10 @@
 #        -gate 模式: 环境头块前插 `echo GATE_PASSED; exit 0` —— 闸门放行才到达,
 #                    拦截则提前 exit 1, 据此断言退出码;
 #        -env  模式: 环境头块后插 `cat <report>; exit 0` —— 断言环境头口径文本;
-#   3. 跑 14 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
+#   3. 跑 18 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
 #      S13 为第二十一窗口新增: 带后缀/CSV 占位身份拦截 + 合法型号防误杀。
+#      S15 为第二十三窗口新增: <unknown>/undefined/notfound/invalid/PCI BDF/(empty)
+#      占位身份拦截 + 合法型号防误杀 (S15d 正向哨兵)。
 #   4. 两条静态守卫 (与黑盒场景正交, 不执行生产脚本): S12 钉 hardware job
 #      跨命令退出码不吞码; S14 钉两脚本闸门函数代码不漂移 (第二十二窗口)。
 #      S14 的理由: 两脚本的 identity_is_placeholder / gpu_identity /
@@ -208,6 +210,21 @@ for script in gpu-track-audit.sh bench-present-4k.sh; do
   #     不得被前缀通配误判为占位而拒绝真硬件 —— 否则硬件 runner 全被挡, 闸门形同虚设。
   run_case "$script" gate "S13c_合法型号不误杀" 0 "true" "true" "hardware" "NVIDIA A100, 80GB HBM2e" "Intel(R) UHD Graphics 770 (ADL)" \
            "GATE_PASSED:$script" "闸门 A;闸门 B;::warning::"
+  # S15 更多真实占位形态 fail-open (第二十三窗口): S10/S11 堵裸占位串、S13 堵带后缀/
+  #     CSV 形态, 但 identity_is_placeholder 的前缀表仍漏掉若干驱动/容器异常的
+  #     真实返回形态 —— <unknown>(PowerShell/XML 化包裹) / undefined(探针未定义值)
+  #     / not found(去空格 notfound) / invalid(无效值) / 0000:00:00.0(lspci -D
+  #     空域 PCI BDF) / (empty)(空值)。这些串以当前通配表不覆盖的字符开头, 旧实现
+  #     误判为有效身份, 闸门 A 放行 —— 伪身份数字披全绿闸门出库, 违背溯源公理。
+  #     后端给 hardware 单钉闸门 A; S15d 合法型号正向哨兵防误杀真硬件。
+  run_case "$script" gate "S15a_尖括号与undefined占位拦截" 1 "true" "true" "hardware" "<unknown>" "undefined" \
+           "闸门 A" "GATE_PASSED"
+  run_case "$script" gate "S15b_notfound与invalid占位拦截" 1 "true" "true" "hardware" "not found" "invalid" \
+           "闸门 A" "GATE_PASSED"
+  run_case "$script" gate "S15c_PCIBDF与empty占位拦截" 1 "true" "true" "hardware" "0000:00:00.0" "(empty)" \
+           "闸门 A" "GATE_PASSED"
+  run_case "$script" gate "S15d_合法型号不误杀" 0 "true" "true" "hardware" "NVIDIA A100-SXM4-40GB" "AMD Radeon RX 7900 XTX" \
+           "GATE_PASSED:$script" "闸门 A;闸门 B;::warning::"
 done
 
 # ---- S12 workflow 静态守卫 (2026-12-14 第二十窗口): 把「可信数字 job」的
@@ -334,5 +351,5 @@ if [[ "$FAIL" -gt 0 ]]; then
   echo "::error::硬件可信口径闸门回归 $FAIL 场景失败 —— 闸门语义可能被改坏, 修好再合"
   exit 1
 fi
-echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因 / 非空占位身份识别 (N/A / 小写 unknown / null / 0x0000) / 带后缀与 CSV 占位身份识别 (S13, 含合法型号防误杀) / hardware job 退出码不吞码 (S12) / 两脚本闸门函数跨脚本同源防漂移 (S14, 含变异自证)。"
+echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因 / 非空占位身份识别 (N/A / 小写 unknown / null / 0x0000) / 带后缀与 CSV 占位身份识别 (S13, 含合法型号防误杀) / 真实异常占位形态识别 (S15: <unknown>/undefined/notfound/invalid/PCI BDF/(empty), 含合法型号防误杀) / hardware job 退出码不吞码 (S12) / 两脚本闸门函数跨脚本同源防漂移 (S14, 含变异自证)。"
 exit 0
