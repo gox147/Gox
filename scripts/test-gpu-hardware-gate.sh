@@ -19,6 +19,12 @@
 #        -env  模式: 环境头块后插 `cat <report>; exit 0` —— 断言环境头口径文本;
 #   3. 跑 14 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
 #      S13 为第二十一窗口新增: 带后缀/CSV 占位身份拦截 + 合法型号防误杀。
+#   4. 两条静态守卫 (与黑盒场景正交, 不执行生产脚本): S12 钉 hardware job
+#      跨命令退出码不吞码; S14 钉两脚本闸门函数代码不漂移 (第二十二窗口)。
+#      S14 的理由: 两脚本的 identity_is_placeholder / gpu_identity /
+#      gpu_backend_kind 是逐字复制的双份, 过去每堵一次 fail-open 都靠人工
+#      同步两处 —— S1~S13 各自只测单脚本内部语义, 抓不到「改一处忘一处」
+#      的跨脚本漂移 (一份拦住伪身份、另一份仍放行)。S14 从代码层钉死同源。
 #
 #   闸门逻辑与「机器有没有显卡」无关 (输入全由 shim 合成), 因此本测试在无 GPU
 #   的 CI/沙箱上照样覆盖真实闸门代码。它不产出、不校验任何 GPU 性能数字 ——
@@ -264,11 +270,69 @@ print('  PASS  S12_workflow退出码守卫 (hardware step: set -e + 双脚本顺
 PY
 if [[ $? -eq 0 ]]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); fi
 
+# ---- S14 闸门函数跨脚本防漂移静态守卫 (2026-12-14 第二十二窗口):
+#      两个生产脚本的 identity_is_placeholder / gpu_identity / gpu_backend_kind
+#      是逐字复制的双份; S1~S13 只测单脚本内部语义, 抓不到「改一处忘一处」的漂移
+#      (一份拦住伪身份、另一份仍放行)。这里直接对两脚本原文做同源比对 (去注释/
+#      空行后逐行相等), 并做变异自证: 若比对器对人为篡改不敏感, 守卫自身判失败。
+#      只读原文、不执行生产脚本、不碰硬件, 与 S1~S13 黑盒场景正交。 ----
+python3 - "$REPO/scripts/gpu-track-audit.sh" "$REPO/scripts/bench-present-4k.sh" <<'PY'
+import sys
+
+def extract(text):
+    lines = text.splitlines()
+    # 三函数在两脚本中连续出现; 以函数定义行为锚点, 以 gpu_backend_kind 函数体
+    # 的行首 '}' 为终点。锚点缺失/重复即抛错, 绝不静默放过 (跳过即失效)。
+    starts = [i for i, l in enumerate(lines) if l.startswith('identity_is_placeholder()')]
+    if len(starts) != 1:
+        raise AssertionError(f'identity_is_placeholder 锚点不唯一: {len(starts)}')
+    g = [i for i, l in enumerate(lines) if l.startswith('gpu_backend_kind()')]
+    if len(g) != 1:
+        raise AssertionError(f'gpu_backend_kind 锚点不唯一: {len(g)}')
+    end = next((i for i in range(g[0], len(lines)) if lines[i] == '}'), None)
+    if end is None:
+        raise AssertionError('gpu_backend_kind 函数体未闭合')
+    kept = []
+    for l in lines[starts[0]:end + 1]:
+        s = l.strip()
+        if s and not s.startswith('#'):
+            kept.append(s)
+    return kept
+
+audit = open(sys.argv[1], encoding='utf-8').read()
+bench = open(sys.argv[2], encoding='utf-8').read()
+a, b = extract(audit), extract(bench)
+
+# 变异自证: 篡改 bench 函数体一处, 抽取+比对链路必须检出不等 (否则守卫是摆设)。
+mutant = bench.replace('  local out\n  out=$(go test',
+                       '  local out\n  local tampered=1\n  out=$(go test', 1)
+if mutant == bench:
+    print('  FAIL  S14_闸门函数防漂移守卫 : 变异自证无法注入篡改点(锚点已变, 请同步守卫)')
+    sys.exit(1)
+try:
+    m = extract(mutant)
+except AssertionError as e:
+    print(f'  FAIL  S14_闸门函数防漂移守卫 : 变异自证抽取失败 {e}')
+    sys.exit(1)
+if m == a:
+    print('  FAIL  S14_闸门函数防漂移守卫 : 变异自证失败(比对器对篡改不敏感)')
+    sys.exit(1)
+
+if a != b:
+    import difflib
+    print(f'  FAIL  S14_闸门函数防漂移守卫 : 两脚本闸门代码已漂移 (audit={len(a)}行 bench={len(b)}行)')
+    for line in list(difflib.unified_diff(a, b, 'gpu-track-audit.sh', 'bench-present-4k.sh', lineterm=''))[:40]:
+        print('        ' + line)
+    sys.exit(1)
+print(f'  PASS  S14_闸门函数防漂移守卫 (三函数逐行同源, 各 {len(a)} 行; 变异自证通过)')
+PY
+if [[ $? -eq 0 ]]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); fi
+
 echo "============================================================"
 echo "结果: PASS=$PASS FAIL=$FAIL"
 if [[ "$FAIL" -gt 0 ]]; then
   echo "::error::硬件可信口径闸门回归 $FAIL 场景失败 —— 闸门语义可能被改坏, 修好再合"
   exit 1
 fi
-echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因 / 非空占位身份识别 (N/A / 小写 unknown / null / 0x0000) / 带后缀与 CSV 占位身份识别 (S13, 含合法型号防误杀)。"
+echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因 / 非空占位身份识别 (N/A / 小写 unknown / null / 0x0000) / 带后缀与 CSV 占位身份识别 (S13, 含合法型号防误杀) / hardware job 退出码不吞码 (S12) / 两脚本闸门函数跨脚本同源防漂移 (S14, 含变异自证)。"
 exit 0
