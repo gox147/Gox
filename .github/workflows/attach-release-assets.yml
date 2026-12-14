@@ -1,0 +1,95 @@
+# 一次性辅助工作流：为已发布的 tag 补挂 macOS darwin 产物（universal + 双单架构）。
+# 背景：v0.34.0 由 tag push 触发发布（发布成功），但 release.yml 的 universal 作业
+#   条件限定 `github.event_name == 'push' && refs/heads/main`，tag 触发的 run 不满足，
+#   导致 Release 建出来了却没有 Assets。本工作流复刻 universal 作业的编译/合并/冒烟
+#   步骤并补挂资产；签名步骤与主流程一致 —— 有材料才签，没有就跳过（产物可用，
+#   只是未公证）。
+name: attach-release-assets
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要补挂资产的 Release tag，如 v0.34.0"
+        required: true
+permissions:
+  contents: write
+jobs:
+  attach:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag }}
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: 交叉编译 darwin 两个架构
+        run: |
+          set -euo pipefail
+          mkdir -p dist/universal
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 \
+            go build -trimpath -ldflags "-s -w" -o dist/universal/gox-darwin-amd64 ./cmd/gox
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 \
+            go build -trimpath -ldflags "-s -w" -o dist/universal/gox-darwin-arm64 ./cmd/gox
+          ls -lh dist/universal/
+
+      - name: lipo 合并 universal
+        run: |
+          set -euo pipefail
+          lipo -create \
+            -arch x86_64 dist/universal/gox-darwin-amd64 \
+            -arch arm64 dist/universal/gox-darwin-arm64 \
+            -output dist/universal/gox-darwin-universal
+          lipo -info dist/universal/gox-darwin-universal
+
+      - name: 探测 macOS 签名材料
+        id: macos-cred
+        env:
+          HAS_MACOS_CERT: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+          HAS_APPLE_API: ${{ secrets.APPLE_API_KEY != '' && secrets.APPLE_API_ISSUER != '' && secrets.APPLE_API_KEY_CONTENT != '' }}
+        run: bash scripts/check-signing-creds.sh macos
+
+      - name: macOS 签名与公证（Release Assets 的 darwin 产物）
+        if: steps.macos-cred.outputs.enabled == 'true'
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+        run: |
+          set -euo pipefail
+          bash scripts/sign-macos.sh \
+            dist/universal/gox-darwin-universal \
+            dist/universal/gox-darwin-amd64 \
+            dist/universal/gox-darwin-arm64
+
+      - name: 冒烟（当场执行 arm64 slice）
+        run: |
+          set -euo pipefail
+          VERSION="$(cat cmd/gox/main.go | sed -n 's/.*const version = "\([^"]*\)".*/\1/p')"
+          OUT=$(dist/universal/gox-darwin-universal version)
+          echo "$OUT"
+          FIRST=$(printf '%s\n' "$OUT" | head -1)
+          [ "$FIRST" = "gox $VERSION" ] || {
+            echo "::error::universal 产物版本输出首行「$FIRST」与发版版本 gox $VERSION 不一致；完整输出：$OUT"
+            exit 1
+          }
+
+      - name: 上传 Release Assets（universal + 单 arch 两个）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag }}"
+          gh release upload "$TAG" \
+            dist/universal/gox-darwin-universal \
+            dist/universal/gox-darwin-amd64 \
+            dist/universal/gox-darwin-arm64 \
+            --clobber
+          gh release view "$TAG" --json assets \
+            -q '.assets[].name' | sed 's/^/已上传: /'
