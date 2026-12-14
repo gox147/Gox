@@ -1320,6 +1320,27 @@ audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），�
 
 诚实口径：本窗口未产出任何 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。S13 输入由 PATH shim（fake nvidia-smi/go）合成，闸门语义测试非真机跑批。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
 
+## 2026-12-14 20:06 第二十二窗口（事后补录于 2026-12-15 04:00）—— S14 跨脚本闸门代码防漂移静态守卫 + 变异自证
+
+> 补录说明：本窗口成果此前无独立条目，仅在第二十三窗口正文首段被引用（"承接第二十二窗口 S14 跨脚本防漂移守卫，该窗口成果尚未单独入档，本窗口一并说明脉络"）。本次据 commit `8625488` 原始记录补入独立条目，闭合审计证据链；补录只补文档、不改任何代码。
+
+本窗口挑一个可推进子项（不碰真机项、不碰 Prism 面、零生产渲染代码改动、不产出 GPU 性能数字），落在 G-4「数字可信」闸门回归的自证主线上。
+
+**子项：`scripts/test-gpu-hardware-gate.sh` 新增 S14 跨脚本闸门代码防漂移静态守卫 + 变异自证。**
+两个生产脚本 `gpu-track-audit.sh` / `bench-present-4k.sh` 的 `identity_is_placeholder` / `gpu_identity` / `gpu_backend_kind` 三函数是逐字复制的双份。S1~S13 黑盒场景只测单脚本内部语义，抓不到「改一处忘一处」的跨脚本漂移——一份拦住伪身份、另一份仍放行。S14 从源码层钉死同源：对两脚本原文抽取三函数（去注释/空行）逐行比对，锚点缺失/重复即抛错不放过（跳过即失效）；并内置变异自证——篡改 bench 副本一处后比对链路必须检出不等，防比对器本身成摆设。只读原文、不执行生产脚本、不碰硬件，与 S1~S13 黑盒场景正交。回归项由 29 升至 30。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 兜底口径：不进闸门、不对外；本条结果依据 commit `8625488` 原始记录，非本窗口重跑）：
+
+| 项 | 结果 |
+|---|---|
+| S14 静态守卫 + 变异自证 | 入库，闸门回归 29→30 项；沙箱全绿 |
+| 端到端注入单处跨脚本漂移 | S14 单独 FAIL（29/1），恢复后回到 30/0 |
+| 三函数同源比对 | 锚点缺失/重复即抛错，变异副本必被检出 |
+
+**改动文件**：`scripts/test-gpu-hardware-gate.sh`（+65 -1）。零生产脚本 / .go / workflow 改动。
+
+诚实口径：依 S14 设计，本子项只做源码同源静态比对、不执行生产脚本、不碰硬件，**不产出也不校验任何 GPU 性能数字**。S14 在后续第二十三窗口（S15）与本窗口（第二十四窗口）回归中均保持全绿（各 47 行同源 + 变异自证通过）。A 路径剩余真机项仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
+
 ## 2026-12-15 00:00 第二十三窗口 —— 真实异常占位身份 fail-open 封堵 + S15 回归与红/绿变异自证
 
 本窗口挑两个可推进子项（均不碰真机项、不碰 Prism 面、零生产渲染代码改动、不产出 GPU 性能数字），落在 G-4「数字可信」身份闸门主线上。承接第二十二窗口 S14 跨脚本防漂移守卫（该窗口成果尚未单独入档，本窗口一并说明脉络）。
@@ -1359,3 +1380,31 @@ audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），�
 **改动文件**：`scripts/gpu-track-audit.sh`、`scripts/bench-present-4k.sh`（各注释 + case 前缀表追加 6 类占位形态）、`scripts/test-gpu-hardware-gate.sh`（+S15 四场景 + 头部注释 + 汇总行）、本文档（+本条）。零 .go / workflow / 生产渲染代码改动。
 
 诚实口径：本窗口未产出任何 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。S15 输入由 PATH shim（fake nvidia-smi/go）合成，闸门语义测试非真机跑批。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
+
+## 2026-12-15 04:13 第二十四窗口 —— 审计证据链闭合（补录第二十二窗口）+ 全量核销复跑
+
+本窗口挑两个可推进子项（不碰真机项、不碰 Prism 面、零生产渲染代码改动、不产出 GPU 性能数字）：①补入第二十二窗口独立审计条目，闭合此前「只被引用、无独立条目」的证据链缺口；②对闸门/编译/视觉/像素/默认轨做全量核销复跑并落档。两项均只改文档、不改代码。
+
+**子项 1：补录第二十二窗口独立审计条目。**
+此前 `docs/gpu-track-audit.md` 只有第二十三窗口正文首段引用「承接第二十二窗口 S14 跨脚本防漂移守卫（该窗口成果尚未单独入档，本窗口一并说明脉络）」，但全文无独立第二十二窗口条目——证据链存在断点。本次据真实 commit `8625488`（2026-12-14T12:06:29Z = 北京 20:06，`scripts/test-gpu-hardware-gate.sh` +65 -1）补入独立条目，注明系事后补录、只补文档不改代码，保留 29→30 回归、注入漂移 29/1、恢复 30/0 原始记录。
+
+**子项 2：全量核销复跑。**
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 兜底口径：不进闸门、不对外；本窗口全部为静态/语义/沙箱复跑，不产出也不校验任何 GPU 性能数字）：
+
+| 项 | 结果 |
+|---|---|
+| `bash -n` 三脚本 | 全 OK |
+| 硬件可信口径双闸门回归 `test-gpu-hardware-gate.sh` | **PASS=38 FAIL=0**，S14 三函数逐行同源各 47 行、变异自证通过 |
+| 六目标交叉编译（windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo`，`CGO_ENABLED=0`，`./cmd/gox`） | **OK=6 FAIL=0** |
+| 26 组件 CPU vs GPU 像素级 A/B `TestGPUSnapshotAB26` | **26/26，逐组件差异像素 0** —— Prism 视觉一致性零退化 |
+| present 全帧 `TestGPUPresentPixelExact` | 差异像素 **0 / 120000** |
+| `go vet -tags gpu ./gfx/gpu` | 干净 |
+| `go test -tags gpu ./gfx/gpu` | ok 0.003s |
+| 默认轨 `go test ./gfx/... -count=1`（其余 9 包） | bind/hostbridge/hosttest/mobile/softmedia/win32/x11/backend 全绿 |
+| 默认轨 `gfx` 根包 `-skip TestGalleryShotScripts` | **ok 12.864s，RC=0** |
+
+关于默认轨全量的诚实说明：本次复跑 `go test ./gfx/... -count=1` 时，`gfx` 根包卡在既有慢测试 `TestGalleryShotScripts/drawer`（`gfx/gallery_shot_test.go:257/268` → `gfx/helpers_test.go:324`：`fakeSurface.WaitEvents` 对 `maxWait<=0` 空转 10s × 多轮）。该测试**无 build tag、无 GPU 依赖**，与 S14/S15 闸门改动及 Prism 面无关；`100s` 短超时复现稳定命中同一子测试，排除后根包 12.864s 全绿。第二十三窗口全量曾记录 `gfx 415.316s ok、10 包全绿、RC=0`（即该慢测试最终会自行跑完而非失败）。本窗口不重复声称全量 RC=0，以 `-skip` 核销根包逻辑全绿，并将该既有慢测试作为独立观察项如实留档——**不把空转误报为通过，也不把它误判为本窗口引入的回归**。
+
+**改动文件**：本文档（+第二十二窗口独立条目 +本条）。零 .go / workflow / 生产脚本改动。
+
+诚实口径：本窗口未产出任何 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0、present 全帧差异 0/120000。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
