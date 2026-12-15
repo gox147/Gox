@@ -5328,3 +5328,139 @@ worker 两轮）。
 > 对外口径纪律（rrIdLN）：本批数字是 Worker 建域路径 A/B，不构成跨引擎
 > 性能声明；引用任何 node/bun 对比数字必须附「纯解释器 vs JIT」免责说明
 > （gox 为纯解释器，node/bun/V8 为 JIT，同类基线是 goja）。
+
+### 12.46 T3-4 第三十七批：INC_LOCAL 五连合成转默认开启 + DeclareGlobal 负缓存投毒真 bug 修复（2026-12-15 夜批）
+
+§12.37.6 / §12.39.5 靶子的正面推进。**结论先行：`i++`/`i--` 的五连
+`LOAD;DUP;INC|DEC;STORE|STORE_LEXICAL(同槽);POP` 合成（INC_LOCAL 超指令）
+三热点负载全部正向且过 5% 纪律线，旋钮已转默认开启**；顺带抓出并修复一个
+T2-4 IC 引入的语义真 bug（let/const 顶层声明被 not-found 负缓存投毒）。
+另：§12.37.6-2 的 CONST+DUP 候选被静态普查证伪（编译器根本不产出该形态）。
+
+#### 12.46.0 静态普查先于动手（§12.40.2 纪律的落地）
+
+新增 `tools/pairprobe`：扫描主程序 + 常量池全部函数体, 统计三类配对的
+静态位点数。动手前先换算收益上限：
+
+| 负载 | pairs(INC_LOCAL) | pairs(CONST+DUP) | pairs(STORE+POP) | DUP 份额（执行） |
+|---|---:|---:|---:|---:|
+| props_hot | 2 | **0** | 4 | 3.16% |
+| calls_hot | 2 | **0** | 2 | 4.69% |
+| fib28 | 1 | **0** | 1 | 0.66% |
+
+- **CONST+DUP 恒为 0**：§12.37.6-2 "IsPairedConstLoad 已按同形态写好" 的
+  候选被证伪 —— 第三十六批的死值对消除已把 `CONST;DUP;STORE;POP` 拆掉，
+  其余 DUP 全部来自 `i++` 的 LOAD;DUP;INC 形态。IsPairedConstLoad 保留作
+  诊断哨兵，不再立项。
+- INC_LOCAL 收益上限：props_hot 6.3M 次迭代 × 省 4 次分派 ≈ −12% 指令数；
+  calls_hot ≈ −16%；fib28（10 万次外层循环）≈ −2.6%。
+
+#### 12.46.1 真 bug：顶层 let/const 声明被 not-found 负缓存投毒（先红后绿）
+
+闸门语料 ⑭（函数内 TDZ `y++`）跑出疑似现象后做最小矩阵定位：**任何在
+`let/const` 顶层声明之前发生过的 not-found 读，都会把 (名字, false) 钉进
+T2-4 的全局读取 version-IC**；而 `runtime.DeclareGlobal`（OP_DECLARE /
+OP_DECLARE_CONST / OP_DECLARE_FUNC 的落点）**刻意不 bump 整体 version**
+（旧注释自述"保持 T2-4 全局 IC 的既有失效行为不变"）—— 声明不失效负
+条目，此后同名读**全 VM 生命周期都 ReferenceError**：
+
+```js
+function w() { try { return y; } catch (e) { return e.constructor.name; } }
+console.log(w());   // ReferenceError —— not-found 入 IC
+let y = 2;
+console.log(w());   // 修复前：仍是 ReferenceError（同调用点两次复现）
+console.log(y);     // 修复前：主帧读取也失败
+```
+
+- 闸门 `vm/global_declare_ic_gate_test.go`（6 场景：同调用点 / 跨调用点 /
+  const 路径 / 循环重填 / var 对照 / TDZ 区分）修复前 **4 红**（本批实测
+  留痕），修复后全绿。
+- 修复：`DeclareGlobal` 补 `bumpVersion()` —— 绑定集合成员变化属于
+  version 的失效契约（ Declare/DeclareLazy/DeclareImplicit/delete 全量
+  对齐，本批审计确认全文件仅此一处漏配套）。
+- T2-4 之前每次读走活查询，不存在此 bug —— **IC 引入时的潜伏回归**。
+
+#### 12.46.2 INC_LOCAL 三次迭代（闸门先行，第一次迭代被自己的 A/B 打回）
+
+- **闸门先行（3a5fd6f）**：superinsn 闸门语料 ⑪~⑰（var 循环 / let 递减
+  +逐轮闭包 / BigInt / 函数内 TDZ / 非数值 ToNumeric / 后缀结果被消费 /
+  跨槽 `j=i++` 必须拒绝）+ `incMutantForTest` 变异自检（INC 故意反向，
+  parity 必须判红）。变异语料的循环计数器用 `i += 1` 驱动 —— 用 `i++`
+  自身时变异即死循环，本批实际踩过。
+- **第一迭代（3a31fa3）**：`bytecode.IsIncLocalShape`（同槽位硬判据 +
+  DUP/POP 无 operand + **跳转落点整窗口**检查）+ `vm/inclocal.go` 逐字段
+  复刻（权威读 SharedCells / TDZ / ToNumeric+BigInt / 写回四步 /
+  lastPopped）。A/B：calls_hot **−16.6%/−19.1%**（32/32）、fib28 **−5.67%**
+  （30/30），但 **props_hot −4%（反方向）** —— 每条 OP_LOAD 直调
+  IsIncLocalShape（12.6M 次/run）+ 命中后每迭代重付 O(函数体) 跳转扫描
+  （6M × ~400B ≈ 2.4GB/run），把 −12% 指令数的收益吃穿。
+- **第二迭代（e6ff423）**：快速拒绝（先比一条 DUP 字节）+ 逐帧缓存
+  `incLocalVerdictAt`（字节码帧内不可变 ⇒ 判定每 PC 只算一次）。本迭代
+  踩了两颗雷并被闸门钉住：off-by-one 把 `i--` 判成 +1（语料 ⑫ 死循环
+  暴露）；帧池化复用跨函数 PC 投毒（`TestFramePoolIncShapeCacheNotPoisonedAcrossReuse`
+  钉住，recycle 清单补 `incShape=nil`）。
+- **第三迭代（59df165）**：旋钮转默认开启（`GOX_SUPERINSN=0` 显式关闭）。
+
+#### 12.46.3 确定性指令数与 A/B（两侧干净树带 vcs 戳；绑核 taskset -c 1；>1s 负载双向角色对调）
+
+opcost 确定性口径（props_hot）：总指令 208.8M → **183.6M（−12.07%）**，
+DUP 6.6M→0、INC 6.3M→0、POP 18.6M→12.3M。
+
+| 负载 | 方向1 (off→on) | 方向2（角色对调） | 胜负 | 判定 |
+|---|---:|---:|---|---|
+| props_hot（n=10/向） | **−9.13%** | **−11.05%** | on 39/40 | **达标**（绑核噪声底 ±1.2% 的 8 倍） |
+| calls_hot（n=8/向） | **−9.10%** | **−8.57%** | on 32/32 | **达标** |
+| fib28（ab_alternate 30 轮） | **−2.85%** | — | on 30/30 | 真实（胜轮满贯） |
+
+第一迭代的 calls_hot −16.6% 与第二迭代 −9.1% 不可互比（两轮 host 漂移：
+calls_hot 基线中位 1663→1302ms），**引用一律以第二迭代数字为准**。
+
+#### 12.46.4 冷启动账与正式对比口径（bench-compare --runs 5，默认开启形态）
+
+- `gox version` 交错 60 轮 × 2 遍：+3.47%（24/60）/ **+0.18%（30/60）**
+  —— 判读为噪声，无一致性回归。startup_idle 60 轮：+1.4%（24/60），
+  噪声底（±1.1~2%）内。incShape 字段为惰性 map（不含 i++ 形态的帧零开销），
+  `gox version` 不含任何 i++ 位点。
+- 正式对比（`scripts/bench-compare.sh --runs 5`，2026-12-15）：
+
+| 栈 | 启动 (ms) | fib28+10万次调用 (ms) | 1万次定时器 (ms) | RSS (KB) |
+|---|---:|---:|---:|---:|
+| gox @59df165 | 4 | 136 | 142 | 16800 |
+| node (v22) | 23 | 27 | 132 | 46500 |
+| goja | 3 | 131 | 113 | 7424 |
+
+- **goja 判据（T3-4 总验收）**：gox/goja = 136/131 = **1.04 ≤ 1.25 ✓**
+  （历史最好：§12.42 记 1.05、§12.39.3 记 1.06）。
+- **node 红线（≤3×）**：136/27 = **5.04×，未达**（§12.39.3 记 5.27×、
+  §12.42 记 4.89×，同量级漂移）。结论不变：fib28 的 LOAD+CONST 取指路径
+  已证伪三条候选，3× 红线只能靠寄存器化 + 非 interface 值表示重写
+  （§3.4.3，预估 2~3 周），不是一个夜间批次的靶子。本批把 fib28 再挪近 ~2%。
+- **对外口径纪律（rrIdLN）**：引用上表 node 数字必须附免责说明 ——
+  "gox 为纯解释器，node/bun/V8 为 JIT；对比反映解释器与 JIT 的固有差距，
+  同类基线是 goja（gox 1.04×，≤1.25 达标）"。
+
+#### 12.46.5 复现
+
+```bash
+# 闸门（含帧池投毒回归）
+go test ./vm/ -run 'TestSuperInsn|TestGlobalDeclare|TestFramePoolIncShape' -count=1 -v
+go test ./bytecode/ ./vm/ ./runtime/ ./object/ ./compiler/ ./stdlib/ ./internal/worker/ -count=1
+# 确定性指令数
+go build -tags opcost -trimpath -ldflags="-buildid=" -o /tmp/gox-opc ./cmd/gox
+GOX_OPCODE_PROFILE=1 /tmp/gox-opc scripts/bench/props_hot.js 2>&1 >/dev/null | grep -E "total|DUP|INC |POP "
+# 静态普查
+go run ./tools/pairprobe scripts/bench/props_hot.js
+# A/B（GOX_SUPERINSN=0 关 / 默认开，两侧干净树带 vcs 戳）
+taskset -c 1 python3 scripts/bench/ab_swapped.py scripts/bench/props_hot.js <关> <开> inc37 10
+taskset -c 1 python3 scripts/bench/ab_alternate.py --rounds 30 --label inc37-fib <关> <开>
+# 正式对比
+./scripts/bench-compare.sh --runs 5 --out bench-results/t3-4-batch37-20261215
+```
+
+原始数据：`bench-results/t3-4-batch37-20261215/`（bench-compare 正式口径 +
+goja 侧二进制）与 /tmp/abpa-inc37-*.json（各迭代 A/B 样张）。
+
+> 对外口径纪律（rrIdLN）：引用本批数字必须附免责说明 —— "gox 为纯解释器，
+> node/bun/V8 为 JIT；对比反映解释器与 JIT 的固有差距，同类基线是 goja
+> （gox 1.04×，≤1.25 达标）"。INC_LOCAL 的 A/B 数字是引擎内部优化收益，
+> 不构成跨引擎性能声明。
