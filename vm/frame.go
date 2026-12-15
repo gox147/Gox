@@ -51,15 +51,16 @@ func (f *Frame) cellFloor(slot int) int {
 //   - Constants: 常量池引用 (所有帧共享同一个)
 //   - ModifiedSlots: 本帧中修改过的 slot 集合 (用于 popFrame 时向上一帧传播闭包变量修改)
 //   - CreatedClosures: 在本帧中创建的闭包列表 (用于 OP_STORE 时向子闭包传播外层变量修改)
-type Frame struct {	Instructions    bytecode.Instructions
-	PC              int
-	Locals          []object.Value
-	Closure         *object.Closure
+type Frame struct {
+	Instructions bytecode.Instructions
+	PC           int
+	Locals       []object.Value
+	Closure      *object.Closure
 	// This 是本帧**生效**的 this 绑定 (已按 sloppy 规则归一)。callClosure 在
 	// 装配帧时写入: 箭头帧取其词法捕获的 this, 非箭头帧把 undefined/null 归一
 	// 为 globalThis。主帧 (frame.Closure == nil) 保持 nil, 由 OP_THIS 按
 	// script/module 决定取值。与 Closure.This (创建时携带的原始绑定) 区分开。
-	This            object.Value
+	This object.Value
 	// NewTarget 是本帧的 `new.target` 绑定 (构造目标)。callClosure 装配帧时:
 	//   - 构造调用 (OP_NEW): 写被 new 的构造器;
 	//   - super() 调用 (OP_NEW_TARGET_MARK 传递): 写调用者帧的 NewTarget
@@ -82,9 +83,9 @@ type Frame struct {	Instructions    bytecode.Instructions
 	// 现模型: 迭代边界携带 sealFrom (块作用域内首个新槽位), 只把该边界之后的
 	// 写入视为"新 cell"; 边界之前的 slot (< sealFrom) 视为共享, 照常传播给
 	// 全部已创建闭包。Epoch 每过一次边界 +1; 闭包记录创建时的 Epoch。
-	Epoch     int          // 已执行的迭代边界次数
-	SealMarks []sealMark   // 各边界的 (sealFrom → 过界后的 Epoch), 按 sealFrom 去重取最新
-	StackBase       int               // 进入本帧时栈高度 (返回时截断到此处)
+	Epoch     int        // 已执行的迭代边界次数
+	SealMarks []sealMark // 各边界的 (sealFrom → 过界后的 Epoch), 按 sealFrom 去重取最新
+	StackBase int        // 进入本帧时栈高度 (返回时截断到此处)
 
 	// PendingGen 非 nil 表示本帧是生成器/异步生成器的"形参前导帧":
 	// 帧内指令只覆盖形参绑定前导段 [0, StopPC)。执行到 PC >= StopPC 时
