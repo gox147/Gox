@@ -81,6 +81,12 @@ func ContainsJumpTarget(ins Instructions, offset int) bool {
 // IsPairedConstLoad 报告 ins 在 offset 处是否是一条 CONST, 且紧邻 (offset+3)
 // 是一条 DUP (即"加载常量后立刻复制", 循环体里最常见的搬运形态)。
 // 仅作为诊断与后续批次使用, 语义同 IsPairedStorePop。
+//
+// 第三十七批静态普查结论 (tools/pairprobe, 三条热点负载 + 常见语法形态
+// 语料): 本仓编译器**不产出** CONST+DUP 相邻形态 —— 第三十六批的死值对
+// 消除已把 `CONST;DUP;STORE;POP` 拆掉, 其余 DUP 全部来自 `i++` 的
+// LOAD;DUP;INC 形态。此判定保留作诊断, 不再是优化靶子 (见
+// docs/performance.md §12.46)。
 func IsPairedConstLoad(ins Instructions, offset int) bool {
 	if offset < 0 || offset+2*InstructionSize > len(ins) {
 		return false
@@ -92,6 +98,80 @@ func IsPairedConstLoad(ins Instructions, offset int) bool {
 		return false
 	}
 	return !ContainsJumpTarget(ins, offset+InstructionSize)
+}
+
+// IsIncLocalShape 报告 ins 在 offset 处是否是 `i++` / `i--` (语句级后缀
+// 自增, 表达式结果被语句级 POP 丢弃) 的五连形态:
+//
+//	LOAD slot; DUP; INC|DEC; STORE|STORE_LEXICAL(同 slot); POP
+//
+// 这是 POP/DUP 份额里最热的固定形态 (props_hot/calls_hot 每循环迭代 5 条
+// 指令、5 次分派), 合成后只剩 1 次分派。三条硬判据:
+//
+//  1. LOAD 与 STORE/STORE_LEXICAL 必须**同槽位** —— `j = i++` (跨槽) 的
+//     语义是"j 得旧值+1、i 不变后的新值"…… 不对: j 得 i+1, i 得新值,
+//     逐条执行不可由 INC_LOCAL(i) 替代, 槽位不同一律拒绝;
+//  2. POP 不是任何跳转的落点 (ContainsJumpTarget, 与配对 POP 同款保守);
+//  3. const 本地绑定编译到独立的 STORE_CONST/STORE_CONST_GUARD, 不会
+//     撞进本形态 —— const++ 的 TypeError 语义天然安全。
+//
+// TDZ / BigInt / ToNumeric / 闭包传播语义由 VM 侧合成体复刻 (与 OP_LOAD、
+// OP_STORE、OP_STORE_LEXICAL 逐字段一致), 不由本判定回答。
+func IsIncLocalShape(ins Instructions, offset int) bool {
+	if offset < 0 || offset+5*InstructionSize > len(ins) {
+		return false
+	}
+	sz := InstructionSize
+	op := func(k int) Opcode { return Opcode(ins[offset+k*sz]) }
+	if op(0) != OP_LOAD || op(1) != OP_DUP {
+		return false
+	}
+	if op(2) != OP_INC && op(2) != OP_DEC {
+		return false
+	}
+	switch op(3) {
+	case OP_STORE, OP_STORE_LEXICAL:
+	default:
+		return false
+	}
+	if op(4) != OP_POP {
+		return false
+	}
+	// DUP 与 POP 无操作数 (防未来带 operand 的变体误配)
+	if ins[offset+1*sz+1] != 0 || ins[offset+1*sz+2] != 0 ||
+		ins[offset+4*sz+1] != 0 || ins[offset+4*sz+2] != 0 {
+		return false
+	}
+	slot := int(uint16(ins[offset+1])<<8 | uint16(ins[offset+2]))
+	stSlot := int(uint16(ins[offset+3*sz+1])<<8 | uint16(ins[offset+3*sz+2]))
+	if stSlot != slot {
+		return false
+	}
+	// 跳转落点检查: 合成吃掉 [offset+sz, offset+4*sz] 的四条指令, 任何
+	// 跳转只要落进这个窗口 (不只是落点上) 都必须保守拒绝 —— 逐条执行时
+	// 跳到窗口内会从落点继续跑剩余指令, 合成后这些指令不存在了, 栈平衡
+	// 与语义都会漂。单遍扫描 (与 ContainsJumpTarget 同款 O(n)), 判据从
+	// "目标==某一条" 放宽为 "目标落在窗口内"。
+	for pc := 0; pc+InstructionSize <= len(ins); pc += InstructionSize {
+		var target int
+		switch Opcode(ins[pc]) {
+		case OP_JUMP, OP_JUMP_IF_FALSE, OP_JUMP_IF_TRUE, OP_JUMP_IF_NULL,
+			OP_JUMP_IF_NOT_NULL, OP_JUMP_IF_TRUE_POP, OP_LOOP:
+			target = int(uint16(ins[pc+1])<<8 | uint16(ins[pc+2]))
+		default:
+			continue
+		}
+		if target > offset && target <= offset+4*sz {
+			return false
+		}
+	}
+	return true
+}
+
+// IncLocalSlot 返回 IsIncLocalShape 命中的五连所操作的局部槽位。
+// 仅在 IsIncLocalShape 返回 true 时有意义。
+func IncLocalSlot(ins Instructions, offset int) int {
+	return int(uint16(ins[offset+1])<<8 | uint16(ins[offset+2]))
 }
 
 // IsTerminator 报告 op 是否是"无条件离开当前基本块"的指令。用于合成判定:

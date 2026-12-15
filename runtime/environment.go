@@ -314,16 +314,21 @@ func (e *Environment) DeclareGlobal(name string, val object.Value, isConst, isFn
 			return fmt.Errorf("SyntaxError: Identifier '%s' has already been declared", name)
 		}
 	}
-	// 注意: 这里刻意**不 bump 整体 version** (保持 T2-4 全局 IC 的既有失效
-	// 行为不变)。T3-4 的 globalThis memo 只关心 globalThis 这一个名字的
-	// 绑定，noteGlobalThisWrite 已覆盖 (let/const/class 顶层重声明
-	// globalThis 会失效 memo)。
+	// bumpVersion 是必须的, 不是可选项 (第三十七批闸门抓出的真 bug):
+	// T2-4 的全局读取 IC 按 (名字, version) 缓存 val+**found**, 其中
+	// found=false (not-found) 也入缓存 —— 绑定集合**新增成员**而不 bump
+	// version, 声明前的 not-found 读就会在声明之后被永久回放
+	// ("let y 声明后 y 仍 not defined", vm/global_declare_ic_gate_test.go
+	// 钉死)。version 的失效契约是「绑定表的任何可见变化」, 成员增删与
+	// 值覆写同属此列: Declare / DeclareLazy / DeclareImplicit / delete
+	// 均已 bump, 此处补齐。
 	e.store[name] = Binding{
 		Value:     val,
 		IsConst:   isConst,
 		IsLexical: !isFnDecl,
 		IsFnDecl:  isFnDecl,
 	}
+	e.bumpVersion()
 	e.noteGlobalThisWrite(name)
 	e.bumpValueVer()
 	return nil
