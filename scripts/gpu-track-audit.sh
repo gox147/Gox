@@ -56,6 +56,13 @@ identity_is_placeholder() {
   [[ -z "$v" ]] && return 0
   case "${v,,}" in
     unknown*|n/a*|na|null*|\(null\)*|0x0*|\[notsupported\]*|notavailable*|none|-|'<unknown>'*|undefined*|notfound*|invalid*|0000:*|\(empty\)*) return 0 ;;
+    # S16 语义兜底 (本窗口): 驱动/探针异常会返回「完整错误句」而非短占位值 ——
+    #   Failed to initialize NVML: Driver/library version mismatch / No devices were found /
+    #   Error: unable to open display / NVIDIA-SMI has failed because it couldn't ...。
+    #   这些串不以上方占位值开头, 旧表放行。改为 contains 语义词兜底: 真实错误句必含
+    #   failed/unable/no device/error: 之一; 合法型号 (NVIDIA A100 / AMD Radeon /
+    #   Intel UHD / llvmpipe / Mesa) 不含这些词, 不被误杀 (见 S16c 正向哨兵)。
+    *failed*|*unable*|*nodevice*|error:*) return 0 ;;
   esac
   return 1
 }

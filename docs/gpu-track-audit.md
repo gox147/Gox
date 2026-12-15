@@ -1408,3 +1408,41 @@ audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义），�
 **改动文件**：本文档（+第二十二窗口独立条目 +本条）。零 .go / workflow / 生产脚本改动。
 
 诚实口径：本窗口未产出任何 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0、present 全帧差异 0/120000。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
+
+## 2026-12-15 08:00 第二十五窗口 —— 驱动错误句占位身份 fail-open 封堵 + S16 回归与红/绿变异自证
+
+编号说明：远端「第二十四窗口」（674f8b6）系另一任务补录第二十二窗口审计条目，与本窗口工作不同；本 S16 驱动错误句封堵为其后的新推进窗口，编号顺延为第二十五，避免证据链编号混淆。
+
+本窗口挑 1 个可推进子项（不碰真机项、不碰 Prism 面、零生产渲染代码/零 .go/零 workflow 改动、不产出 GPU 性能数字），落在 G-4「数字可信」身份闸门主线上。执行窗口守卫：北京时间 08:04，处于允许窗口 19:00–次日 08:30 内，放行。
+
+**缺口：`identity_is_placeholder()` 只认「短占位值」，漏掉驱动/探针返回的「完整错误句」。**
+第十八窗口堵裸占位（N/A / unknown / (null) / 0x0000 / none），第二十一窗口堵带后缀/CSV，第二十三窗口堵 `<unknown>`/undefined/PCI BDF/(empty) —— 全是「短占位值前缀枚举」。但真实驱动/容器异常时，`gpu_identity()` 的探测链（nvidia-smi / glxinfo / lspci / DRM sysfs）会返回完整诊断句而非短值：
+- `Failed to initialize NVML: Driver/library version mismatch`（nvidia-smi 驱动库不匹配，容器高频）；
+- `No devices were found`（无 GPU 容器）；
+- `Error: unable to open display`（glxinfo 无 DISPLAY）；
+- `NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver`（驱动失联）。
+
+这些串去空格小写后以非占位词开头，旧前缀表放行 → 闸门 A 判「身份采集完整」→ 若 wgpu 恰落 hardware，产物带伪身份披全绿闸门出库，正是用户明令拒绝的「无硬件兜底冒充硬件结论」，违背溯源公理。**实测确认**：补丁前四句全部判为「有效→放行」。
+
+**修复：在 `identity_is_placeholder()` 前缀表后追加一行 contains 语义兜底** `*failed*|*unable*|*nodevice*|error:*`。真实错误句必含其一；合法型号（NVIDIA A100 / AMD Radeon / Intel(R) UHD / llvmpipe / Mesa）不含这些词，不被误杀。两脚本 `gpu-track-audit.sh`、`bench-present-4k.sh` 逐字同步（S14 跨脚本同源守卫要求）。
+
+**回归 S16（3 场景 × 2 脚本）**：S16a 驱动初始化失败句、S16b 探针错误句 → 闸门 A 必拦；S16c 合法型号正向哨兵 → 必放行。后端均给 hardware 单钉闸门 A。
+
+**红/绿闭环变异自证**：补丁前 **PASS=40 / FAIL=4**（S16a/b 两脚本均因闸门 A 未触发而转红，S16c 稳定放行）；补丁后 **44/0 全绿**；临时回退补丁又回 40/4；恢复后 44/0 —— 三态闭环成立，证明 S16 独立钉住该 fail-open 而非被静态守卫顺带发现（临时副本测完即清理，未污染提交）。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 兜底口径：不进闸门、不对外）：
+
+| 项 | 结果 |
+|---|---|
+| `bash -n` 三脚本 | 全 OK |
+| 硬件可信口径双闸门回归 | **44/44 全 PASS**（2 脚本 × 21 场景 + S12 workflow 守卫 + S14 防漂移守卫含变异自证） |
+| 红/绿闭环变异自证 | 补丁前 40/4、补丁后 44/0、再回退 40/4、恢复 44/0 —— 四态闭环成立 |
+| S14 跨脚本防漂移 | 三函数逐行同源，变异自证通过 |
+| 双轨 `go build` / `go vet` gfx | 默认轨 + GPU 轨全 RC=0 / 干净 |
+| `go test -tags gpu ./gfx/gpu/...` | ok，全绿 |
+| 26 组件 CPU vs GPU 像素级 A/B | **26/26 PASS，Prism 视觉一致性零退化**；present 全帧 `TestGPUPresentPixelExact` 差异 0/120000 |
+| 六目标交叉编译 | windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo` 全绿 |
+
+**改动文件**：`scripts/gpu-track-audit.sh`、`scripts/bench-present-4k.sh`（各注释 + case 语义兜底一行）、`scripts/test-gpu-hardware-gate.sh`（+S16 三场景 + 头部注释 + 汇总行）、本文档（+本条）。零 .go / workflow / 生产渲染代码改动。
+
+诚实口径：本窗口未产出任何 GPU 对照性能数字、无生产渲染代码改动、26 组件 A/B 差异像素 0。S16 输入由 PATH shim（fake nvidia-smi/go）合成，闸门语义测试非真机跑批。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
