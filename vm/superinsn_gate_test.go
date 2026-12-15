@@ -179,6 +179,59 @@ let z = 0;
 for (let i = 0; i < 10; i++) { debugger; z++; }
 console.log("z=" + z);
 `},
+
+	// ===== INC_LOCAL 五连配对语料 (第三十七批) =====
+	//
+	// `i++` 编译为 LOAD slot; DUP; INC; STORE_LEXICAL slot; POP —— 五条指令
+	// 每次循环迭代执行一次, 是 POP/DUP 份额里最热的固定形态。旋钮开启后这
+	// 五条会被合成, 下列语料把"合成容易丢掉"的语义逐类钉住。
+
+	// ⑪ var 循环计数 (OP_STORE 路径, 与 let 的 STORE_LEXICAL 写回不同)
+	{"var-loop-inc", `
+var s = 0;
+for (var i = 0; i < 100; i++) { s += i; }
+console.log("s=" + s + " i=" + i);
+`},
+	// ⑫ 递减与每轮闭包捕获: i-- 的 STORE_LEXICAL 写回必须尊重 cellFloor
+	// (更早轮次已定版闭包不许被回溯改写)
+	{"let-dec-closure", `
+const fns = [];
+for (let i = 4; i > 0; i--) { fns.push(() => i); }
+console.log(fns.map(f => f()).join(","));
+`},
+	// ⑬ BigInt 的 ++ (BigInt ± 1n 路径, 不许走 double)
+	{"bigint-inc", `
+let b = 9007199254740993n;
+let s = 0n;
+for (let i = 0; i < 50; i++) { b++; s += b; }
+console.log("s=" + s);
+`},
+	// ⑭ TDZ: 函数体内 ++ 尚未初始化的顶层 let, 每次都必须 ReferenceError
+	{"tdz-inc-in-fn", `
+function w() { try { y++; return "ok"; } catch (e) { return e.constructor.name; } }
+console.log("w=" + w());
+let y = 2;
+console.log("y=" + y);
+`},
+	// ⑮ 非数值操作数的 ++: ToNumeric 语义 (undefined → NaN), 不许崩
+	{"nonnumeric-inc", `
+let u;
+let n = 0;
+for (let i = 0; i < 3; i++) { u++; n += u; }
+console.log("n=" + n);
+`},
+	// ⑯ ++ 的表达式结果被消费 (x = i++ / 链式): 五连形态不成立, 必须逐条执行
+	{"postfix-consumed", `
+let i = 0, x = 0, log = "";
+for (let k = 0; k < 4; k++) { x = i++; log += x + ":" + i + ";"; }
+console.log(log);
+`},
+	// ⑰ j = i++ 形态 (LOAD 与 STORE 槽位不同): 合成判据必须拒绝, 语义照旧
+	{"cross-slot-postfix", `
+let i = 0, j = 100;
+for (let k = 0; k < 3; k++) { j = i++; }
+console.log("j=" + j + " i=" + i);
+`},
 }
 
 // TestSuperInsnSemanticsParity 是本批的验收闸门: 逐条语料, 开/关旋钮的
@@ -236,4 +289,34 @@ let x = 2;
 				"这里没红就说明 parity 闸门测不到\"少抛一次异常\"这类退化", mut.out.String())
 		}
 	}()
+}
+
+// TestSuperInsnIncMutantSelfCheck 是 INC_LOCAL 方向的变异自检 (第三十七批):
+// 注入一条**故意把 INC 做成减一**的合成体 (incMutantForTest), 上面的 parity
+// 口径必须能把它判红 —— 否则五连合成落地后, "数值步骤算错一档"这类退化
+// parity 测不到。
+//
+// 这个钩子挂在 OP_INC 的存量路径上 (与旋钮无关), 所以在合成落地**之前**
+// 就能自检 —— 闸门先于优化, 是本仓的纪律。
+func TestSuperInsnIncMutantSelfCheck(t *testing.T) {
+	src := `
+let s = 0;
+for (let i = 0; i < 10; i += 1) { s++; }
+console.log("s=" + s);
+`
+	var base superInsnSandbox
+	base.run(t, src, false)
+	if !strings.Contains(base.out.String(), "s=10") {
+		t.Fatalf("基线口径变了: %q", base.out.String())
+	}
+
+	prev := incMutantForTest
+	incMutantForTest = true
+	defer func() { incMutantForTest = prev }()
+	var mut superInsnSandbox
+	mut.run(t, src, false)
+	if strings.Contains(mut.out.String(), "s=10") {
+		t.Fatalf("自检失败: INC 减一变异体应当给出 s=-10 一类错误值, 实际 %q —— "+
+			"这里没红就说明 parity 闸门测不到\"数值步骤算错\"这类退化", mut.out.String())
+	}
 }

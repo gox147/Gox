@@ -37,6 +37,12 @@ import (
 //  3. 只在 execute 这条主循环里启用 (状态随 VM 走)。
 var superInsnOn = os.Getenv("GOX_SUPERINSN") != ""
 
+// incMutantForTest 是闸门的变异自检钩子 (vm/superinsn_gate_test.go 的
+// TestSuperInsnIncMutantSelfCheck): 置位后 OP_INC/OP_DEC 故意做反方向
+// 的数值步骤, parity 口径必须能把它判红。仅测试使用, 默认 false,
+// 旋钮无关 —— 保证"闸门先于优化"的纪律在基线上就能自证。
+var incMutantForTest = false
+
 // suppressTDZForTest 只在 superinsn_gate_test.go 的自检里打开: 让
 // STORE_LEXICAL_GLOBAL 跳过 TDZ 的存量检查, 用来证明闸门能抓到"少抛一次
 // ReferenceError"这类退化。生产路径恒为 false。
@@ -2700,6 +2706,9 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			one := int64(1)
 			if op == bytecode.OP_DEC {
 				one = -1
+			}
+			if incMutantForTest {
+				one = -one // 变异自检: 故意算反, 闸门必须能判红
 			}
 			if bi, ok := val.(*object.BigInt); ok {
 				vm.stack.Push(bi.Add(object.NewBigIntInt64(one)))
