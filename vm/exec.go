@@ -215,19 +215,21 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			// bytecode.IsIncLocalShape (同槽位 / POP 非跳转落点); 语义由
 			// vm/inclocal.go 逐字段复刻, 闸门语料 ⑪~⑰ + INC 变异自检钉死。
 			// 默认关闭 (GOX_SUPERINSN=1 才启用), 与第三十三批同款纪律。
-			// 注意: 取指段已把 PC 推进过 LOAD, 形态判定要传 LOAD 的起点。
-			if superInsnOn && bytecode.IsIncLocalShape(frame.Instructions, frame.PC-bytecode.InstructionSize) {
-				delta := int64(1)
-				lexical := bytecode.Opcode(frame.Instructions[frame.PC+2*bytecode.InstructionSize]) == bytecode.OP_STORE_LEXICAL
-				if bytecode.Opcode(frame.Instructions[frame.PC+1*bytecode.InstructionSize]) == bytecode.OP_DEC {
-					delta = -1
+			//
+			// 快速拒绝 (第二迭代): 先比一条 DUP 字节再查逐帧缓存 —— 实测
+			// 每条 LOAD 直调 IsIncLocalShape (函数调用) + 命中后每次迭代
+			// 重付 O(函数体) 扫描, 在 props_hot 上把 −12% 指令数的收益
+			// 吃成 −4% 回归; 缓存后形态判定每 PC 只算一次。
+			// 注意: 取指段已把 PC 推进过 LOAD, 各偏移相对 PC=LOAD+1。
+			if superInsnOn && bytecode.Opcode(frame.Instructions[frame.PC]) == bytecode.OP_DUP {
+				if v := frame.incLocalVerdictAt(frame.PC - bytecode.InstructionSize); v.shaped {
+					if err := vm.execIncLocal(frame, slot, v.delta, v.lexical); err != nil {
+						return err
+					}
+					// PC 现指向 DUP; 再跳过 DUP;INC|DEC;STORE;POP 四条
+					frame.PC += 4 * bytecode.InstructionSize
+					continue
 				}
-				if err := vm.execIncLocal(frame, slot, delta, lexical); err != nil {
-					return err
-				}
-				// PC 现指向 DUP; 再跳过 DUP;INC|DEC;STORE;POP 四条
-				frame.PC += 4 * bytecode.InstructionSize
-				continue
 			}
 			// 外层绑定 (slot < len(SharedCells)) 的权威值在活 binding cell 里:
 			// 兄弟闭包在嵌套调用期间对本帧外层变量的修改只回流到 SharedCells

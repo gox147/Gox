@@ -98,6 +98,47 @@ type Frame struct {	Instructions    bytecode.Instructions
 	// runFrom 结束后才读 ctorFrame.This (派生类 super() 换掉的 this 只
 	// 体现在该帧上)。pinned 帧弹栈时不入复用池, 交给 GC, 保住旧语义。
 	pinned bool
+
+	// incShape 缓存 INC_LOCAL 五连形态判定 (T3-4 第三十七批, 仅旋钮开启
+	// 时使用): 键 = LOAD 指令的 PC。字节码在帧存续期内不可变, 判定结果
+	// (形态命中与否 / INC|DEC / lexical) 可以安全记忆 —— 避免热循环里
+	// 每次迭代都重付 IsIncLocalShape 的 O(函数体) 跳转窗口扫描
+	// (props_hot 实测: 6M 迭代 × ~400B 扫描 ≈ 数个百分点的回归,
+	// 见 §12.46 第二迭代)。惰性分配: 不含 i++ 形态的帧零开销。
+	incShape map[int]incLocalVerdict
+}
+
+// incLocalVerdict 是 INC_LOCAL 五连形态的缓存判定:
+// shaped=false 表示该 PC 不是五连形态 (负缓存); 命中时 delta=±1、
+// lexical 标记配对存储是 OP_STORE_LEXICAL 还是 OP_STORE。
+type incLocalVerdict struct {
+	shaped  bool
+	delta   int64
+	lexical bool
+}
+
+// incLocalVerdictAt 返回 loadOff (LOAD 指令起点) 处的 INC_LOCAL 形态判定,
+// 首次查询时计算并缓存。字节码只读, 缓存随帧生灭。
+func (f *Frame) incLocalVerdictAt(loadOff int) incLocalVerdict {
+	if v, ok := f.incShape[loadOff]; ok {
+		return v
+	}
+	if f.incShape == nil {
+		f.incShape = make(map[int]incLocalVerdict)
+	}
+	v := incLocalVerdict{}
+	if bytecode.IsIncLocalShape(f.Instructions, loadOff) {
+		v.shaped = true
+		// 偏移口诀 (相对 LOAD 起点): +0 LOAD, +1 DUP, +2 INC|DEC,
+		// +3 STORE|STORE_LEXICAL, +4 POP (与 IsIncLocalShape 的 op(k) 一致)
+		v.delta = 1
+		if bytecode.Opcode(f.Instructions[loadOff+2*bytecode.InstructionSize]) == bytecode.OP_DEC {
+			v.delta = -1
+		}
+		v.lexical = bytecode.Opcode(f.Instructions[loadOff+3*bytecode.InstructionSize]) == bytecode.OP_STORE_LEXICAL
+	}
+	f.incShape[loadOff] = v
+	return v
 }
 
 // NewFrame 创建新的调用帧。
