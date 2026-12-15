@@ -35,7 +35,12 @@ import (
 //  2. 存储指令这次**真的没改栈顶** —— 写入后重新读回绑定/槽位, 与留副本做
 //     Identity 比较; 访问器 (getter/setter) 与内建副作用一律视为"变了";
 //  3. 只在 execute 这条主循环里启用 (状态随 VM 走)。
-var superInsnOn = os.Getenv("GOX_SUPERINSN") != ""
+// 超指令旋钮 (T3-4 第三十三批立, 第三十七批转默认开):
+// INC_LOCAL 五连合成经绑核 + 双向角色对调 A/B 达标 (props_hot −9.1%/−11.1%、
+// calls_hot −9.1%/−8.6%, 全部 ≥5% 纪律线且为噪声底 5 倍以上; fib28 −2.85%
+// 30/30 胜轮), 按 §12.37.6-1 的预设条件转默认开启。
+// GOX_SUPERINSN=0 可显式关回 (A/B 与逃生口)。
+var superInsnOn = os.Getenv("GOX_SUPERINSN") != "0"
 
 // incMutantForTest 是闸门的变异自检钩子 (vm/superinsn_gate_test.go 的
 // TestSuperInsnIncMutantSelfCheck): 置位后 OP_INC/OP_DEC 故意做反方向
