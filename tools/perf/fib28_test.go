@@ -180,8 +180,17 @@ func TestFib28Correctness(t *testing.T) {
 	}
 }
 
-// fib28Fingerprint 是 fib28.js 字节码结构的指纹（2026-11-19 基线 e28ccb3）。
-const fib28Fingerprint = "06cd64a3"
+// fib28Fingerprint 是 fib28.js 字节码结构的指纹。
+//
+// 当前值 "8a81a649"（2026-12-16 凌晨核销批登记，同树连跑 3 次稳定，正确性由
+// TestFib28Correctness 钉住）：
+//   - 前值 "06cd64a3" 是第三十六批（80b4ab4，语句级赋值死值对消除）登记的，
+//     但登记时使用的树与最终入库树不一致 —— 在 80b4ab4 本身跑本测试同样
+//     红（8a81a649 ≠ 06cd64a3）。也就是说本闸门自第三十六批起就一直是红的，
+//     只因当时没进 CI 才没被发现（今晚已随本修复纳入 ci.yml 形态钉子步）。
+//   - 形态变化来源是第三十六批的死值对消除（每条赋值语句少发 DUP+POP 2 条
+//     指令，见 docs/performance.md §12.45），属预期内收紧，语义不变。
+const fib28Fingerprint = "8a81a649"
 
 // topLevelFingerprint 把顶层与全部函数体的 (长度, 操作码直方图) 压成一个短串。
 //

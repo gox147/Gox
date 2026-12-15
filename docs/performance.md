@@ -5518,3 +5518,43 @@ ab-fullskip-fib28.json）与 /tmp/gox-{base,cand,vpad} 三份二进制。
 > 对外口径纪律（rrIdLN）：本批是证伪批，不出对外数字。引用任何 node/bun
 > 对比必须附免责说明 —— gox 为纯解释器，node/bun/V8 为 JIT；同类基线是
 > goja（gox 1.04×，≤1.25 达标）。
+
+### 12.48 核销批：字节码形态闸门修复 + 纳入 CI（2026-12-16 凌晨批，无运行时改动）
+
+#### 12.48.1 发现：TestFib28BytecodeShape 自第三十六批起一直是红的
+
+- 2026-12-16 凌晨核销跑批时发现 `TestFib28BytecodeShape` 在 main 上红
+  （`8a81a649` ≠ `06cd64a3`）。
+- 回溯：在登记前值的提交 80b4ab4（第三十六批）本身跑该测试**同样红** ——
+  前值登记时使用的树与最终入库树不一致，常量从入库那一刻就是错的。
+- 该测试当时不在 ci.yml 里，红了近一个月无人发现。形态闸门不进合并门
+  等于没有 —— 这是 rKpKpD/reh9eO 纪律的一次真实反面教材。
+
+#### 12.48.2 修复（两件事，无运行时改动）
+
+1. 指纹常量按当前树重新登记为 `8a81a649`（同树连跑 3 次稳定；语义由
+   TestFib28Correctness 钉住；形态变化来源是第三十六批死值对消除，每条
+   赋值语句少发 DUP+POP，预期内收紧）。
+2. `TestFib28BytecodeShape` 纳入 ci.yml 独立步「fib28 字节码形态钉子」，
+   三平台都跑，失败信息复用测试自身的同步指引。
+
+#### 12.48.3 本夜核销数字（bench-all --runs 5，EPYC 9K65 5 核，n=5 中位）
+
+| 指标 | gox | goja | node | gox/goja | gox/node |
+| --- | --- | --- | --- | --- | --- |
+| fib28_ms | 133 | 128 | 25 | **1.04×**（阈值 1.25 内） | 5.32× |
+| timers10k_ms | 148 | 114 | 129 | 1.30× | 1.15× |
+| startup_ms | 4 | 2 | 20 | 2.0×（跨机型只记录） | 0.20× |
+| rss_kb | 16808 | 7296 | 46444 | 2.30×（跨机型只记录） | 0.36× |
+
+- check-bench 闸门 8 项判据全绿（startup/rss 跨机型降级为只记录）。
+- 冷启动到首帧（TestColdStartToFirstFrame n=7 中位）：eval 0.71ms、首帧
+  0.70ms、分配 0.7MB —— 与历史 8~12ms 外部口径一致量级（测试口径不同）。
+- TestFib28AllocBudget 402,866 / 预算 408,000，TestSetupGlobalsAllocBudget
+  1,585 / 预算 2,200，均绿。
+- vm/compiler/gfx 全量（非 race）测试绿；vm `-race` 在本沙箱被 OOM kill
+  （TestTemplateLiteralLengthLimit 构造超长字符串，-race 放大内存，沙箱
+  内存上限所致，CI 环境正常）。
+
+> 对外口径纪律（rrIdLN）：gox 为纯解释器，node/bun/V8 为 JIT；同类基线是
+> goja（fib28 gox 1.04×）。引用 node 数字必须附「纯解释器 vs JIT」免责说明。

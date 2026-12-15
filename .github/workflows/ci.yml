@@ -456,6 +456,21 @@ jobs:
             exit 1
           fi
 
+      # 字节码形态钉子（2026-12-16 凌晨核销批纳入）。
+      # TestFib28BytecodeShape 早已存在但从未进 CI，第三十六批登记指纹常量时
+      # 用错了树，闸门红了近一个月没人发现 —— 形态闸门不进合并门等于没有。
+      # 编译期指纹（长度+操作码直方图），确定性，与平台无关，三平台都跑。
+      - name: fib28 字节码形态钉子
+        shell: bash
+        run: |
+          set -uo pipefail
+          go test ./tools/perf/ -run 'TestFib28BytecodeShape' -count=1 -v 2>&1
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::fib28 字节码形状变了 —— 若是预期内（少发指令），在提交信息写明「字节码条数 15,355,729 → ?」并同步 fib28Fingerprint 常量；否则是误改热路径发射"
+            exit 1
+          fi
+
       # 冷启动**结构**闸门（T3-5 第二十八批，2026-12-09 夜批）。
       #
       # 为什么要有这条：冷启动原来只有毫秒（check-coldstart.py），而毫秒在安静
