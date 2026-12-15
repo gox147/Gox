@@ -17,6 +17,17 @@ func NewEmitter() *Emitter {
 
 // Emit 发射一条指令。
 func (e *Emitter) Emit(op bytecode.Opcode, operand uint16) int {
+	// T3-4 第三十八批: OP_PUSH_SCOPE / OP_POP_SCOPE 在 VM 侧自 slot 管理
+	// 引入起就是运行期纯 NOP（vm/exec.go 作用域 case 仅 continue），但编译器
+	// 一直在每个块/循环头尾发射 —— fib28 每 run 61.4 万次 PUSH + 10 万次 POP、
+	// props_hot 各 630 万次，全是无语义的取指分派（fib28 占总指令 4.8%、
+	// props_hot 占 6.9%）。发射器在此统一跳过：不写入即不前进 Pos()，所有
+	// 跳转偏移天然保持一致，无需改动任何调用点。回归闸门
+	// compiler/scope_nop_gate_test.go；语义面由 TDZ / for-of 每轮绑定
+	// （真正的机制是 OP_ITER_BOUNDARY 槽位克隆）/ try 解退既有测试承接。
+	if op == bytecode.OP_PUSH_SCOPE || op == bytecode.OP_POP_SCOPE {
+		return len(e.instructions)
+	}
 	pos := len(e.instructions) // 记录指令位置
 	e.instructions = append(e.instructions, bytecode.Make(op, operand)...)
 	return pos

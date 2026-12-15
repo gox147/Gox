@@ -297,23 +297,19 @@ func TestCompileBlockScope(t *testing.T) {
 	c := compile(t, `{ let x = 1; }`)
 	ins := c.Bytes()
 
-	// 应包含 OP_PUSH_SCOPE 和 OP_POP_SCOPE
-	hasPushScope := false
-	hasPopScope := false
+	// T3-4 第三十八批: PUSH_SCOPE/POP_SCOPE 是运行期纯 NOP（vm slot 管理），
+	// 发射器已统一跳过 —— 块作用域编译产物不得再含这两条指令（闸门
+	// scope_nop_gate_test.go）。槽位分配/每轮绑定语义由 OP_ITER_BOUNDARY
+	// 与 slot 机制承接，见 vm/vm_test.go 的 for-of 独立绑定用例。
+	hasScopeNop := false
 	for pc := 0; pc < len(ins); pc += bytecode.InstructionSize {
 		op, _ := bytecode.ReadInstruction(ins, pc)
-		if op == bytecode.OP_PUSH_SCOPE {
-			hasPushScope = true
-		}
-		if op == bytecode.OP_POP_SCOPE {
-			hasPopScope = true
+		if op == bytecode.OP_PUSH_SCOPE || op == bytecode.OP_POP_SCOPE {
+			hasScopeNop = true
 		}
 	}
-	if !hasPushScope {
-		t.Fatal("expected OP_PUSH_SCOPE for block")
-	}
-	if !hasPopScope {
-		t.Fatal("expected OP_POP_SCOPE for block")
+	if hasScopeNop {
+		t.Fatal("block 编译产物不应再含运行期 NOP 的 PUSH_SCOPE/POP_SCOPE (第三十八批)")
 	}
 }
 
