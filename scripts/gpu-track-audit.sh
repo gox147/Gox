@@ -60,9 +60,10 @@ identity_is_placeholder() {
     #   Failed to initialize NVML: Driver/library version mismatch / No devices were found /
     #   Error: unable to open display / NVIDIA-SMI has failed because it couldn't ...。
     #   这些串不以上方占位值开头, 旧表放行。改为 contains 语义词兜底: 真实错误句必含
-    #   failed/unable/no device/error: 之一; 合法型号 (NVIDIA A100 / AMD Radeon /
-    #   Intel UHD / llvmpipe / Mesa) 不含这些词, 不被误杀 (见 S16c 正向哨兵)。
-    *failed*|*unable*|*nodevice*|error:*) return 0 ;;
+    #   failed/unable/no device/error: 之一, 均为 contains (S17: 真实错误句常把 error:
+    #   放句中如 "hip error: no ROCm devices", 前缀匹配 error:* 会漏判); 合法型号
+    #   (NVIDIA A100 / AMD Radeon) 不含这些词, 不被误杀 (见 S16c/S17c 正向哨兵)。
+    *failed*|*unable*|*nodevice*|*error:*) return 0 ;;
   esac
   return 1
 }

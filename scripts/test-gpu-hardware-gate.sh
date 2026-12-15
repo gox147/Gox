@@ -17,13 +17,16 @@
 #        -gate 模式: 环境头块前插 `echo GATE_PASSED; exit 0` —— 闸门放行才到达,
 #                    拦截则提前 exit 1, 据此断言退出码;
 #        -env  模式: 环境头块后插 `cat <report>; exit 0` —— 断言环境头口径文本;
-#   3. 跑 21 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
+#   3. 跑 24 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
 #      S13 为第二十一窗口新增: 带后缀/CSV 占位身份拦截 + 合法型号防误杀。
 #      S15 为第二十三窗口新增: <unknown>/undefined/notfound/invalid/PCI BDF/(empty)
 #      占位身份拦截 + 合法型号防误杀 (S15d 正向哨兵)。
 #      S16 为第二十五窗口新增: 驱动/探针「完整错误句」(Failed to initialize NVML /
 #      No devices were found / Error: unable to open display / NVIDIA-SMI has failed)
 #      语义关键词兜底拦截 + 合法型号防误杀 (S16c 正向哨兵)。
+#      S17 为第二十六窗口新增: 句中 error: 错误句 (hip error: no ROCm devices /
+#      driver query error: permission denied) —— S16 的 error:* 只匹配开头, 句中
+#      error: 被误判为有效身份; 改为 contains *error:* 兜底 + 合法型号防误杀 (S17c)。
 #   4. 两条静态守卫 (与黑盒场景正交, 不执行生产脚本): S12 钉 hardware job
 #      跨命令退出码不吞码; S14 钉两脚本闸门函数代码不漂移 (第二十二窗口)。
 #      S14 的理由: 两脚本的 identity_is_placeholder / gpu_identity /
@@ -242,6 +245,19 @@ for script in gpu-track-audit.sh bench-present-4k.sh; do
            "闸门 A" "GATE_PASSED"
   run_case "$script" gate "S16c_合法型号不误杀" 0 "true" "true" "hardware" "NVIDIA A100-SXM4-40GB" "AMD Radeon RX 7900 XTX" \
            "GATE_PASSED:$script" "闸门 A;闸门 B;::warning::"
+  # S17 句中 error: 错误句 fail-open (本窗口): S16 追加的语义兜底中 failed/unable/
+  #     nodevice 都是 contains, 唯独 error: 写成前缀匹配 error:* —— 真实驱动/容器
+  #     异常句常把 error: 放在句中 ("hip error: no ROCm devices" / "driver query
+  #     error: permission denied"), 去空格后不以 error: 开头, 又不含 failed/unable/
+  #     nodevice, 旧表判「有效身份」放行 —— 伪身份数字披全绿闸门出库。修复改成
+  #     contains *error:* (见生产脚本两处逐字同步)。后端给 hardware 单钉闸门 A;
+  #     S17c 合法型号正向哨兵防 contains 误杀真硬件。
+  run_case "$script" gate "S17a_ROCm句中error拦截" 1 "true" "true" "hardware" "hip error: no ROCm devices" "AMD Radeon RX 7900 XTX" \
+           "闸门 A" "GATE_PASSED"
+  run_case "$script" gate "S17b_驱动句中error拦截" 1 "true" "true" "hardware" "NVIDIA A100-SXM4-40GB" "Warning: driver query error: permission denied" \
+           "闸门 A" "GATE_PASSED"
+  run_case "$script" gate "S17c_合法型号不误杀" 0 "true" "true" "hardware" "NVIDIA A100-SXM4-40GB" "AMD Radeon RX 7900 XTX" \
+           "GATE_PASSED:$script" "闸门 A;闸门 B;::warning::"
 done
 
 # ---- S12 workflow 静态守卫 (2026-12-14 第二十窗口): 把「可信数字 job」的
@@ -368,5 +384,5 @@ if [[ "$FAIL" -gt 0 ]]; then
   echo "::error::硬件可信口径闸门回归 $FAIL 场景失败 —— 闸门语义可能被改坏, 修好再合"
   exit 1
 fi
-echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因 / 非空占位身份识别 (N/A / 小写 unknown / null / 0x0000) / 带后缀与 CSV 占位身份识别 (S13, 含合法型号防误杀) / 真实异常占位形态识别 (S15: <unknown>/undefined/notfound/invalid/PCI BDF/(empty), 含合法型号防误杀) / 驱动错误句语义兜底识别 (S16: Failed to initialize NVML / No devices were found / Error: unable to open display / NVIDIA-SMI has failed, 含合法型号防误杀) / hardware job 退出码不吞码 (S12) / 两脚本闸门函数跨脚本同源防漂移 (S14, 含变异自证)。"
+echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因 / 非空占位身份识别 (N/A / 小写 unknown / null / 0x0000) / 带后缀与 CSV 占位身份识别 (S13, 含合法型号防误杀) / 真实异常占位形态识别 (S15: <unknown>/undefined/notfound/invalid/PCI BDF/(empty), 含合法型号防误杀) / 驱动错误句语义兜底识别 (S16: Failed to initialize NVML / No devices were found / Error: unable to open display / NVIDIA-SMI has failed, 含合法型号防误杀) / 句中 error: 错误句识别 (S17: hip error / driver query error, contains 语义, 含合法型号防误杀) / hardware job 退出码不吞码 (S12) / 两脚本闸门函数跨脚本同源防漂移 (S14, 含变异自证)。"
 exit 0
