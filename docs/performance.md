@@ -5464,3 +5464,57 @@ goja 侧二进制）与 /tmp/abpa-inc37-*.json（各迭代 A/B 样张）。
 > node/bun/V8 为 JIT；对比反映解释器与 JIT 的固有差距，同类基线是 goja
 > （gox 1.04×，≤1.25 达标）"。INC_LOCAL 的 A/B 数字是引擎内部优化收益，
 > 不构成跨引擎性能声明。
+
+### 12.47 T3-4 第三十八批：PUSH_SCOPE/POP_SCOPE NOP 消除 —— 证伪（2026-12-16 夜批）
+
+**结论先行：候选不落地。** 确定性指令数确实减少（props_hot −6.86%、fib28
+−4.84%），但 wall 收益低于本宿主噪声底、且早期读数出现过无法解释的分派
+布局回退 —— 按 A/B 契约（无改善不合并 + GUI 代表负载不回退）证伪。
+
+#### 12.47.1 依据与实现
+
+- `OP_PUSH_SCOPE` / `OP_POP_SCOPE` 自 VM slot 管理起就是运行期纯 NOP
+  （vm/exec.go 作用域 case 仅注释），编译器仍在每个块/循环头尾发射：
+  fib28 每 run 61.4 万次 PUSH + 10 万次 POP、props_hot 各 630 万次。
+- 实现 de1de00（本批被否候选，完整实现可 `git show de1de00`）：发射器
+  `Emit` 统一跳过两条 NOP —— 不写入即不前进 `Pos()`，跳转偏移天然一致，
+  零调用点改动。闸门 `compiler/scope_nop_gate_test.go`（基线红 → 改后绿）
+  与 `TestCompileBlockScope` 断言随候选走，revert 时一并移除。
+- 依赖面核查：每轮独立绑定的真机制是 `OP_ITER_BOUNDARY` 槽位克隆
+  （sealFrom），不是 PUSH_SCOPE；全量回归（bytecode/compiler/vm/runtime/
+  object/stdlib/worker）全绿。vm 全量 `-race` 在本沙箱内存超限被杀
+  （signal: killed），基线同形态复核同样被杀 —— 既有环境问题，与本批无关；
+  关键面（SuperInsn/GlobalDeclare/FramePool/ForOf）`-race` 单独跑绿。
+
+#### 12.47.2 指令数与 A/B
+
+opcost 确定性口径：props_hot 总指令 183.6M → **171.0M（−6.86%）**；
+fib28 14.756M → **14.042M（−4.84%）**。
+
+绑核 taskset -c 1，ab_alternate 交替采样：
+
+| 变体 | fib28 | props_hot | calls_hot | 判定 |
+|---|---|---|---|---|
+| 全跳过（n=20 fib / n=10 props） | **−6.13%**（20/20） | **+11.75%**（2/10） | +1.01% | 布局回退疑云 |
+| 只跳 PUSH（GOX_V38_POP=1，n=6） | +1.07%（3/8） | +0.54% | — | 中性偏负 |
+| 只跳 POP（GOX_V38_PUSH=1，n=8） | +3.18%（1/8） | — | — | 负 |
+| NOP 等宽占位（GOX_V38_PAD=1，布局=基线） | — | **+5.73%** | — | **布局假说也被否** |
+| 全跳过复测（n=12 props / n=20 fib） | −0.13%（13/20） | +2.64%（4/12） | — | 收益低于噪声底 |
+
+- **证伪链条**：① 指令数减少却 wall 变慢（全跳过首测 props_hot +11.75%）
+  ⇒ 疑分派布局；② NOP 等宽占位（字节流布局与基线完全一致、仅操作码字节
+  0xB0/0xB1→0x00）仍 +5.73% ⇒ 连"对齐/缓存布局"假说都解释不了，差异只能
+  出自 switch 分派路径的分支预测/I-Cache 效应 —— 与 §12.23 四候选全灭的
+  根因同款（runFrom flat 40.9% 的分派微观布局主导 wall）；③ 高轮次复测
+  后早期方向消失（fib28 −6.13% → −0.13%、props_hot +11.75% → +2.64%）
+  ⇒ 早期读数属宿主漂移，本机噪声底 ±3~7%。
+- **裁定**：收益不可证明 + 存在不可解释的回退形态（部分变体组合各自翻车）
+  ⇒ 不合并。fib28 的 3× node 红线（当前 5×）只能靠寄存器化 + 非 interface
+  值表示重写（§3.4.3，预估 2~3 周），再次确认不是一个夜间批次的靶子。
+
+原始数据：`bench-results/t3-4-batch38-20261216/`（ab-fullskip-props_hot.json /
+ab-fullskip-fib28.json）与 /tmp/gox-{base,cand,vpad} 三份二进制。
+
+> 对外口径纪律（rrIdLN）：本批是证伪批，不出对外数字。引用任何 node/bun
+> 对比必须附免责说明 —— gox 为纯解释器，node/bun/V8 为 JIT；同类基线是
+> goja（gox 1.04×，≤1.25 达标）。
