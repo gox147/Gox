@@ -50,6 +50,8 @@ row() { # track platform kind backend available extra...
 #   只匹配整段以占位值开头的形态 (含 S15 新增 <unknown>/undefined/notfound/invalid/
 #   PCI 空域 BDF 0000:/(empty))。S18 起负义词 (unknown/notsupported/notavailable/
 #   notfound/invalid/undefined) 额外改 contains 语义, 覆盖句中形态 (见下)。
+#   S19 起无设备/未分配信号 (unavailable/not detected/missing/absent/disabled/
+#   no GPU/unassigned) 同样纳入 contains (见下)。
 #   合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD / llvmpipe / Mesa ...) 不含这些词,
 #   不会被误杀 (见 S13/S15/S18 回归与变异自证)。
 identity_is_placeholder() {
@@ -68,6 +70,12 @@ identity_is_placeholder() {
     #   合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD / llvmpipe / Mesa) 不含这些词,
     #   不被误杀 (见 S18d 正向哨兵)。unknown 同理纳入 contains。
     *unknown*|*notsupported*|*notavailable*|*notfound*|*invalid*|*undefined*) return 0 ;;
+    # S19 (本窗口): 无设备/未分配信号 contains 兜底。容器/驱动无硬件时返回
+    #   "GPU unavailable..." / "not detected" / "missing" / "absent" /
+    #   "disabled" / "no GPU present" / "unassigned (BDF)", 均不含 S10~S18 任一
+    #   占位词 → 旧表判有效身份 → 闸门 A 放行 → 伪身份披全绿出库 (fail-open)。
+    #   合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD / llvmpipe / Mesa) 不含这些词。
+    *unavailable*|*notdetected*|*missing*|*absent*|*disabled*|*nogpu*|*unassigned*) return 0 ;;
     # S16/S17 语义兜底: 驱动/探针异常会返回「完整错误句」而非短占位值 ——
     #   Failed to initialize NVML: Driver/library version mismatch / No devices were found /
     #   Error: unable to open display / NVIDIA-SMI has failed because it couldn't ...。

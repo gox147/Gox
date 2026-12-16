@@ -1513,3 +1513,43 @@ S16 追加的 `*failed*|*unable*|*nodevice*|error:*` 中，前三个为 contains
 **改动文件**：`scripts/gpu-track-audit.sh`、`scripts/bench-present-4k.sh`（各函数注释 + case 语义兜底一行）、`scripts/test-gpu-hardware-gate.sh`（+S18 四场景 + 头部注释 + 汇总行）、本文档（+本条）。零 .go / workflow / 生产渲染代码改动。
 
 诚实口径：本窗口未产出任何 GPU 对照性能数字。26 组件 A/B 与 present 全帧差异 0 均在 **wgpu-software 适配器 + Xvfb 沙箱**上取得，是视觉一致性证据，**不是硬件 GPU 结论**；输入由 PATH shim（fake nvidia-smi/go）合成，闸门语义测试非真机跑批。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
+
+## 2026-12-16 20:05 第二十八窗口 —— 句中无设备/未分配信号 fail-open 封堵 + S19 回归与四态变异自证
+
+编号顺延第二十七窗口（S18）。本窗口仍只挑 1 个可推进子项，落在 G-4「数字可信」身份闸门主线：零 .go / workflow / 生产渲染代码改动、不产出 GPU 性能数字。执行窗口守卫：会话压缩恢复后先重校北京时间 **2026-12-16 20:05:43（周三）**，处于允许窗口 19:00–次日 08:30 内，放行，之后才读仓库/改代码。
+
+**缺口：S10~S18 占位表把「无设备 / 未分配」信号当合法身份，句中形态全漏判。**
+`identity_is_placeholder()` 的占位表（含 S18 的 contains 负义词）覆盖 `unknown/notfound/invalid/undefined/notavailable/notsupported/failed/unable/no device/error:` 等，但不含 `unavailable / not detected / missing / absent / disabled / no GPU / unassigned`。容器/驱动无硬件时返回的错误句把这些词放句中，去空格小写后词在中间：`GPU unavailable in this container`、`NVIDIA driver not detected on host`、`device missing after reboot`、`graphics adapter absent`、`GPU disabled by policy`、`no GPU present on system`、`VGA compatible controller: unassigned`。抽取当前函数体的实测探针证明这七句全部 `VALID(放行!)` → 闸门 A 放行 → 伪身份披全绿闸门出库，正是用户明令拒绝的「无硬件兜底冒充硬件结论」，违背溯源公理。合法型号对照组（NVIDIA A100 / RTX A6000 / AMD Radeon RX 7900 XTX / Intel UHD 770 / llvmpipe / Mesa Xe）保持 `VALID`（应放行），误杀边界清晰。
+
+**修复：两脚本 `identity_is_placeholder()` 逐字同步，新增 contains 兜底一行。**
+在 S18 负义词 contains 行之后追加：
+
+```bash
+*unavailable*|*notdetected*|*missing*|*absent*|*disabled*|*nogpu*|*unassigned*) return 0 ;;
+```
+
+函数注释头同步标注 S19 口径。合法型号不含这些词，不被误杀（S19d 正向哨兵钉住）。`gpu-track-audit.sh`、`bench-present-4k.sh` 两处同步（S14 跨脚本同源守卫 + 逐行比对钉死，实测函数体 50 行逐字相同）。
+
+**回归 S19（4 场景 × 2 脚本）**：S19a 句中 unavailable + not detected、S19b 句中 missing + absent、S19c 句中 disabled + no GPU + `unassigned`（driver 用 `VGA compatible controller: unassigned (no GPU present)`，标签与参数逐字对齐，避免「标签声称覆盖、参数实际未覆盖」的假阳性）、S19d 合法型号正向哨兵必放行。后端均给 hardware 单钉闸门 A。测试脚本头部场景计数同步 28→32。
+
+**四态闭环变异自证**：以「临时移除 S19 生产行」模拟补丁前态 **PASS=60 / FAIL=6**（S19a/b/c 两脚本均因闸门 A 未触发而 rc=0 放行转红，S19d 稳定放行）；恢复生产行 → **66/0 全绿**；再移除回 **60/6**；再恢复回 **66/0** 且与备份逐字一致 —— 四态闭环成立，证明 S19 独立钉住该 fail-open，而非被 S12/S14 静态守卫顺带发现（临时变异测完即清理，未污染提交）。
+
+验证（环境口径：Ubuntu 22.04 / go1.26.2 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 兜底口径：不进闸门、不对外）：
+
+| 项 | 结果 |
+|---|---|
+| `bash -n` 三脚本 | 全 OK |
+| 硬件可信口径双闸门回归 | **66/66 全 PASS**（2 脚本 × 32 场景 + S12 workflow 守卫 + S14 防漂移守卫含变异自证） |
+| 四态闭环变异自证 | 60/6 → 66/0 → 回退 60/6 → 恢复 66/0 —— 闭环成立 |
+| S14 跨脚本防漂移 | 三函数逐行同源，各 50 行；变异自证通过 |
+| 双轨 `go build` / `go vet` gfx | 默认轨 + GPU 轨全 RC=0 / 干净 |
+| `go test -tags gpu ./gfx/gpu/...` | ok 0.264s，全绿 |
+| 26 组件 CPU vs GPU 像素级 A/B | **26/26 PASS，Prism 视觉一致性零退化**；每组件差异像素 0（软件适配器，非硬件 GPU 数字） |
+| present 全帧 `TestGPUPresentPixelExact` | 差异 **0/120000**（软件适配器，非硬件 GPU 数字） |
+| 默认轨 `go test ./gfx/... -count=1 -skip ^TestGalleryShotScripts$` | 除 `gfx/x11` 的 `TestInternAtoms2MatchesIndividual` 外全绿；该 FAIL 系 pristine 原始快照在同样 Xvfb 下同样 FAIL 的基线/环境限制（逐个 atom intern 返回 0），与本次纯 shell 改动无关 |
+
+**改动文件**：`scripts/gpu-track-audit.sh`、`scripts/bench-present-4k.sh`（各函数注释 + case 语义兜底一行）、`scripts/test-gpu-hardware-gate.sh`（+S19 四场景 + 头部注释 + 汇总行 + S19c 参数修正）、本文档（+本条）。零 .go / workflow / 生产渲染代码改动。
+
+**战略提示（留给后续窗口）**：contains 黑名单属被动追赶，新的无硬件错误措辞会持续冒出。正解是把身份判定改为**正向白名单正则**（合法型号形态：NVIDIA/AMD/Intel/llvmpipe/Mesa + 型号串），凡不匹配白名单一律判占位；届时 S10~S19 的黑名单条目可收敛为兜底。本窗口按最小改动原则不越界重构，仅记录方向。
+
+诚实口径：本窗口未产出任何 GPU 对照性能数字。26 组件 A/B 与 present 全帧差异 0 均在 **wgpu-software 适配器 + Xvfb 沙箱**上取得，是视觉一致性证据，**不是硬件 GPU 结论**；闸门语义测试输入由 PATH shim（fake nvidia-smi/go）合成，非真机跑批。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
