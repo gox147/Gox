@@ -5580,3 +5580,25 @@ ab-fullskip-fib28.json）与 /tmp/gox-{base,cand,vpad} 三份二进制。
 
 > 对外口径纪律（rrIdLN）：引用 node 对比必须附「纯解释器 vs JIT」免责
 > 说明 —— gox 为纯解释器，node/bun/V8 为 JIT；同类基线是 goja。
+
+#### 12.48.5 夜间复核批（2026-12-16 晚批，无运行时改动）
+
+干净检出（5e01a43）上再跑两轮独立复测，bench-all --runs 5：
+
+| 轮次 | gox fib28 | goja fib28 | gox/goja | node fib28 | gox/node | timers gox/goja |
+| --- | --- | --- | --- | --- | --- | --- |
+| R1 | 138 | 131 | **1.05×** | 28 | 4.93× | 1.29× |
+| R2 | 152 | 132 | **1.15×** | 26 | 5.85× | 1.27× |
+
+- `check-bench.py` 闸门 8 项判据 **ok**（startup/rss 跨机型只记录不判红）。
+- 闸门测试（tools/perf，干净检出）：`TestFib28BytecodeShape`（8a81a649）、
+  `TestFib28Correctness`、`TestFib28AllocBudget`、`TestSetupGlobalsAllocBudget`、
+  `TestColdStartToFirstFrame` 全 PASS。
+- 结论：fib28 gox/goja ≤1.25 达标维持（与 §12.48.3 1.04×、§12.48.4
+  1.12×/1.07× 同带）；gox/node ≈ 4.9~5.9×，3× 红线「结构性不可达（§3.4）」
+  判定不变。
+- 原始档：`bench-results/bench-20261216-120430.json`、
+  `bench-results/bench-20261216-120443.json`。
+
+> 对外口径纪律（rrIdLN）：gox 为纯解释器，node/bun/V8 为 JIT；同类基线是
+> goja。引用 node 对比数字必须附「纯解释器 vs JIT」免责说明。
