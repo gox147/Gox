@@ -5602,3 +5602,66 @@ ab-fullskip-fib28.json）与 /tmp/gox-{base,cand,vpad} 三份二进制。
 
 > 对外口径纪律（rrIdLN）：gox 为纯解释器，node/bun/V8 为 JIT；同类基线是
 > goja。引用 node 对比数字必须附「纯解释器 vs JIT」免责说明。
+
+### 12.49 夜间复核 + 引擎热点剖面探针批（2026-12-17 凌晨批，无运行时改动）
+
+本批两件事：① 全闸门 + 基线独立复核（防退潮，reh9eO/T3-1 纪律）；
+② 对 fib28 做一轮 CPU/内存剖面，系统性确认「夜间批尺度下分派环微候选
+是否穷尽」（T3-4/T3-5 下一步依据）。
+
+#### 12.49.1 复核数字（a5571f3 干净检出，bench-all --runs 5 + bench-compare --runs 5）
+
+| 指标 | gox | goja | node | gox/goja | gox/node |
+| --- | --- | --- | --- | --- | --- |
+| fib28_ms | 137 / 139 | 128 / 131 | 25 / 28 | **1.07× / 1.06×** | 5.48× / 4.96× |
+| timers10k_ms | 147 / 150 | 116 / 116 | 129 中位 / 132 | 1.28× | 1.15× |
+| startup_ms | 4 / 6 | 3 / 4 | 21 / 23 | —（跨机型只记录） | 0.20× |
+| rss_kb | 16544 / 16680 | 7296 / 7296 | 46444 / 46472 | —（跨机型只记录） | 0.36× |
+
+- `check-bench.py` 闸门 8 项判据 **ok**（2 条跨机型记录，无红）。
+- 闸门测试全 PASS：`TestFib28BytecodeShape`（8a81a649）、
+  `TestFib28Correctness`、`TestFib28AllocBudget`（402,866 / 408,000）、
+  `TestSetupGlobalsAllocBudget`（1,585 / 2,200）、
+  `TestWindowCreateRoundtripBudget`（预算 2）、`TestKeymapDeferralBudget`
+  （首键增量 1.02~1.23×）、`TestColdStartToFirstFrame`
+  （n=7 中位 eval=0.58ms / 首帧=0.56ms / 分配 0.7MB）。
+- 冷启动维持历史量级：首帧 0.56ms（测试口径）与 §12.48.3 的 0.70ms 同带。
+- 原始档：`bench-results/bench-20261216-160207.json`、
+  `bench-results/bench-20261216-160416.json`、
+  `bench-results/coldstart-20261216-160208.json`。
+
+#### 12.49.2 fib28 剖面探针（go test -bench BenchmarkFib28Probe，-cpuprofile/-memprofile）
+
+CPU top（3.8s 采样）：
+
+| 热点 | flat | 说明 |
+| --- | --- | --- |
+| `runFrom` 分派环 | **30.8%** | 与 §12.23/§12.47 结论一致：分派微观布局主导 wall |
+| `Stack.Pop` | 11.1% | 已做过去 nil 清写优化（T3-4 热点五）；剩余为栈式机固有成本 |
+| `object.NewNumber` | 9.0%（cum 13.4%） | 装箱分配 |
+| `Stack.Push` / `callClosure` / `popFrame` | 合计 ~11% | 栈式机调用协议固有成本 |
+
+内存 top（alloc_objects）：`NewNumber` 占 **56.4%**、`runFrom` 内联路径
+42.2%；下游 `execIncLocal` 36.5%、`addValues` 19.9%、`toNumberValue` 15.2%。
+
+#### 12.49.3 探针裁定：夜间批尺度候选穷尽
+
+- `NewNumber` 已有小整数缓存 [-1, 256]（含 -0 绕过保护）；fib28 的热点
+  装箱值（fib 返回值 6,557~317,811、循环计数器至 100,000）全部越界，
+  扩缓存段既装不下也违背「按值命中率」——不可行。
+- `Stack.Pop` 的 11% flat 是去 nil 后的纯栈操作 + 未内联成本；第三十八批
+  已证分派环对布局极敏感（NOP 等宽占位仍 +5.73%），任何「顺手内联」都
+  属于该风险面，A/B 契约下不值得赌。
+- **结论**：与 §12.47 裁定一致——夜间批尺度的分派环微候选穷尽；fib28
+  3× node 红线的唯一可信路径仍是寄存器化 + 非 interface 值表示重写
+  （§3.4.3，预估 2~3 周），需单独立项排期。
+
+#### 12.49.4 vm/-race 沙箱 OOM（环境问题，沿用既有记录）
+
+`go test -race ./vm/` 在本沙箱被 OOM kill（TestTemplateLiteralLengthLimit
+构造超长字符串被 -race 放大）；关键面（SuperInsn/GlobalDeclare/FramePool/
+ForOf）`-race` 单独跑绿，与 §12.47 既有记录一致，CI 环境正常。
+
+> 对外口径纪律（rrIdLN）：本批为复核 + 探针批，无运行时改动，不出优化
+> 数字。引用 node 对比必须附「纯解释器 vs JIT」免责说明 —— gox 为纯
+> 解释器，node/bun/V8 为 JIT；同类基线是 goja（fib28 gox 1.06~1.07×）。
