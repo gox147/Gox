@@ -5665,3 +5665,46 @@ ForOf）`-race` 单独跑绿，与 §12.47 既有记录一致，CI 环境正常�
 > 对外口径纪律（rrIdLN）：本批为复核 + 探针批，无运行时改动，不出优化
 > 数字。引用 node 对比必须附「纯解释器 vs JIT」免责说明 —— gox 为纯
 > 解释器，node/bun/V8 为 JIT；同类基线是 goja（fib28 gox 1.06~1.07×）。
+
+### 12.50 夜间独立复核批（2026-12-17 凌晨批 04:00，9256d9f 干净树，无运行时改动）
+
+本批为独立复核（防退潮，reh9eO/T3-1 纪律）：最新 HEAD 干净树上复跑
+bench-all/bench-compare --runs 5 两轮独立样本 + coldstart + 全闸门。
+
+#### 12.50.1 复核数字（9256d9f 干净检出，--runs 5 取中位，两轮）
+
+| 指标 | gox | goja | node | gox/goja | gox/node |
+| --- | --- | --- | --- | --- | --- |
+| fib28_ms | 136 / 143 | 126 / 127 | 23 / 23 | **1.08× / 1.13×** | 5.91× / 6.22× |
+| timers10k_ms | 142 / 148 | 112 / 111 | 128 / 128 | 1.27× / 1.33× | 1.11× / 1.16× |
+| startup_ms | 3 / 3 | 2 / 2 | 18 / 18 | 1.50×（跨机型只记录） | 0.17× |
+| rss_kb | 16680 / 16708 | 7296 / 7296 | 46444 / 46420 | 2.29×（跨机型只记录） | 0.36× |
+
+- `check-bench.py` 两份结果 8 项判据均 **ok**（2 条跨机型记录，无红）。
+- 与 §12.49（a5571f3）同带：gox/goja 1.05~1.15× 带内维持；
+  gox/node 5.9~6.2× 与 5.0~5.5× 同为「红线未达标」判定（沙箱噪声带内），
+  **3× 红线结论不变**——唯一可信路径仍是寄存器化重写（§12.49.3 裁定）。
+
+#### 12.50.2 冷启动复核（T3-5 闸门）
+
+- `TestColdStartToFirstFrame`（Xvfb :99，n=7）：中位 **eval=0.65ms /
+  首帧=0.64ms**、分配 0.7MB —— 与 §12.48.3 的 0.70ms、§12.49.1 的 0.56ms 同带。
+- `TestWindowCreateRoundtripBudget`（预算 2）与 `TestKeymapDeferralBudget`
+  全 PASS（本沙箱直接 DISPLAY=:0 连不上，Xvfb :99 下复跑通过）。
+- 进程级冷启动口径（coldstart.sh，间隔 252ms）：首帧中位 **9ms**，
+  与历史量级一致。
+
+#### 12.50.3 闸门与静态检查
+
+- 闸门测试全 PASS：`TestFib28BytecodeShape` / `TestFib28Correctness` /
+  `TestFib28AllocBudget` / `TestSetupGlobalsAllocBudget` /
+  `TestWindowCreateRoundtripBudget` / `TestKeymapDeferralBudget` /
+  `TestFamilyIndexBuildCost` / `TestProbeReadsOnlyNameAndPost` 等探针组。
+- `go vet ./...` 干净。
+- 原始档：`bench-results/bench-20261216-200122.json`、
+  `bench-results/bench-20261216-200134.json`、
+  `bench-results/coldstart-process-20261216-200138.json`。
+
+> 对外口径纪律（rrIdLN）：引用 node 对比数字必须附「纯解释器 vs JIT」
+> 免责说明 —— gox 为纯解释器，node/bun/V8 为 JIT，同类基线是 goja
+> （本批 fib28 gox/goja 1.08×/1.13×）。
