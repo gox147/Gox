@@ -48,15 +48,27 @@ row() { # track platform kind backend available extra...
 #   带伪身份的数字可披着「身份采集完整」的全绿闸门出库, 违背溯源公理。
 #   改为对已知占位值做「前缀通配」(n/a* / \(null\)* / \[notsupported\]* / null* ...),
 #   只匹配整段以占位值开头的形态 (含 S15 新增 <unknown>/undefined/notfound/invalid/
-#   PCI 空域 BDF 0000:/(empty))。合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD /
-#   llvmpipe / Mesa ...) 不以这些串开头, 不会被误杀 (见 S13/S15 回归与变异自证)。
+#   PCI 空域 BDF 0000:/(empty))。S18 起负义词 (unknown/notsupported/notavailable/
+#   notfound/invalid/undefined) 额外改 contains 语义, 覆盖句中形态 (见下)。
+#   合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD / llvmpipe / Mesa ...) 不含这些词,
+#   不会被误杀 (见 S13/S15/S18 回归与变异自证)。
 identity_is_placeholder() {
   local v
   v="$(printf '%s' "${1:-}" | tr -d '[:space:]')"
   [[ -z "$v" ]] && return 0
   case "${v,,}" in
-    unknown*|n/a*|na|null*|\(null\)*|0x0*|\[notsupported\]*|notavailable*|none|-|'<unknown>'*|undefined*|notfound*|invalid*|0000:*|\(empty\)*) return 0 ;;
-    # S16 语义兜底 (本窗口): 驱动/探针异常会返回「完整错误句」而非短占位值 ——
+    n/a*|na|null*|\(null\)*|0x0*|none|-|0000:*|\(empty\)*) return 0 ;;
+    # S18 (本窗口): 负义占位词改 contains 语义。S10/S11/S13/S15 的占位表把它们当
+    #   「整值前缀」(notfound* / invalid* / undefined* / notavailable* / \[notsupported\]*),
+    #   但真实驱动/容器错误句把它们放句中 (去空格后词在中间):
+    #   "device not found on this host" / "OpenGL renderer not supported by driver" /
+    #   "driver reported invalid device" / "probe symbol undefined at load" /
+    #   "device not available in container" / "adapter unknown on this runner" ——
+    #   旧前缀表漏判 → 伪身份披全绿闸门出库 (fail-open)。改为 contains 覆盖句中形态;
+    #   合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD / llvmpipe / Mesa) 不含这些词,
+    #   不被误杀 (见 S18d 正向哨兵)。unknown 同理纳入 contains。
+    *unknown*|*notsupported*|*notavailable*|*notfound*|*invalid*|*undefined*) return 0 ;;
+    # S16/S17 语义兜底: 驱动/探针异常会返回「完整错误句」而非短占位值 ——
     #   Failed to initialize NVML: Driver/library version mismatch / No devices were found /
     #   Error: unable to open display / NVIDIA-SMI has failed because it couldn't ...。
     #   这些串不以上方占位值开头, 旧表放行。改为 contains 语义词兜底: 真实错误句必含
