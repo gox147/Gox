@@ -64,15 +64,16 @@ mkdir -p "$OUT"
 #   notfound/invalid/undefined) 额外改 contains 语义, 覆盖句中形态 (见下)。
 #   S19 起无设备/未分配信号 (unavailable/not detected/missing/absent/disabled/
 #   no GPU/unassigned) 同样纳入 contains (见下)。
+#   S20 起补 not present/unsupported 形态 (见下)。
 #   合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD / llvmpipe / Mesa ...) 不含这些词,
-#   不会被误杀 (见 S13/S15/S18 回归与变异自证)。
+#   不会被误杀 (见 S13/S15/S18/S19/S20 回归与变异自证)。
 identity_is_placeholder() {
   local v
   v="$(printf '%s' "${1:-}" | tr -d '[:space:]')"
   [[ -z "$v" ]] && return 0
   case "${v,,}" in
     n/a*|na|null*|\(null\)*|0x0*|none|-|0000:*|\(empty\)*) return 0 ;;
-    # S18 (本窗口): 负义占位词改 contains 语义。S10/S11/S13/S15 的占位表把它们当
+    # S18 (历史窗口): 负义占位词改 contains 语义。S10/S11/S13/S15 的占位表把它们当
     #   「整值前缀」(notfound* / invalid* / undefined* / notavailable* / \[notsupported\]*),
     #   但真实驱动/容器错误句把它们放句中 (去空格后词在中间):
     #   "device not found on this host" / "OpenGL renderer not supported by driver" /
@@ -82,12 +83,19 @@ identity_is_placeholder() {
     #   合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD / llvmpipe / Mesa) 不含这些词,
     #   不被误杀 (见 S18d 正向哨兵)。unknown 同理纳入 contains。
     *unknown*|*notsupported*|*notavailable*|*notfound*|*invalid*|*undefined*) return 0 ;;
-    # S19 (本窗口): 无设备/未分配信号 contains 兜底。容器/驱动无硬件时返回
+    # S19 (上一窗口): 无设备/未分配信号 contains 兜底。容器/驱动无硬件时返回
     #   "GPU unavailable..." / "not detected" / "missing" / "absent" /
     #   "disabled" / "no GPU present" / "unassigned (BDF)", 均不含 S10~S18 任一
     #   占位词 → 旧表判有效身份 → 闸门 A 放行 → 伪身份披全绿出库 (fail-open)。
     #   合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD / llvmpipe / Mesa) 不含这些词。
     *unavailable*|*notdetected*|*missing*|*absent*|*disabled*|*nogpu*|*unassigned*) return 0 ;;
+    # S20 (本窗口): 缺失/不支持形态 contains 兜底。驱动/容器也会返回
+    #   "GPU not present on this runner" / "VGA device not present" /
+    #   "unsupported GPU in this container" / "driver reports unsupported device"。
+    #   去空格小写后是 notpresent / unsupported, 与 S19 的 missing/absent/notdetected
+    #   语义等价但字面不同; 旧表判有效身份 → 闸门 A 放行 → 伪身份披全绿出库 (fail-open)。
+    #   合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD / llvmpipe / Mesa) 不含这些词。
+    *notpresent*|*unsupported*) return 0 ;;
     # S16/S17 语义兜底: 驱动/探针异常会返回「完整错误句」而非短占位值 ——
     #   Failed to initialize NVML: Driver/library version mismatch / No devices were found /
     #   Error: unable to open display / NVIDIA-SMI has failed because it couldn't ...。
