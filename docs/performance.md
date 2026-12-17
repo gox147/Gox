@@ -5749,3 +5749,51 @@ fail-open 封堵批之后）干净检出上复跑 bench-all --runs 5 + 双闸门
 > 对外口径纪律（rrIdLN）：引用 node 对比数字必须附「纯解释器 vs JIT」
 > 免责说明 —— gox 为纯解释器，node/bun/V8 为 JIT，同类基线是 goja
 > （本批 fib28 gox/goja 0.95×）。3× node 红线未达标，不得摘引为达标。
+
+### 12.52 夜间独立复核批（2026-12-17 晚批 20:03，d64a786 干净树，无运行时改动）
+
+本批为独立复核（防退潮，reh9eO/T3-1 纪律）：最新 HEAD（d64a786，v0.37.0
+版本 bump 之后）干净检出上复跑 bench-all --runs 5 + 双闸门 + 进程级
+冷启动，并核实二进制 commit/dirty 元数据链路。
+
+#### 12.52.1 复核数字（d64a786 干净检出，--runs 5 取中位）
+
+| 指标 | gox | goja | node | gox/goja | gox/node |
+| --- | --- | --- | --- | --- | --- |
+| fib28_ms | 143 | 132 | 27 | **1.08×** | 5.30× |
+| timers10k_ms | 146 | 114 | 130 | 1.28× | 1.12× |
+| startup_ms | 4 | 3 | 23 | 1.33×（跨机型只记录） | 0.17× |
+| rss_kb | 16792 | 7296 | 46408 | 2.30×（跨机型只记录） | 0.36× |
+
+- `check-bench.py` 闸门 8 项判据 **ok**（2 条跨机型记录，无红）。
+- 与 §12.49/§12.50/§12.51 同带：gox/goja 1.08× 带内维持；gox/node 5.30×
+  与 4.9~6.2× 同带，**3× 红线结论不变**——唯一可信路径仍是寄存器化
+  重写（§12.49.3 裁定），本批无新候选（§12.49 尺度分派环微候选已穷尽）。
+
+#### 12.52.2 冷启动复核（T3-5 闸门）
+
+- `check-coldstart.py` 3 项判据 **ok**：inproc_first_frame 0.75ms
+  （基线 1.16ms，0.64×）；进程级首帧 10ms（跨机型只记录）。
+- 进程级口径复测（coldstart.sh，n=7 中位，间隔实测 253ms，引擎口径）：
+  **首帧 10ms / 空载 RSS 20.3MB** —— 与历史引擎口径 8~9ms 同带偏上
+  （沙箱噪声带内；用户形态口径 16~18ms，两者差 ~9ms 全部来自 X server
+  握手抑制，见 §12.21.3）。
+
+#### 12.52.3 二进制元数据与闸门测试
+
+- `gox version` 输出含 `commit d64a786…` / `commit-time` / `built`
+  / `toolchain`（cmd/gox/buildinfo.go，基于 Go vcs stamping）。
+- 闸门测试组（TestFib28BytecodeShape / TestFib28Correctness /
+  TestSetupGlobalsAllocBudget 1585/2200 等预算组）全 PASS；
+  `TestUIFrameGCProbe` / `TestUIFrameGCStress` 判定无 GC 毛刺
+  （stress p95 帧间隔 10.73ms，max GC 停顿 2.028ms）。
+- `go vet ./...` 干净。
+- 原始档：`bench-results/bench-20261217-120338.json`、
+  `bench-results/coldstart-20261217-120340.json`、
+  `bench-results/coldstart-process-20261217-120507.json`、
+  `bench-results/perf-probe-20261217-120342.json`、
+  `bench-results/perf-stress-20261217-120446.json`。
+
+> 对外口径纪律（rrIdLN）：引用 node 对比数字必须附「纯解释器 vs JIT」
+> 免责说明 —— gox 为纯解释器，node/bun/V8 为 JIT，同类基线是 goja
+> （本批 fib28 gox/goja 1.08×）。3× node 红线未达标，不得摘引为达标。
