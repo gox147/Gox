@@ -102,6 +102,17 @@ identity_is_placeholder() {
     #   伪身份披全绿闸门出库 (fail-open)。改为 contains 兜底; 合法型号 (NVIDIA/
     #   AMD/Intel/llvmpipe/Mesa/Apple) 不含这些词, 不误杀 (S22c 正向哨兵)。
     *nosupportedgpu*|*nocompatiblegpu*) return 0 ;;
+    # S23 (夜窗 2026-12-18): WebGPU/DXGI/Metal requestAdapter() 无硬件时的
+    #   "no ... adapter" 类错误句 contains 兜底。gogpu/wgpu 后端拿不到适配器时,
+    #   上层包装可能产出 "No adapter found" / "No suitable adapter" /
+    #   "no compatible adapter" / "No DXGI adapter" —— 去空格小写后是
+    #   noadapterfound / nosuitableadapter / nocompatibleadapter / nodxgiadapter,
+    #   均不含 S10~S22 任一否定词 (S19 的 nogpu 要求 gpu 紧跟 no, S18 的 notfound
+    #   要求 not 前缀, S22 的 nocompatiblegpu 要求 gpu 跟在 compatible 后),
+    #   实测旧表判 VALID → 闸门 A 放行 → 伪身份披全绿出库 (fail-open)。
+    #   改为 contains 覆盖 no...adapter 家族; 合法型号 (NVIDIA/AMD/Intel/Apple/
+    #   llvmpipe/Mesa) 不含这些形态, 不误杀 (S23c 正向哨兵)。
+    *noadapter*|*nosuitableadapter*|*nocompatibleadapter*|*nodxgiadapter*) return 0 ;;
     # S16/S17 语义兜底: 驱动/探针异常会返回「完整错误句」而非短占位值 ——
     #   Failed to initialize NVML: Driver/library version mismatch / No devices were found /
     #   Error: unable to open display / NVIDIA-SMI has failed because it couldn't ...。

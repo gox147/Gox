@@ -45,6 +45,11 @@
 #      是 nosupportedgpu / nocompatiblegpu, 含 supported 但无 not/un 前缀, S18 的
 #      *notsupported* 与 S19/S20 的 *unsupported*/*notpresent* 均漏判; 改为 contains
 #      兜底 + 合法型号正向哨兵防误杀 (S22c)。
+#      S23 为第三十二窗口新增: WebGPU/DXGI requestAdapter() 无硬件返回
+#      (No adapter found / No suitable adapter / no compatible adapter /
+#      No DXGI adapter) —— 去空格小写后是 noadapter* 家族, 无 not/un 前缀,
+#      S10~S22 词表均漏判 → 伪身份放行; 改为 contains 兜底 + 合法型号正向哨兵
+#      (S23c)。
 #   4. 两条静态守卫 (与黑盒场景正交, 不执行生产脚本): S12 钉 hardware job
 #      跨命令退出码不吞码; S14 钉两脚本闸门函数代码不漂移 (第二十二窗口)。
 #      S14 的理由: 两脚本的 identity_is_placeholder / gpu_identity /
@@ -345,6 +350,18 @@ for script in gpu-track-audit.sh bench-present-4k.sh; do
            "闸门 A" "GATE_PASSED"
   run_case "$script" gate "S22c_合法型号不误杀" 0 "true" "true" "hardware" "NVIDIA RTX A6000" "AMD Radeon RX 7900 XTX" \
            "GATE_PASSED:$script" "闸门 A;闸门 B;::warning::"
+  # S23 no...adapter 错误句 fail-open (本窗口): S10~S22 占位表认 nogpu/notfound/
+  #     nocompatiblegpu, 但 "No adapter found" / "No suitable adapter" /
+  #     "no compatible adapter" / "No DXGI adapter" 去空格小写后是 noadapterfound /
+  #     nosuitableadapter / nocompatibleadapter / nodxgiadapter —— 无 not/un 前缀,
+  #     旧表判「有效身份」→ 闸门 A 放行 → 伪身份披全绿出库, 违背溯源公理。后端给
+  #     hardware 单钉闸门 A; S23c 合法型号正向哨兵防 contains 误杀真硬件。
+  run_case "$script" gate "S23a_NoAdapter拦截" 1 "true" "true" "hardware" "No adapter found" "No suitable adapter" \
+           "闸门 A" "GATE_PASSED"
+  run_case "$script" gate "S23b_NoDXGIAdapter拦截" 1 "true" "true" "hardware" "no compatible adapter" "No DXGI adapter" \
+           "闸门 A" "GATE_PASSED"
+  run_case "$script" gate "S23c_合法型号不误杀" 0 "true" "true" "hardware" "NVIDIA RTX A6000" "AMD Radeon RX 7900 XTX" \
+           "GATE_PASSED:$script" "闸门 A;闸门 B;::warning::"
 done
 
 # ---- S12 workflow 静态守卫 (2026-12-14 第二十窗口): 把「可信数字 job」的
@@ -471,5 +488,5 @@ if [[ "$FAIL" -gt 0 ]]; then
   echo "::error::硬件可信口径闸门回归 $FAIL 场景失败 —— 闸门语义可能被改坏, 修好再合"
   exit 1
 fi
-echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因 / 非空占位身份识别 (N/A / 小写 unknown / null / 0x0000) / 带后缀与 CSV 占位身份识别 (S13, 含合法型号防误杀) / 真实异常占位形态识别 (S15: <unknown>/undefined/notfound/invalid/PCI BDF/(empty), 含合法型号防误杀) / 驱动错误句语义兜底识别 (S16: Failed to initialize NVML / No devices were found / Error: unable to open display / NVIDIA-SMI has failed, 含合法型号防误杀) / 句中 error: 错误句识别 (S17: hip error / driver query error, contains 语义, 含合法型号防误杀) / 句中负义占位词识别 (S18: not found / not supported / invalid / undefined / not available / unknown, contains 语义, 含合法型号防误杀) / 句中无设备与未分配信号识别 (S19: unavailable / not detected / missing / absent / disabled / no GPU / unassigned, contains 语义, 含合法型号防误杀) / 句中缺失与不支持信号识别 (S20: not present / unsupported, contains 语义, 含合法型号防误杀) / 空值与未初始化哨兵识别 (S21: <nil> / (nil) / uninitialized / not initialized, contains 语义, 含合法型号防误杀) / 不支持与不兼容错误句识别 (S22: No supported GPUs were found / no compatible GPU found, contains 语义, 含合法型号防误杀) / hardware job 退出码不吞码 (S12) / 两脚本闸门函数跨脚本同源防漂移 (S14, 含变异自证)。"
+echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因 / 非空占位身份识别 (N/A / 小写 unknown / null / 0x0000) / 带后缀与 CSV 占位身份识别 (S13, 含合法型号防误杀) / 真实异常占位形态识别 (S15: <unknown>/undefined/notfound/invalid/PCI BDF/(empty), 含合法型号防误杀) / 驱动错误句语义兜底识别 (S16: Failed to initialize NVML / No devices were found / Error: unable to open display / NVIDIA-SMI has failed, 含合法型号防误杀) / 句中 error: 错误句识别 (S17: hip error / driver query error, contains 语义, 含合法型号防误杀) / 句中负义占位词识别 (S18: not found / not supported / invalid / undefined / not available / unknown, contains 语义, 含合法型号防误杀) / 句中无设备与未分配信号识别 (S19: unavailable / not detected / missing / absent / disabled / no GPU / unassigned, contains 语义, 含合法型号防误杀) / 句中缺失与不支持信号识别 (S20: not present / unsupported, contains 语义, 含合法型号防误杀) / 空值与未初始化哨兵识别 (S21: <nil> / (nil) / uninitialized / not initialized, contains 语义, 含合法型号防误杀) / 不支持与不兼容错误句识别 (S22: No supported GPUs were found / no compatible GPU found, contains 语义, 含合法型号防误杀) / no...adapter 错误句识别 (S23: No adapter found / No suitable adapter / no compatible adapter / No DXGI adapter, contains 语义, 含合法型号防误杀) / hardware job 退出码不吞码 (S12) / 两脚本闸门函数跨脚本同源防漂移 (S14, 含变异自证)。"
 exit 0

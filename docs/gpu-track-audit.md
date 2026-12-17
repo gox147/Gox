@@ -1649,3 +1649,40 @@ S16 追加的 `*failed*|*unable*|*nodevice*|error:*` 中，前三个为 contains
 **改动文件**：`scripts/gpu-track-audit.sh`、`scripts/bench-present-4k.sh`（各函数注释 + case 语义兜底一行 + mode 回 100755）、`scripts/test-gpu-hardware-gate.sh`（+S22 三场景 + 头部注释 + 汇总行）、本文档（+本条）。零 .go / workflow / 生产渲染代码改动。
 
 诚实口径：本窗口未产出任何 GPU 对照性能数字。闸门回归输入由 PATH shim（fake nvidia-smi/go）合成，非真机跑批。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。白名单迁移设计仅为方案，未落代码、未切闸。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
+
+## 2026-12-18 04:0x 第三十二窗口 —— WebGPU `no…adapter` 伪身份 fail-open 封堵 + S23 回归与四态变异自证
+
+**执行窗口守卫**：北京时间 04:00，位于 19:00–次日 08:30 窗口内，执行前已二次确认（系统时间 + `TZ=Asia/Shanghai date` 双源核对）。
+
+**缺口定位（溯源公理）**：S10~S22 的 `identity_is_placeholder()` 黑名单逐窗口累积，覆盖 short-placeholder / 句中负义词 / 无设备 / 缺失 / 空值哨兵 / no+supported 等形态。但 WebGPU / DXGI / Metal 的 `requestAdapter()` 在**拿不到适配器**时，上层包装层常产出 `"No adapter found"` / `"No suitable adapter"` / `"no compatible adapter"` / `"No DXGI adapter"`。去空格小写后为 `noadapterfound` / `nosuitableadapter` / `nocompatibleadapter` / `nodxgiadapter`：
+
+- S19 的 `nogpu` 要求 `gpu` 紧跟 `no`（此处是 `adapter`）→ 不命中；
+- S18 的 `notfound` 要求 `not` 前缀（此处是 `no`）→ 不命中；
+- S22 的 `nocompatiblegpu` 要求 `gpu` 跟在 `compatible` 后（此处是 `adapter`）→ 不命中。
+
+实测旧表对四类形态均判 VALID → 闸门 A 放行 → **软件兜底/SwiftShader 身份披着 hardware 身份出库**（fail-open），直接违背用户「拒绝无硬件兜底口径」与溯源公理。这是本项目 `gogpu/wgpu` 五后端中最核心的降级路径之一，属真实可推进缺口。
+
+**子项①：S23 形态封堵。** 在两脚本 `identity_is_placeholder()` 的 S22 case 之后、S16/S17 语义兜底之前，新增一行 contains 兜底：
+```
+*noadapter*|*nosuitableadapter*|*nocompatibleadapter*|*nodxgiadapter*) return 0 ;;
+```
+不改函数签名、不改 `gpu_identity` / `gpu_backend_kind`、不动判定流程；仅扩展占位识别表。合法型号（NVIDIA/AMD/Intel/Apple/llvmpipe/Mesa）不含这些形态，不误杀（S23c 正向哨兵钉住）。两脚本逐字同步，S14 守卫从代码层钉死同源。
+
+**子项②：白名单迁移边界。** S22 窗口已给出正向白名单三阶段迁移设计（观察 / 影子 / 硬闸），并明确「无真机合法值样本集前阶段三不启动」。本窗口延续该结论：不切 fail-closed、不新增白名单代码、不改 S22 设计文档，仅继续用黑名单堵可复现的 fail-open。白名单迁移需 `GPU_HARDWARE_RUNNER=true` 真机 runner 采三平台合法值后另窗推进 —— 与用户「拒绝无硬件兜底口径」一致。
+
+**验证（环境口径：Ubuntu 22.04 / Linux x86_64 沙箱，Xvfb + wgpu-software，go1.26.2，无 GPU 硬件 —— 兜底口径，不进闸门、不对外）：**
+
+| 项 | 结果 |
+|---|---|
+| `bash -n` 三脚本 | 全 OK |
+| 硬件可信口径双闸门回归 | **90/90 全 PASS**（2 脚本 × 44 场景 + S12 workflow 守卫 + S14 防漂移守卫含变异自证） |
+| 四态闭环变异自证 | 90/0 → 86/4 → 90/0 → 86/4 → 90/0；FAIL=4 恰为 S23a/S23b × 两脚本（闸门 A 未触发、rc=0 放行）；恢复后与备份逐字一致 |
+| S14 跨脚本防漂移 | 三函数去注释逐行同源，各 54 行；变异自证通过 |
+| 双轨 `go build` / `go vet` gfx | 默认轨 + GPU 轨全 RC=0 / 干净 |
+| `go test -tags gpu ./gfx/gpu -count=1` | ok 0.484s（含 `TestGPUPresentPixelExact`） |
+| 26 组件 CPU vs GPU 像素级 A/B | **26/26 PASS，Prism 视觉一致性零退化**；每组件差异像素 0（软件适配器，非硬件 GPU 数字） |
+| present 全帧 `TestGPUPresentPixelExact` | 差异 **0/120000**（软件适配器，非硬件 GPU 数字） |
+
+**改动文件**：`scripts/gpu-track-audit.sh`、`scripts/bench-present-4k.sh`（各函数注释 + S23 case 一行；推送时显式 mode=`100755`）、`scripts/test-gpu-hardware-gate.sh`（+头部注释 +S23 三场景 +汇总行；mode=`100644`）、本文档（+本条）。零 `.go` / workflow / 生产渲染代码改动。
+
+诚实口径：本窗口未产出任何 GPU 对照性能数字。闸门回归输入由 PATH shim（fake nvidia-smi/go）合成，非真机跑批。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。白名单迁移仅为 S22 既有方案，本窗口未落代码、未切闸。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
