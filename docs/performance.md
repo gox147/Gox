@@ -5708,3 +5708,44 @@ bench-all/bench-compare --runs 5 两轮独立样本 + coldstart + 全闸门。
 > 对外口径纪律（rrIdLN）：引用 node 对比数字必须附「纯解释器 vs JIT」
 > 免责说明 —— gox 为纯解释器，node/bun/V8 为 JIT，同类基线是 goja
 > （本批 fib28 gox/goja 1.08×/1.13×）。
+
+### 12.51 夜间独立复核批（2026-12-17 晨批 08:00，91b007c 干净树，无运行时改动）
+
+本批为独立复核（防退潮，reh9eO/T3-1 纪律）：最新 HEAD（91b007c，G-4 GPU
+fail-open 封堵批之后）干净检出上复跑 bench-all --runs 5 + 双闸门 + 进程级
+冷启动，并核实二进制 commit/dirty 元数据链路。
+
+#### 12.51.1 复核数字（91b007c 干净检出，--runs 5 取中位）
+
+| 指标 | gox | goja | node | gox/goja | gox/node |
+| --- | --- | --- | --- | --- | --- |
+| fib28_ms | 136 | 143 | 26 | **0.95×** | 5.23× |
+| timers10k_ms | 147 | 113 | 131 | 1.30× | 1.12× |
+| startup_ms | 5 | 3 | 21 | 1.67×（跨机型只记录） | 0.24× |
+| rss_kb | 16796 | 7424 | 46484 | 2.26×（跨机型只记录） | 0.36× |
+
+- `check-bench.py` 闸门 8 项判据 **ok**（2 条跨机型记录，无红）。
+- 与 §12.49/§12.50 同带：gox/goja 0.95×~1.15× 带内维持（本批首次进入
+  <1.0×，属同机噪声带，不作为「超越 goja」口径引用）；gox/node 5.23×
+  与 4.9~6.2× 同带，**3× 红线结论不变**——唯一可信路径仍是寄存器化
+  重写（§12.49.3 裁定）。
+
+#### 12.51.2 冷启动复核（T3-5 闸门）
+
+- `check-coldstart.py` 3 项判据 **ok**：inproc_first_frame 0.75ms
+  （基线 1.16ms，0.64×）；进程级首帧 9ms（跨机型只记录）。
+- 进程级口径复测（coldstart.sh，n=7 中位，间隔实测 253ms，引擎口径）：
+  **首帧 12ms / 空载 RSS 21.5MB** —— 与历史引擎口径 8~9ms 同带偏上
+  （沙箱噪声带内；用户形态口径 16~18ms，两者差 ~9ms 全部来自 X server
+  握手抑制，见 §12.21.3）。
+
+#### 12.51.3 二进制元数据核实
+
+- `gox version` 输出含 `commit 91b007c…` / `commit-time` / `built`
+  / `toolchain`（cmd/gox/buildinfo.go，基于 Go vcs stamping）。
+- 脏树豁免语义正常：仅跑批产物（未入库 bench-results 等）不标 dirty，
+  真脏仍标 `(dirty)`。
+
+> 对外口径纪律（rrIdLN）：引用 node 对比数字必须附「纯解释器 vs JIT」
+> 免责说明 —— gox 为纯解释器，node/bun/V8 为 JIT，同类基线是 goja
+> （本批 fib28 gox/goja 0.95×）。3× node 红线未达标，不得摘引为达标。
