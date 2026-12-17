@@ -1553,3 +1553,39 @@ S16 追加的 `*failed*|*unable*|*nodevice*|error:*` 中，前三个为 contains
 **战略提示（留给后续窗口）**：contains 黑名单属被动追赶，新的无硬件错误措辞会持续冒出。正解是把身份判定改为**正向白名单正则**（合法型号形态：NVIDIA/AMD/Intel/llvmpipe/Mesa + 型号串），凡不匹配白名单一律判占位；届时 S10~S19 的黑名单条目可收敛为兜底。本窗口按最小改动原则不越界重构，仅记录方向。
 
 诚实口径：本窗口未产出任何 GPU 对照性能数字。26 组件 A/B 与 present 全帧差异 0 均在 **wgpu-software 适配器 + Xvfb 沙箱**上取得，是视觉一致性证据，**不是硬件 GPU 结论**；闸门语义测试输入由 PATH shim（fake nvidia-smi/go）合成，非真机跑批。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
+
+## 2026-12-17 08:0x 第三十窗口 —— 空值/未初始化哨兵身份 fail-open 封堵 + S21 回归与红绿变异自证
+
+编号顺延第二十九窗口（S20，commit `91b007c`）。本窗口仍只挑 1 个可推进子项，落在 G-4「数字可信」身份闸门主线：零 .go / workflow / 生产渲染代码改动、不产出 GPU 性能数字。执行窗口守卫：触发后先重校北京时间 **2026-12-17 08:04:27（周四）**，早于 08:30、未落入禁止区间（08:30–19:00），处于允许窗口 19:00–次日 08:30 内，放行后才读仓库/改代码。
+
+**缺口：S10~S20 占位表把 Go 空值与 DRM 未初始化哨兵当合法身份，全部漏判。**
+`identity_is_placeholder()` 的占位表覆盖 `N/A/null/none/(empty)/unknown/notfound/unavailable/missing/absent/unsupported/failed/error:` 等负向词，但不含 nil 家族与未初始化信号。抽取当前函数体的实测探针证明：`<nil>` / `(nil)` / `nil` / `GPU model is <nil>` / `uninitialized` / `GPU not initialized` / `device uninitialized on host` / `DRM node uninitialized` 全部 `VALID(放行!)`。来源有两处真实路径：① Go 探测链把 nil interface/pointer 经 fmt 输出为 `<nil>` / `(nil)`；② DRM 节点存在但驱动未绑定时返回 `uninitialized` / `GPU not initialized`。这类值去空格小写后为 `nil` / `uninitialized` / `notinitialized`，不含 S10~S20 任一占位词 → 旧表判有效身份 → 闸门 A 放行 → 伪身份披全绿闸门出库，正是用户明令拒绝的「无硬件兜底冒充硬件结论」，违背溯源公理。合法型号对照组（NVIDIA A100 / RTX A6000 / AMD Radeon RX 7900 XTX / Intel UHD 630 / Intel Arc A770 / llvmpipe / Mesa / Mesa OffScreen / Apple M2 Max）保持放行，误杀边界清晰。
+
+**修复：两脚本 `identity_is_placeholder()` 逐字同步，新增 contains 兜底一行。**
+在 S20 缺失/不支持行之后追加：
+
+```bash
+*nil*|*uninitialized*|*notinitialized*) return 0 ;;
+```
+
+函数注释头同步标注 S21 口径。两处同步（S14 跨脚本同源守卫 + 逐行比对钉死，实测函数体 52 行逐字相同）。
+
+**回归 S21（3 场景 × 2 脚本）**：S21a nil 空值哨兵（`<nil>` + `(nil)`）、S21b 未初始化（`uninitialized` + `GPU not initialized`）、S21c 合法型号正向哨兵必放行。后端均给 hardware 单钉闸门 A。测试脚本头部场景计数 35→38。
+
+**红绿变异自证**：临时移除两生产脚本的 S21 行模拟补丁前态 → S21a/S21b 两脚本共 4 项因闸门 A 未触发（rc=0 放行）转红；恢复生产行 → 78/0 全绿；S21c 合法型号正向哨兵两态均稳定放行。临时副本测完即清理、未污染提交。
+
+验证（环境口径：Ubuntu 22.04 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 兜底口径：不进闸门、不对外）：
+
+| 项 | 结果 |
+|---|---|
+| `bash -n` 三脚本 | 全 OK |
+| 硬件可信口径双闸门回归 | **78/78 全 PASS**（2 脚本 × 38 场景 + S12 workflow 守卫 + S14 防漂移守卫含变异自证） |
+| 红绿变异自证 | 移除 S21 行 → S21a/b 共 4 项转红；恢复 → 78/0，闭环成立 |
+| 双轨 `go build` / `go vet` gfx | 默认轨 + GPU 轨全 RC=0 / 干净 |
+| `go test -tags gpu ./gfx/gpu/...`（含 26 组件 A/B + present 像素门） | ok 0.262s 全绿 |
+
+**改动文件**：`scripts/gpu-track-audit.sh`、`scripts/bench-present-4k.sh`（各函数注释 + case 兜底一行）、`scripts/test-gpu-hardware-gate.sh`（+S21 三场景 + 头部注释 + 汇总行）、本文档（+本条）。零 .go / workflow / 生产渲染代码改动。
+
+**战略提示（沿用第二十八窗口）**：contains 黑名单属被动追赶，正解是把身份判定改为正向白名单正则；本窗口按最小改动原则不越界重构。
+
+诚实口径：本窗口未产出任何 GPU 对照性能数字。闸门回归输入由 PATH shim 合成，非真机跑批。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。

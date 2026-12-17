@@ -65,8 +65,9 @@ mkdir -p "$OUT"
 #   S19 起无设备/未分配信号 (unavailable/not detected/missing/absent/disabled/
 #   no GPU/unassigned) 同样纳入 contains (见下)。
 #   S20 起补 not present/unsupported 形态 (见下)。
+#   S21 起补 nil/<nil>/(nil)/uninitialized/not initialized 空值/未初始化哨兵 (见下)。
 #   合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD / llvmpipe / Mesa ...) 不含这些词,
-#   不会被误杀 (见 S13/S15/S18/S19/S20 回归与变异自证)。
+#   不会被误杀 (见 S13/S15/S18/S19/S20/S21 回归与变异自证)。
 identity_is_placeholder() {
   local v
   v="$(printf '%s' "${1:-}" | tr -d '[:space:]')"
@@ -96,6 +97,13 @@ identity_is_placeholder() {
     #   语义等价但字面不同; 旧表判有效身份 → 闸门 A 放行 → 伪身份披全绿出库 (fail-open)。
     #   合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD / llvmpipe / Mesa) 不含这些词。
     *notpresent*|*unsupported*) return 0 ;;
+    # S21 (本窗口): 空值/未初始化哨兵 contains 兜底。Go 探测链把 nil interface/
+    #   pointer 经 fmt 格式化为 "<nil>" / "(nil)"; DRM 节点存在但驱动未绑定时
+    #   返回 "uninitialized" / "GPU not initialized"。去空格小写后是 nil /
+    #   uninitialized / notinitialized, 不含 S10~S20 任何词 → 旧表判有效身份 →
+    #   闸门 A 放行 → 伪身份披全绿出库 (fail-open)。合法型号 (NVIDIA/AMD/Intel/
+    #   llvmpipe/Mesa) 不含这些词, 不误杀 (S21c 正向哨兵)。
+    *nil*|*uninitialized*|*notinitialized*) return 0 ;;
     # S16/S17 语义兜底: 驱动/探针异常会返回「完整错误句」而非短占位值 ——
     #   Failed to initialize NVML: Driver/library version mismatch / No devices were found /
     #   Error: unable to open display / NVIDIA-SMI has failed because it couldn't ...。

@@ -17,7 +17,7 @@
 #        -gate 模式: 环境头块前插 `echo GATE_PASSED; exit 0` —— 闸门放行才到达,
 #                    拦截则提前 exit 1, 据此断言退出码;
 #        -env  模式: 环境头块后插 `cat <report>; exit 0` —— 断言环境头口径文本;
-#   3. 跑 35 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
+#   3. 跑 38 场景 × 2 脚本, 断言 exit code + 关键输出串 (含/不含)。
 #      S13 为第二十一窗口新增: 带后缀/CSV 占位身份拦截 + 合法型号防误杀。
 #      S15 为第二十三窗口新增: <unknown>/undefined/notfound/invalid/PCI BDF/(empty)
 #      占位身份拦截 + 合法型号防误杀 (S15d 正向哨兵)。
@@ -37,6 +37,9 @@
 #      S20 为第二十九窗口新增: 句中缺失/不支持信号 (GPU not present / unsupported GPU)
 #      —— 与 S19 的 missing/absent/notdetected 语义等价但字面不同, S10~S19 词表均漏判;
 #      改为 contains 全覆盖 + 合法型号正向哨兵防误杀 (S20c)。
+#      S21 为第三十窗口新增: 空值/未初始化哨兵 (<nil> / (nil) / uninitialized /
+#      not initialized) —— Go fmt 的 nil 哨兵与 DRM 驱动未绑定状态, S10~S20 词表
+#      均漏判; 改为 contains 全覆盖 + 合法型号正向哨兵防误杀 (S21c)。
 #   4. 两条静态守卫 (与黑盒场景正交, 不执行生产脚本): S12 钉 hardware job
 #      跨命令退出码不吞码; S14 钉两脚本闸门函数代码不漂移 (第二十二窗口)。
 #      S14 的理由: 两脚本的 identity_is_placeholder / gpu_identity /
@@ -312,6 +315,19 @@ for script in gpu-track-audit.sh bench-present-4k.sh; do
            "闸门 A" "GATE_PASSED"
   run_case "$script" gate "S20c_合法型号不误杀" 0 "true" "true" "hardware" "NVIDIA A100-SXM4-40GB" "AMD Radeon RX 7900 XTX" \
            "GATE_PASSED:$script" "闸门 A;闸门 B;::warning::"
+  # S21 空值/未初始化哨兵 fail-open (本窗口): S10~S20 占位表覆盖 N/A/null/none/
+  #     (empty)/unknown/notfound/.../missing/unsupported 等, 但 Go 探测链把 nil
+  #     interface/pointer 经 fmt 输出 "<nil>" / "(nil)", DRM 节点存在但驱动未绑定时
+  #     返回 "uninitialized" / "GPU not initialized"。去空格小写后是 nil /
+  #     uninitialized / notinitialized, 不含 S10~S20 任何词 → 旧表判「有效身份」→
+  #     闸门 A 放行 → 伪身份披全绿出库, 违背溯源公理。后端给 hardware 单钉闸门 A;
+  #     S21c 合法型号正向哨兵防 contains 误杀真硬件。
+  run_case "$script" gate "S21a_nil空值哨兵拦截" 1 "true" "true" "hardware" "<nil>" "(nil)" \
+           "闸门 A" "GATE_PASSED"
+  run_case "$script" gate "S21b_uninitialized拦截" 1 "true" "true" "hardware" "uninitialized" "GPU not initialized" \
+           "闸门 A" "GATE_PASSED"
+  run_case "$script" gate "S21c_合法型号不误杀" 0 "true" "true" "hardware" "NVIDIA RTX A6000" "Mesa Intel(R) Xe Graphics" \
+           "GATE_PASSED:$script" "闸门 A;闸门 B;::warning::"
 done
 
 # ---- S12 workflow 静态守卫 (2026-12-14 第二十窗口): 把「可信数字 job」的
@@ -438,5 +454,5 @@ if [[ "$FAIL" -gt 0 ]]; then
   echo "::error::硬件可信口径闸门回归 $FAIL 场景失败 —— 闸门语义可能被改坏, 修好再合"
   exit 1
 fi
-echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因 / 非空占位身份识别 (N/A / 小写 unknown / null / 0x0000) / 带后缀与 CSV 占位身份识别 (S13, 含合法型号防误杀) / 真实异常占位形态识别 (S15: <unknown>/undefined/notfound/invalid/PCI BDF/(empty), 含合法型号防误杀) / 驱动错误句语义兜底识别 (S16: Failed to initialize NVML / No devices were found / Error: unable to open display / NVIDIA-SMI has failed, 含合法型号防误杀) / 句中 error: 错误句识别 (S17: hip error / driver query error, contains 语义, 含合法型号防误杀) / 句中负义占位词识别 (S18: not found / not supported / invalid / undefined / not available / unknown, contains 语义, 含合法型号防误杀) / 句中无设备与未分配信号识别 (S19: unavailable / not detected / missing / absent / disabled / no GPU / unassigned, contains 语义, 含合法型号防误杀) / 句中缺失与不支持信号识别 (S20: not present / unsupported, contains 语义, 含合法型号防误杀) / hardware job 退出码不吞码 (S12) / 两脚本闸门函数跨脚本同源防漂移 (S14, 含变异自证)。"
+echo "全部闸门语义钉住: 身份闸门 A / 后端闸门 B / 探测失败拒绝 / 逃生阀 / 环境头两态口径 / 硬闸门全绿正向放行 / 双闸门同时失败收集全因 / 非空占位身份识别 (N/A / 小写 unknown / null / 0x0000) / 带后缀与 CSV 占位身份识别 (S13, 含合法型号防误杀) / 真实异常占位形态识别 (S15: <unknown>/undefined/notfound/invalid/PCI BDF/(empty), 含合法型号防误杀) / 驱动错误句语义兜底识别 (S16: Failed to initialize NVML / No devices were found / Error: unable to open display / NVIDIA-SMI has failed, 含合法型号防误杀) / 句中 error: 错误句识别 (S17: hip error / driver query error, contains 语义, 含合法型号防误杀) / 句中负义占位词识别 (S18: not found / not supported / invalid / undefined / not available / unknown, contains 语义, 含合法型号防误杀) / 句中无设备与未分配信号识别 (S19: unavailable / not detected / missing / absent / disabled / no GPU / unassigned, contains 语义, 含合法型号防误杀) / 句中缺失与不支持信号识别 (S20: not present / unsupported, contains 语义, 含合法型号防误杀) / 空值与未初始化哨兵识别 (S21: <nil> / (nil) / uninitialized / not initialized, contains 语义, 含合法型号防误杀) / hardware job 退出码不吞码 (S12) / 两脚本闸门函数跨脚本同源防漂移 (S14, 含变异自证)。"
 exit 0
