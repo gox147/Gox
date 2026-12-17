@@ -66,8 +66,9 @@ mkdir -p "$OUT"
 #   no GPU/unassigned) 同样纳入 contains (见下)。
 #   S20 起补 not present/unsupported 形态 (见下)。
 #   S21 起补 nil/<nil>/(nil)/uninitialized/not initialized 空值/未初始化哨兵 (见下)。
+#   S22 起补 No supported GPUs / no compatible GPU 不支持/不兼容错误句 (见下)。
 #   合法型号 (NVIDIA A100 / AMD Radeon / Intel UHD / llvmpipe / Mesa ...) 不含这些词,
-#   不会被误杀 (见 S13/S15/S18/S19/S20/S21 回归与变异自证)。
+#   不会被误杀 (见 S13/S15/S18/S19/S20/S21/S22 回归与变异自证)。
 identity_is_placeholder() {
   local v
   v="$(printf '%s' "${1:-}" | tr -d '[:space:]')"
@@ -104,6 +105,15 @@ identity_is_placeholder() {
     #   闸门 A 放行 → 伪身份披全绿出库 (fail-open)。合法型号 (NVIDIA/AMD/Intel/
     #   llvmpipe/Mesa) 不含这些词, 不误杀 (S21c 正向哨兵)。
     *nil*|*uninitialized*|*notinitialized*) return 0 ;;
+    # S22 (本窗口): 不支持/不兼容的 GPU 类错误句 contains 兜底。nvidia-smi / CUDA
+    #   探测在无可用设备时还会返回 "No supported GPUs were found" /
+    #   "No supported GPU detected" / "no compatible GPU found"。去空格小写后是
+    #   nosupportedgpu* / nocompatiblegpu*, 含 supported / gpu 但注意现有 S18 只认
+    #   notsupported（有 not 前缀）, S19/S20 认 unsupported / notpresent —— 这三类
+    #   「no + supported/compatible」字面均不含 not/un, 实测旧表判 VALID(放行!) →
+    #   伪身份披全绿闸门出库 (fail-open)。改为 contains 兜底; 合法型号 (NVIDIA/
+    #   AMD/Intel/llvmpipe/Mesa/Apple) 不含这些词, 不误杀 (S22c 正向哨兵)。
+    *nosupportedgpu*|*nocompatiblegpu*) return 0 ;;
     # S16/S17 语义兜底: 驱动/探针异常会返回「完整错误句」而非短占位值 ——
     #   Failed to initialize NVML: Driver/library version mismatch / No devices were found /
     #   Error: unable to open display / NVIDIA-SMI has failed because it couldn't ...。

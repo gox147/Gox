@@ -1589,3 +1589,63 @@ S16 追加的 `*failed*|*unable*|*nodevice*|error:*` 中，前三个为 contains
 **战略提示（沿用第二十八窗口）**：contains 黑名单属被动追赶，正解是把身份判定改为正向白名单正则；本窗口按最小改动原则不越界重构。
 
 诚实口径：本窗口未产出任何 GPU 对照性能数字。闸门回归输入由 PATH shim 合成，非真机跑批。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
+
+## 2026-12-18 00:09 第三十一窗口 —— 不支持/不兼容 GPU 错误句 fail-open 封堵 + S22 四态变异自证 + 正向白名单迁移设计
+
+编号顺延第三十窗口（S21）。本窗口挑 2 个可推进子项：① G-4「数字可信」身份闸门 S22 补丁；② 正向白名单迁移设计（只出设计、不改闸门实现）。零 .go / workflow / 生产渲染代码改动、不产出 GPU 性能数字。执行窗口守卫：会话压缩恢复后第一件事重校北京时间 **2026-12-18 00:09:00（周五）**，处于允许窗口 19:00–次日 08:30 内，放行后才读仓库/改代码。基线 HEAD（API 查 `gox147/Gox`）：`cd3aa7c7a3d67ae8b205809f96d4cedb370bad98`，`docs(perf)/bench: [复核批 2026-12-17 晚]…`，`2026-12-17T12:06:01Z`。
+
+**缺口：S10~S21 占位表把「不支持 / 不兼容」错误句当合法身份，fail-open 放行。**
+`identity_is_placeholder()` 已有 `notsupported`（S18，带 not 前缀）、`unsupported`（S20）、`notpresent`（S20），但 nvidia-smi / CUDA 探测在无可用设备时还返回 `No supported GPUs were found`、`No supported GPU detected`、`no compatible GPU found`。去空格小写后为 `nosupportedgpu…` / `nocompatiblegpu…` —— 字面含 `supported` / `gpu`，却**不含** `not` / `un` 前缀，S18/S20 均不命中。抽取当前函数体的实测探针证明三句全部 `VALID(放行!)` → 闸门 A 放行 → 伪身份披全绿闸门出库，正是用户明令拒绝的「无硬件兜底冒充硬件结论」，违背溯源公理。合法型号对照组（NVIDIA A100-SXM4-40GB / RTX A6000 / AMD Radeon RX 7900 XTX / Intel UHD 630 / llvmpipe / Mesa OffScreen / Apple M2 Max / `0x10de 0x1b06` / `VGA compatible controller: NVIDIA Corporation GA104`）全部保持放行，误杀边界清晰。
+
+**修复：两脚本 `identity_is_placeholder()` 逐字同步，新增 contains 兜底一行。**
+在 S21 空值哨兵行之后追加：
+
+```bash
+*nosupportedgpu*|*nocompatiblegpu*) return 0 ;;
+```
+
+函数注释头同步标注 S22 口径。`gpu-track-audit.sh`、`bench-present-4k.sh` 两处同步（S14 跨脚本同源守卫 + 逐行比对钉死；去注释后三函数各 53 行同源，S14 变异自证通过）。
+
+**回归 S22（3 场景 × 2 脚本）**：S22a `No supported GPUs were found` + `No supported GPU detected`、S22b `no compatible GPU found` + 合法驱动 `535.104.05`、S22c 合法型号正向哨兵必放行。后端均给 hardware 单钉闸门 A。S22b 初版驱动误用 `ERROR: no compatible GPU device present`，被 S17 `*error:*` 顺带拦下（变异态假阳性），已改为合法版本号使 S22 独立成立。测试脚本头部场景计数 38→41，汇总行同步纳入 S22。
+
+**四态闭环变异自证（本轮实测）**：以「临时移除两脚本 S22 生产行」模拟补丁前态，完整跑五态：
+
+| 态 | 操作 | 结果 |
+|---|---|---|
+| 1 | 当前绿态 | PASS=84 FAIL=0 |
+| 2 | 移除 S22 行 | PASS=80 FAIL=4（恰为 S22a/S22b × 两脚本，闸门 A 未触发 rc=0 放行） |
+| 3 | 恢复 S22 行 | PASS=84 FAIL=0 |
+| 4 | 再移除 S22 行 | PASS=80 FAIL=4 |
+| 5 | 再恢复 S22 行 | PASS=84 FAIL=0，与备份逐字一致 |
+
+闭环成立，证明 S22 独立钉住该 fail-open，而非被 S12/S14 静态守卫顺带发现。临时副本测完即清理，未污染提交。
+
+**子项②：正向白名单迁移设计（只设计、本窗口不实施）。** 历史窗口 S10~S21 反复「打地鼠」，审计文档自身已多次记正解是白名单。本窗口给出可执行迁移方案，但不越界改闸门：
+
+- **为何不立即切 fail-closed**：`identity_is_placeholder()` 一个函数同时校验 `gpu_model` / `gpu_driver` / `os` 三个值域，形态完全不同 —— 型号是「厂商 + 型号串」（NVIDIA/AMD/Intel/Apple/llvmpipe/Mesa 或 PCI 串）；驱动可能是纯数字版本 `535.104.05`、也可能带 `NVIDIA-SMI … Driver Version:` 前缀；OS 是发行版自由文本 `Ubuntu 22.04.3 LTS / Linux 6.5.0-35-generic`。纯数字驱动与占位 `0x0` / `0000:` 形态重叠，单一白名单正则无法安全覆盖三域。更关键的是**没有真实硬件 runner 采样合法值**，此时把闸门改 fail-closed 会把真硬件判死（闸门恒红，比 fail-open 更隐蔽的失效）。拆成三个函数 + 两脚本同步 + S14 守卫同步改，超出本窗口边界。
+- **阶段一 观察态（soft signal）**：新增旁路 `identity_whitelist_verdict()` 按字段分别判定，结果只写入 CI artifact 观察列，**不参与闸门判定**；`identity_is_placeholder()` 行为零变化。
+- **阶段二 影子态（shadow）**：白名单判占位但黑名单放行 → 记 `WHITELIST_MISMATCH` 候选；在 `GPU_HARDWARE_RUNNER=true` 真机 runner 上采 ≥3 平台的合法值，确认零 false positive 才准入阶段三。
+- **阶段三 硬闸态（fail-closed）**：先切值域最清晰的 `gpu_model`，driver/os 维持黑名单为主 + 白名单辅助；用 `GPU_IDENTITY_WHITELIST_STRICT=true` 控制，默认 false；逃生阀 `GPU_REQUIRE_HW_IDENTITY=false` 保留但仅诊断、且强制输出 `::warning::`。
+- **误杀控制**：每条白名单正则必须配 S22c 式合法型号正向哨兵 + 真机样本回归；命中失败输出可诊断 `::warning::` 而非静默拒绝。
+- **证据门槛**：无真机合法值样本集前阶段三不启动 —— 与用户「拒绝无硬件兜底口径」一致。
+
+验证（环境口径：Ubuntu 22.04 / Linux x86_64 沙箱，Xvfb + wgpu-software，**无 GPU 硬件** —— 兜底口径：不进闸门、不对外）：
+
+| 项 | 结果 |
+|---|---|
+| `bash -n` 三脚本 | 全 OK |
+| 硬件可信口径双闸门回归 | **84/84 全 PASS**（2 脚本 × 41 场景 + S12 workflow 守卫 + S14 防漂移守卫含变异自证） |
+| 四态闭环变异自证 | 84/0 → 80/4 → 84/0 → 80/4 → 84/0，恢复后与备份逐字一致 |
+| S14 跨脚本防漂移 | 三函数去注释逐行同源，各 53 行；变异自证通过 |
+| 双轨 `go build` / `go vet` gfx | 默认轨 + GPU 轨全 RC=0 / 干净 |
+| `go test -tags gpu ./gfx/gpu -skip ^TestGPUSnapshotAB26$` | ok 0.026s，全绿（含 `TestGPUPresentPixelExact`） |
+| 26 组件 CPU vs GPU 像素级 A/B | **26/26 PASS，Prism 视觉一致性零退化**；每组件差异像素 0（软件适配器，非硬件 GPU 数字） |
+| present 全帧 `TestGPUPresentPixelExact` | 差异 **0/120000**（软件适配器，非硬件 GPU 数字） |
+| 默认轨 `go test ./gfx/... -count=1 -skip ^TestGalleryShotScripts$` | 10 包全 ok（本轮 `gfx/x11` 亦 ok，历史记录的 `TestInternAtoms2MatchesIndividual` FAIL 未复现） |
+| 六目标交叉编译 | windows/linux amd64+arm64 `-tags gpu`、darwin amd64+arm64 `-tags gpu,nofakecgo` 全 RC=0 |
+
+**附带修复：CI 可执行位回归（API 推送丢 mode 导致主闸门连红 3 次）。** 推送前查 CI 发现 `gpu-present` 最近 3 次 run（含 S21 的 `1036121`）全 failure，失败 step 均为「脚本可执行位守卫 (Git Data API 丢 mode 防再犯)」；API 读 tree 证实 `scripts/gpu-track-audit.sh`、`scripts/bench-present-4k.sh` 当前 mode=`100644`，而这两个脚本在 workflow 里以 `./scripts/...` 直接执行、守卫要求 `100755`。即 S18~S21 多次经 Git Data API 推码时 tree entry 漏写 mode，把可执行位写回 100644，正是 workflow 注释两次踩过的坑（04:33 dee1c301、22:00 730a143）。本次推送显式把两脚本 mode 写成 `100755`（`docs/gpu-track-audit.md`、`scripts/test-gpu-hardware-gate.sh` 保持 `100644`，后者在 workflow 中以 `bash xxx.sh` 调用、守卫不覆盖）。纯 tree 元数据修复，零内容副作用，目标是让主闸门恢复绿。
+
+**改动文件**：`scripts/gpu-track-audit.sh`、`scripts/bench-present-4k.sh`（各函数注释 + case 语义兜底一行 + mode 回 100755）、`scripts/test-gpu-hardware-gate.sh`（+S22 三场景 + 头部注释 + 汇总行）、本文档（+本条）。零 .go / workflow / 生产渲染代码改动。
+
+诚实口径：本窗口未产出任何 GPU 对照性能数字。闸门回归输入由 PATH shim（fake nvidia-smi/go）合成，非真机跑批。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。白名单迁移设计仅为方案，未落代码、未切闸。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
