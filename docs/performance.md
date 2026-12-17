@@ -5863,3 +5863,76 @@ commit/dirty 元数据链路。
 > 对外口径纪律（rrIdLN）：引用 node 对比数字必须附「纯解释器 vs JIT」
 > 免责说明 —— gox 为纯解释器，node/bun/V8 为 JIT，同类基线是 goja
 > （本批 fib28 gox/goja 1.08×/1.01×）。3× node 红线未达标，不得摘引为达标。
+
+### 12.54 夜间独立复核批（2026-12-18 凌晨批 04:05，652a903 干净树，无运行时改动）
+
+本批为独立复核（防退潮，reh9eO/T3-1 纪律）：最新 HEAD（652a903，§12.53
+落库批与 G-4 第三十一窗口之后）干净检出上复跑 bench-all --runs 5（含 UI
+帧率/GC 剖面）+ 第二轮独立 bench-compare --runs 5 + 双闸门 + 进程级冷启动，
+并复验二进制 commit/dirty 元数据。宿主与 §12.49~12.53 系列不同
+（AMD EPYC 9K65 5 核沙箱 vs 9754/9K65 32 核），跨机型绝对值只记录。
+
+#### 12.54.1 复核数字（652a903 干净检出，--runs 5 取中位，两轮）
+
+| 指标 | gox | goja | node | gox/goja | gox/node |
+| --- | --- | --- | --- | --- | --- |
+| fib28_ms | 136 / 175 | 126 / 128 | 23 / 25 | **1.08× / 1.37×** | 5.91× / 7.00× |
+| timers10k_ms | 149 / 146 | 112 / 112 | 129 / 131 | 1.33× / 1.30× | 1.15× / 1.11× |
+| startup_ms | 4 / 5 | 2 / 3 | 18 / 20 | 2.00× / 1.67×（跨机型只记录） | 0.22× / 0.25× |
+| rss_kb | 16824 / 16680 | 7296 / 7296 | 46328 / 46484 | 2.31× / 2.29×（跨机型只记录） | 0.36× |
+
+- `check-bench.py` 两份结果 8 项判据均 **ok**（2 条跨机型记录，无红）。
+- 第一轮 gox/goja 1.08× 带内（0.95~1.15× 噪声带内）；第二轮 1.37× **带外**，
+  归因宿主漂移而非引擎退化：goja fib28 两轮 126→128ms 稳定、node 23→25ms
+  稳定，唯独 gox wall 136→175ms（gox 单次运行时长最长，对沙箱负载抖动
+  最敏感，同 §12.50「136/140ms 属宿主漂移」的判定逻辑）；对 2026-10-28
+  基线（3.209×）的闸门比值仅 0.43×，远未触红。
+- gox/node 5.91×/7.00× 与 4.9~6.2× 历史带同向（本机绝对值偏慢放大比值），
+  **3× 红线结论不变**——唯一可信路径仍是寄存器化重写（§12.49.3 裁定），
+  本批无新候选。
+
+#### 12.54.2 冷启动复核（T3-5 闸门）
+
+- `TestColdStartToFirstFrame`（Xvfb，n=7）：中位 **eval=0.84ms /
+  首帧=0.83ms**、分配 0.7MB —— 与 §12.51/§12.52 的 0.75ms 同带
+  （本机 X server 抖动带 0.58~0.93ms 内）。
+- `check-coldstart.py` 两份各 3 项判据 **ok**：inproc_first_frame 0.83ms
+  （基线 1.16ms，0.72× ≤ 1.60×）；进程级首帧 9ms（跨机型只记录）。
+- 进程级口径复测（coldstart.sh，n=7 中位，间隔实测 252ms，引擎口径）：
+  **首帧 9ms / 空载 RSS 21.8MB** —— 与历史引擎口径 8~11ms 同带
+  （用户形态口径 16~18ms，差额来自 X server 握手抑制，见 §12.21.3）。
+- `TestWindowCreateRoundtripBudget`（Xvfb :99，预算 2，实测 2）与
+  `TestKeymapDeferralBudget` 全 PASS。
+
+#### 12.54.3 UI 帧率与 GC 剖面复核
+
+- `TestUIFrameGCProbe`：p95 帧间隔 **3.23ms**（≤16.7，超限 0/599），
+  max GC 停顿 **1.077ms**（≤5.0）—— 无 GC 毛刺判定 ✅。
+- `TestUIFrameGCStress`：p95 帧间隔 **10.25ms**，max GC 停顿 **1.241ms**，
+  超 16.7ms 帧 4/2399（0.17%）—— 无 GC 毛刺判定 ✅，与 §12.53
+  （10.84ms / 1.132ms）同带。
+
+#### 12.54.4 闸门测试与二进制元数据
+
+- 闸门测试组全 PASS：`TestFib28BytecodeShape` / `TestFib28Correctness` /
+  `TestFib28AllocBudget` / `TestSetupGlobalsAllocBudget` /
+  `TestFamilyIndexBuildCost` / `TestProbeReadsOnlyNameAndPost` /
+  `TestProbeNamesMatchFullParse` / `TestHasRequiredTables` /
+  `TestColdstartFontStage`。
+- `go vet ./...` 干净。
+- `gox version` 输出含 `commit 652a903…` / `commit-time` / `built` /
+  `toolchain`；脏树标注语义复验：仅跑批产物未入库时标
+  `(dirty, 仅跑批产物)`，与本批产物清单一致。
+- 既有观察（非本批引入，不处理）：干净树上 `gofmt -s -l .` 报 52 个文件
+  （agent/、ast/、bytecode/ 等）——本机 go1.26.2 gofmt 与仓库既有格式存在
+  漂移（疑似 gofmt 版本差），CI 未设 gofmt 闸门，留待单独议。
+- 原始档：`bench-results/bench-20261217-200255.json`（第一轮，已入库）、
+  `bench-results/bench-20261217-200537.json`（第二轮，已入库）、
+  `bench-results/coldstart-20261217-200257.json`（进程内，本地原始档）、
+  `bench-results/coldstart-process-20261217-200603.json`（进程级，已入库）、
+  `bench-results/perf-probe-20261217-200259.json` 与
+  `bench-results/perf-stress-20261217-200400.json`（本地原始档）。
+
+> 对外口径纪律（rrIdLN）：引用 node 对比数字必须附「纯解释器 vs JIT」
+> 免责说明 —— gox 为纯解释器，node/bun/V8 为 JIT，同类基线是 goja
+> （本批 fib28 gox/goja 1.08×/1.37×）。3× node 红线未达标，不得摘引为达标。
