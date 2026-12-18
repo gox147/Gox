@@ -5936,3 +5936,64 @@ commit/dirty 元数据链路。
 > 对外口径纪律（rrIdLN）：引用 node 对比数字必须附「纯解释器 vs JIT」
 > 免责说明 —— gox 为纯解释器，node/bun/V8 为 JIT，同类基线是 goja
 > （本批 fib28 gox/goja 1.08×/1.37×）。3× node 红线未达标，不得摘引为达标。
+
+### 12.55 夜间独立复核批（2026-12-18 晨批 08:04，7dd178d 干净树，无运行时改动）
+
+本批为独立复核（防退潮，reh9eO/T3-1 纪律）：最新 HEAD（7dd178d，§12.54
+落库批与 G-4 第三十二窗口之后）干净树上复跑 bench-all --runs 5（含 UI
+帧率/GC 剖面）+ 第二轮独立 bench-compare --runs 5 + 双闸门 + 进程级冷启动，
+并复验二进制 commit/dirty 元数据。
+
+#### 12.55.1 复核数字（7dd178d 干净树，--runs 5 取中位，两轮）
+
+| 指标 | gox | goja | node | gox/goja | gox/node |
+| --- | --- | --- | --- | --- | --- |
+| fib28_ms | 140 / 136 | 133 / 130 | 28 / 25 | **1.05× / 1.05×** | 5.00× / 5.44× |
+| timers10k_ms | 152 / 148 | 113 / 114 | 133 / 131 | 1.35× / 1.30× | 1.14× / 1.13× |
+| startup_ms | 4 / 4 | 3 / 2 | 20 / 21 | 1.33×（跨机型只记录） | 0.20× / 0.19× |
+| rss_kb | 16684 / 17060 | 7296 / 7424 | 46424 / 46424 | 2.29× / 2.30×（跨机型只记录） | 0.36× |
+
+- `check-bench.py` 两份结果 8 项判据均 **ok**（2 条跨机型记录，无红）。
+- 与 §12.49~§12.54 同带：gox/goja 1.05× 两轮带内维持（0.95~1.15× 噪声带）；
+  gox/node 5.00×/5.44× 与 4.9~7.0× 同带，**3× 红线结论不变**——唯一可信
+  路径仍是寄存器化重写（§12.49.3 裁定），本批无新候选。
+
+#### 12.55.2 冷启动复核（T3-5 闸门）
+
+- `TestColdStartToFirstFrame`（Xvfb，n=7）：中位 **eval=0.57ms /
+  首帧=0.56ms**、分配 0.7MB —— 与 §12.52/§12.53 的 0.58~0.75ms 同带偏下。
+- `check-coldstart.py` 3 项判据 **ok**：inproc_first_frame 0.56ms
+  （基线 1.16ms，0.48× ≤ 1.60×）；进程级首帧 10ms（跨机型只记录）。
+- 进程级口径复测（coldstart.sh，n=7 中位，间隔实测 252ms，引擎口径）：
+  **首帧 10ms / 空载 RSS 21.2MB** —— 与历史引擎口径 8~11ms 同带
+  （用户形态口径 16~18ms，差额来自 X server 握手抑制，见 §12.21.3）。
+- `TestWindowCreateRoundtripBudget`（预算 2，实测 2）与
+  `TestKeymapDeferralBudget` 在 Xvfb :98 下全 PASS。
+
+#### 12.55.3 UI 帧率与 GC 剖面复核
+
+- `TestUIFrameGCProbe`：p95 帧间隔 **3.17ms**（≤16.7，超限 0/599），
+  max GC 停顿 **1.103ms**（≤5.0）—— 无 GC 毛刺判定 ✅。
+- `TestUIFrameGCStress`：p95 帧间隔 **10.56ms**，max GC 停顿 **1.439ms**，
+  超 16.7ms 帧 5/2399（0.20%）—— 无 GC 毛刺判定 ✅，与 §12.53/§12.54
+  （10.25~10.84ms）同带。
+
+#### 12.55.4 闸门测试与二进制元数据
+
+- 闸门测试组全 PASS：`TestFib28BytecodeShape` / `TestFib28Correctness` /
+  `TestFib28AllocBudget` / `TestSetupGlobalsAllocBudget` /
+  `TestFamilyIndexBuildCost` / `TestProbeReadsOnlyNameAndPost` /
+  `TestProbeNamesMatchFullParse` / `TestHasRequiredTables`。
+- `go vet ./...` 干净。
+- `gox version` 输出含 `commit 7dd178d…` / `commit-time` / `built` /
+  `toolchain`（cmd/gox/buildinfo.go，基于 Go vcs stamping）。
+- 原始档：`bench-results/bench-20261218-000606.json`（第一轮，已入库）、
+  `bench-results/bench-20261218-000741.json`（第二轮，已入库）、
+  `bench-results/coldstart-20261218-000608.json`（进程内，本地原始档）、
+  `bench-results/coldstart-process-20261218-000738.json`（进程级，已入库）、
+  `bench-results/perf-probe-20261218-000610.json` 与
+  `bench-results/perf-stress-20261218-000713.json`（本地原始档）。
+
+> 对外口径纪律（rrIdLN）：引用 node 对比数字必须附「纯解释器 vs JIT」
+> 免责说明 —— gox 为纯解释器，node/bun/V8 为 JIT，同类基线是 goja
+> （本批 fib28 gox/goja 1.05×/1.05×）。3× node 红线未达标，不得摘引为达标。
