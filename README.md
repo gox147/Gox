@@ -67,9 +67,9 @@ flex 布局 + JSX + 信号驱动更新，win32 / X11 / cocoa 窗口后端）、�
 
 - **不适合做 Web 后端或替代 Node.js** —— 不支持 CommonJS（`require`）与 npm 生态的大多数包，见 [兼容性矩阵](docs/compat-matrix.md)。
 - **不适合 CPU 密集的计算任务** —— 纯解释器，无 JIT，`fib28` 纯计算相对 goja（同为纯解释器）为 <!-- perf-numbers:begin readme-threshold -->
-**1.03×**（2026-11-17 本机夜批复测，落入同类阈值 ×1.25 内）
+**1.08×**（2026-12-18 本机夜批复测，落入同类阈值 ×1.25 内）
 <!-- perf-numbers:end readme-threshold -->，与 V8 等 JIT 栈的差距是数量级且属**"纯解释器 vs JIT"的固有差距**，不能都算 gox 的实现缺陷；同类可比基线是 goja，见 [性能](#性能)。
-- **不适合需要完整 ES 规范的生产系统** —— test262 `built-ins` 合规率 62%，`Temporal` / `RegExp` 等子集仍有成块缺口。
+- **不适合需要完整 ES 规范的生产系统** —— test262 `built-ins` 合规率 82.1%，`Temporal` / `RegExp` 等子集仍有成块缺口。
 - **不适合"一次写完到处跑"的幻想** —— 三端形态（折叠屏、安全区、权限）差异真实存在，需要按平台适配。
 
 **适用场景**：用 JS 写跨平台桌面小工具；把 JS 作为配置与插件层嵌入 Go 应用；学习编译器与虚拟机实现。
@@ -86,8 +86,8 @@ Gox 处于 **0.x 活跃开发期** —— 公共 API 可能在 minor 版本间�
 
 | 套件 | 合规率 | 口径 |
 |---|---|---|
-| `language` | **97.0%** | 语言语义（语句 / 表达式 / 模块 / 函数 / class 等） |
-| `built-ins` | **62.1%** | 内置对象（`Array` / `String` / `Temporal` / `TypedArray` …），14804 / 23823 |
+| `language` | **87.2%** | 语言语义（语句 / 表达式 / 模块 / 函数 / class 等），20925 / 23987 |
+| `built-ins` | **82.1%** | 内置对象（`Array` / `String` / `Temporal` / `TypedArray` …），19714 / 24008 |
 
 > 两个套件**分母不同、构成完全不同**，所以各守一条独立的下限基线；`intl402`（需 i18n）Gox 未实现，不在 runner 的套件内。
 > 合规率是**趋势观测**而非验收门禁 —— 失败面按「目录族 × 失败形态」聚类成 502 个簇，排期按簇开单。
@@ -690,20 +690,20 @@ go run ./packager app.js --gui --target linux/amd64    # 纯 Go 交叉编译，�
 <!-- perf-numbers:begin readme-quad -->
 | 指标 | gox | goja（纯解释器对照） | node / V8（JIT 对照） |
 |---|---:|---:|---:|
-| 启动耗时 | 9 | 6 | 36 |
-| `fib28` 纯计算 | 263 | 256 | 46 |
-| 1 万定时器 | 189 | 129 | 153 |
-| 常驻内存 RSS | 16.1 MB | 7.5 MB | 46.6 MB |
+| 启动耗时 | 6 | 3 | 28 |
+| `fib28` 纯计算 | 196 | 181 | 37 |
+| 1 万定时器 | 164 | 121 | 141 |
+| 常驻内存 RSS | 16.8 MB | 7.4 MB | 46.5 MB |
 
-> 上表由 `scripts/gen-perf-numbers.py` 从 `bench-results/bench-20261117-120235.json` 生成（**不要手改**）。
-> 测量条件：Intel(R) Xeon(R) 6981E-C（32 核）/ Linux-6.6.117-45.11.6.tl4.x86_64-x86_64-with-glibc2.39；每项外部 wall time 跑 5 次取中位；日期 2026-11-17 12:02:35（UTC）；gox commit `b2a6730`；node v22.13.1。
+> 上表由 `scripts/gen-perf-numbers.py` 从 `bench-results/bench-20261218-102717.json` 生成（**不要手改**）。
+> 测量条件：AMD EPYC 9754 128-Core Processor（5 核）/ Linux-6.6.69-cube.guest.3.3.1.2-gb0027f4cd117-x86_64-with-glibc2.39；每项外部 wall time 跑 5 次取中位；日期 2026-12-18 10:27:17（UTC）；gox commit `e0f9a67`；node v22.22.3。
 > 复现命令见 `docs/performance.md` §9。
 <!-- perf-numbers:end readme-quad -->
 
 **结论**：
 <!-- perf-numbers:begin readme-conclusion -->
-- **纯计算算力与 goja（同类纯解释器）同级**：`gox_fib28 / goja_fib28` = 1.03× ≤ 1.25×（docs §3.1 阈值）。
-- **对 node 的 3× 红线未达标**：`gox_fib28 / node_fib28` = 5.72×（原值口径），且 node 列受进程启动噪声主导；按纯计算口径差距是数十倍量级 —— 这是「纯解释器 vs JIT」的固有差距；gox 刻意不做 JIT，该红线在不开 JIT 的前提下结构上不可达（口径待重议）。
+- **纯计算算力与 goja（同类纯解释器）同级**：`gox_fib28 / goja_fib28` = 1.08× ≤ 1.25×（docs §3.1 阈值）。
+- **对 node 的 3× 红线未达标**：`gox_fib28 / node_fib28` = 5.30×（原值口径），且 node 列受进程启动噪声主导；按纯计算口径差距是数十倍量级 —— 这是「纯解释器 vs JIT」的固有差距；gox 刻意不做 JIT，该红线在不开 JIT 的前提下结构上不可达（口径待重议）。
 - 与 bun/node 等 JIT 栈的 `fib28` 差距**不作为优化目标**，引用任何 bun/node 数字必须连同上方口径免责。
 <!-- perf-numbers:end readme-conclusion -->
 

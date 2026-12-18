@@ -3,11 +3,11 @@
   "拍板口径": "2026-11-04：暂缓冲 95%；目标 language 85% / built-ins 50% / 全量 80%",
   "floors": {
     "language": {
-      "floor_pct": 86.7342,
-      "set_at": "2026-11-19T00:05:38Z",
+      "floor_pct": 86.9348,
+      "set_at": "2026-12-18T10:27:42Z",
       "commit": "",
-      "basis": "批末抬升：本批实际 87.0342% - 容差 0.3pp",
-      "total": 23832
+      "basis": "批末抬升：本批实际 87.2348% - 容差 0.3pp",
+      "total": 23987
     },
     "built-ins": {
       "floor_pct": 82.0778,
@@ -303,6 +303,15 @@
       "total": 23879,
       "suite": "built-ins",
       "prev_floor_pct": 82.0485
+    },
+    {
+      "floor_pct": 86.9348,
+      "set_at": "2026-12-18T10:27:42Z",
+      "commit": "",
+      "basis": "批末抬升：本批实际 87.2348% - 容差 0.3pp",
+      "total": 23987,
+      "suite": "language",
+      "prev_floor_pct": 86.7342
     }
   ]
 }

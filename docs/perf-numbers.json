@@ -1,41 +1,41 @@
 {
   "_generated": "由 scripts/gen-perf-numbers.py --record 生成，勿手改",
   "source": {
-    "bench": "bench-results/bench-20261117-120235.json",
-    "generated_at": "2026-11-17T12:02:35.314437+00:00",
+    "bench": "bench-results/bench-20261218-102717.json",
+    "generated_at": "2026-12-18T10:27:17.739489+00:00",
     "runs": 5,
     "host": {
-      "cpu": "Intel(R) Xeon(R) 6981E-C",
-      "cores": 32,
-      "os": "Linux-6.6.117-45.11.6.tl4.x86_64-x86_64-with-glibc2.39"
+      "cpu": "AMD EPYC 9754 128-Core Processor",
+      "cores": 5,
+      "os": "Linux-6.6.69-cube.guest.3.3.1.2-gb0027f4cd117-x86_64-with-glibc2.39"
     },
-    "gox_commit": "b2a6730934e997d7d0940a760279b43cd2510408+dirty",
-    "node_version": "v22.13.1"
+    "gox_commit": "e0f9a673ef0e6f977287c730f970a511ad86eb2e+dirty",
+    "node_version": "v22.22.3"
   },
   "stacks": {
     "gox": {
-      "startup_ms": 9,
-      "fib28_ms": 263,
-      "timers10k_ms": 189,
-      "rss_kb": 16112
+      "startup_ms": 6,
+      "fib28_ms": 196,
+      "timers10k_ms": 164,
+      "rss_kb": 16788
     },
     "node": {
-      "startup_ms": 36,
-      "fib28_ms": 46,
-      "timers10k_ms": 153,
-      "rss_kb": 46572
+      "startup_ms": 28,
+      "fib28_ms": 37,
+      "timers10k_ms": 141,
+      "rss_kb": 46472
     },
     "goja": {
-      "startup_ms": 6,
-      "fib28_ms": 256,
-      "timers10k_ms": 129,
-      "rss_kb": 7540
+      "startup_ms": 3,
+      "fib28_ms": 181,
+      "timers10k_ms": 121,
+      "rss_kb": 7424
     }
   },
   "coldstart": {
-    "source": "bench-results/coldstart-process-20261117-120216.json",
-    "first_frame_ms_median": 245,
-    "runs": 15,
-    "display": ":99"
+    "source": "bench-results/coldstart-process-20261218-000738.json",
+    "first_frame_ms_median": 10,
+    "runs": 7,
+    "display": ":90"
   }
 }

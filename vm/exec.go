@@ -12,6 +12,37 @@ import (
 	"github.com/14752222/Gox/stdlib"
 )
 
+// privateHiddenKey 判定索引是否为编译器为类私有成员生成的混编码键
+// (\x00<prefix>:<name>，见 compiler.privateKey)。普通 JS 属性键不可能以
+// NUL 开头，因此该判据不会误伤用户代码。
+func privateHiddenKey(index object.Value) (string, bool) {
+	s, ok := index.(*object.String)
+	if !ok || len(s.Value) == 0 || s.Value[0] != 0 {
+		return "", false
+	}
+	return s.Value, true
+}
+
+// privateBrandOK 实现 PrivateGet / PrivateSet 的 brand check：接收者必须
+// 真正拥有该私有元素（自有字段在实例上，私有方法/访问器在原型上，GetProperty
+// 沿原型链查找即可覆盖），否则抛 TypeError。
+//
+// Gox 把私有名实现为隐藏字符串键 + 普通 GET_INDEX/SET_INDEX。此前缺失 brand
+// check：在无关对象上读 `other.#x` 只会拿到 undefined，而 assert.throws 期望
+// TypeError —— test262 的 private-field/method 越权访问族因此整片失败。
+func privateBrandOK(obj object.Value, index object.Value) bool {
+	key, ok := privateHiddenKey(index)
+	if !ok {
+		return true
+	}
+	// Proxy 的私有元素访问由 trap 语义覆盖，brand check 不介入。
+	if _, isProxy := obj.(*object.Proxy); isProxy {
+		return true
+	}
+	_, found := obj.GetProperty(key)
+	return found
+}
+
 // ===== 超指令: 存储自消配对 POP (T3-4 第三十三批) =====
 //
 // ## 为什么
@@ -1860,6 +1891,12 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			if obj == object.NullSingleton || obj == object.UndefinedSingleton {
 				if err := vm.throwNamedError("TypeError",
 					"Cannot read properties of %s (reading '%s')", obj.Inspect(), safeKeyForError(index)); err != nil {
+					return err
+				}
+				continue
+			}
+			if !privateBrandOK(obj, index) {
+				if err := vm.throwNamedError("TypeError", "receiver does not have the required private element"); err != nil {
 					return err
 				}
 				continue
