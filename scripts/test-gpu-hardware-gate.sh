@@ -50,6 +50,9 @@
 #      No DXGI adapter) —— 去空格小写后是 noadapter* 家族, 无 not/un 前缀,
 #      S10~S22 词表均漏判 → 伪身份放行; 改为 contains 兜底 + 合法型号正向哨兵
 #      (S23c)。
+#      S24 为第三十三窗口新增(基建健壮性, 非词表): S14 的变异自证原以硬编码
+#      业务语句定位篡改点, 词表改动会使其注入落空而误判失败; 改为结构锚点通用
+#      变异, 与业务文本解耦, 不再需要每窗人工同步第三处。
 #   4. 两条静态守卫 (与黑盒场景正交, 不执行生产脚本): S12 钉 hardware job
 #      跨命令退出码不吞码; S14 钉两脚本闸门函数代码不漂移 (第二十二窗口)。
 #      S14 的理由: 两脚本的 identity_is_placeholder / gpu_identity /
@@ -457,18 +460,32 @@ audit = open(sys.argv[1], encoding='utf-8').read()
 bench = open(sys.argv[2], encoding='utf-8').read()
 a, b = extract(audit), extract(bench)
 
-# 变异自证: 篡改 bench 函数体一处, 抽取+比对链路必须检出不等 (否则守卫是摆设)。
-mutant = bench.replace('  local out\n  out=$(go test',
-                       '  local out\n  local tampered=1\n  out=$(go test', 1)
-if mutant == bench:
-    print('  FAIL  S14_闸门函数防漂移守卫 : 变异自证无法注入篡改点(锚点已变, 请同步守卫)')
-    sys.exit(1)
+# 变异自证 (第三十三窗口 S24): 旧版以硬编码字符串
+#   '  local out\n  out=$(go test' 定位篡改点 —— 任一 fail-open 词表修复改写该语句,
+#   注入即落空 (mutant==bench), 守卫反而误判失败, 迫使每窗人工同步第三处锚点。
+#   改为只依赖 extract() 同款结构锚点, 在被比对的连续函数区间内插入标记行,
+#   与任何业务语句文本解耦: 词表怎么改都不需要同步这里。
+def mutate_at_function_body(text):
+    lines = text.splitlines()
+    s = [i for i, l in enumerate(lines) if l.startswith('identity_is_placeholder()')]
+    if len(s) != 1:
+        raise AssertionError(f'变异起点锚点不唯一: {len(s)}')
+    g = [i for i, l in enumerate(lines) if l.startswith('gpu_backend_kind()')]
+    if len(g) != 1:
+        raise AssertionError(f'变异终点锚点不唯一: {len(g)}')
+    e = next((i for i in range(g[0], len(lines)) if lines[i] == '}'), None)
+    if e is None:
+        raise AssertionError('变异区间未闭合')
+    lines.insert(s[0] + 1, '  local __s14_mutant=1')
+    return '\n'.join(lines)
+
 try:
+    mutant = mutate_at_function_body(bench)
     m = extract(mutant)
 except AssertionError as e:
-    print(f'  FAIL  S14_闸门函数防漂移守卫 : 变异自证抽取失败 {e}')
+    print(f'  FAIL  S14_闸门函数防漂移守卫 : 变异自证注入失败 {e}')
     sys.exit(1)
-if m == a:
+if m == a or m == b:
     print('  FAIL  S14_闸门函数防漂移守卫 : 变异自证失败(比对器对篡改不敏感)')
     sys.exit(1)
 

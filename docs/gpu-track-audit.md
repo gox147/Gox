@@ -1686,3 +1686,23 @@ S16 追加的 `*failed*|*unable*|*nodevice*|error:*` 中，前三个为 contains
 **改动文件**：`scripts/gpu-track-audit.sh`、`scripts/bench-present-4k.sh`（各函数注释 + S23 case 一行；推送时显式 mode=`100755`）、`scripts/test-gpu-hardware-gate.sh`（+头部注释 +S23 三场景 +汇总行；mode=`100644`）、本文档（+本条）。零 `.go` / workflow / 生产渲染代码改动。
 
 诚实口径：本窗口未产出任何 GPU 对照性能数字。闸门回归输入由 PATH shim（fake nvidia-smi/go）合成，非真机跑批。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。白名单迁移仅为 S22 既有方案，本窗口未落代码、未切闸。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
+
+## 2026-12-18 08:0x 第三十三窗口 —— S14 变异自证去业务文本耦合（基建健壮性，非词表/非性能）
+
+**执行窗口守卫**：北京时间 08:09:57，位于 19:00–次日 08:30 窗口内，执行前已以 `TZ=Asia/Shanghai date` 确认；窗口余量约 20 分钟，故仅选 1 项可闭环基建子项收尾。
+
+**缺口定位（溯源公理 + 元进化公理）**：S14 跨脚本防漂移守卫的「变异自证」原以硬编码业务语句 `'  local out\n  out=$(go test'` 在 `bench-present-4k.sh` 中定位篡改点。该语句属生产闸门代码，任一未来 fail-open 词表修复若改写它，变异注入即落空（`mutant == bench`），守卫反而以「注入失败」误判 FAIL，逼迫维护者每窗口人工同步第三处业务锚点——测试基建反向耦合业务文本，违背闭环与自进化公理。可复现：将该语句改为 `out=$(run_go_probe` 后，旧守卫误报失败，而两脚本函数本仍同源。
+
+**子项：结构锚点通用变异。** 在 `scripts/test-gpu-hardware-gate.sh` 的 S14 段新增 `mutate_at_function_body(text)`：复用 `extract()` 同款函数边界锚点（`identity_is_placeholder()` 起点、`gpu_backend_kind()` 闭合 `}` 终点），在被比对的连续函数区间内插入 `__s14_mutant` 标记行产出 mutant，交同一 `extract()`+比对链路验证其检出不等。变异注入从此只依赖结构边界，与任何业务语句文本解耦；词表怎么改都不再需要同步守卫。伪身份词表、判定流程、生产两脚本、`.go`、workflow 均未改。
+
+**验证（环境口径：Ubuntu 22.04 / Linux x86_64 沙箱，无 GPU 硬件 —— 兜底口径，不进闸门、不对外）：**
+
+| 项 | 结果 |
+|---|---|
+| 结构变异抽取四态自证 | 同源 True / 通用变异检出 True / 旧锚点失效_true且旧守卫误失败 True / 新守卫仍检出 True / 无关行不触发 True |
+| 硬件可信口径双闸门回归 | **90/90 全 PASS**（含 S14 结构锚点变异自证，模式由硬编码改为结构锚点后仍全绿） |
+| 与本地 S24 版逐字一致 | `verify` 工作区 gate 脚本与待推送版 `cmp` = IDENTICAL |
+
+**改动文件**：`scripts/test-gpu-hardware-gate.sh`（S14 变异自证改结构锚点 + 头部注释 + 汇总行；mode=`100644`）、本文档（+本条）。零生产闸门两脚本 / `.go` / workflow / 渲染代码改动。
+
+诚实口径：本窗口为基建健壮性修复，未产出任何 GPU 对照性能数字，未新增硬件身份主张。闸门回归输入由 PATH shim（fake nvidia-smi/go）合成，非真机跑批。A 路径剩余真机项（三平台真机 audit+bench、swapchain 真机点亮对照数字、darwin 运行时语义）仍需 `GPU_HARDWARE_RUNNER=true` 硬件 runner，本沙箱不可达，**不声称 A 路径完成**。B 路径（GPU 光栅化）按 C 路径拍板口径仅到「可行性探针出做/不做结论」，本窗口未触碰。G-1（ro1gNz）按禁令未触碰、状态仍 paused、未留言。
