@@ -258,7 +258,14 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 			return constructTypedArray(kind, args)
 		})
 		ctor.IsTypedArrayCtor = true
-		ctor.SetProperty("BYTES_PER_ELEMENT", object.NewInt(int64(kind.ElemSize)))
+		// 规范: <Type>Array.BYTES_PER_ELEMENT 是内建常量
+		// { writable:false, enumerable:false, configurable:false }。
+		// 此前走 SetProperty (Properties 表 + NonEnumProps) 落到
+		// { writable:true, enumerable:false, configurable:true },
+		// 22 个 BYTES_PER_ELEMENT 描述符用例据此退潮。BuiltinFunction
+		// 的 OwnDescriptor 优先读 PropDescs, 用 DefineOwn 写常量描述符即可,
+		// GetProperty 同样优先读 PropDescs, 取值语义不变。
+		ctor.DefineOwn("BYTES_PER_ELEMENT", object.BuiltinConstProperty(object.NewInt(int64(kind.ElemSize))))
 		// 静态方法
 		ctor.SetProperty("of", object.NewBuiltin("of", func(args ...object.Value) object.Value {
 			ta := object.NewTypedArray(kind, len(args))
@@ -311,7 +318,8 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 		// 可写、可配置)。缺失会让 sample.constructor 解析为 undefined,
 		// SpeciesConstructor 的默认构造器回退与  verifiyProperty 类用例失败。
 		proto.SetBuiltinProperty("constructor", ctor)
-		proto.SetBuiltinProperty("BYTES_PER_ELEMENT", object.NewInt(int64(kind.ElemSize)))
+		// 同理: <Type>Array.prototype.BYTES_PER_ELEMENT 也是不可写不可配置常量。
+		proto.SetBuiltinConstProperty("BYTES_PER_ELEMENT", object.NewInt(int64(kind.ElemSize)))
 		setCtorPrototype(ctor, proto)
 		setRealmTypedArrayProto(reg, kind.Name, proto)
 		env.Declare(kind.Name, ctor, false)

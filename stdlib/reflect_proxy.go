@@ -69,6 +69,14 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	setNamespaceProto(reflectObj, reg)
 	// %Reflect%[@@toStringTag] = "Reflect" —— 命名空间对象的品牌标签。
 	setToStringTag(reflectObj, "Reflect")
+	//
+	// 下面 13 个方法用**裸名**注册 (NewBuiltin("get") 而非
+	// "Reflect.get")。BuiltinFunction.Name 就是函数对象的 name 自有属性,
+	// 规范里 Reflect.* 的 name 是裸名 ("get"/"set"/...), 限定名只用于错误
+	// 文案 (下方 reflectTargetArg 的字面量仍是 "Reflect.get", 不受影响)。
+	// 此前用限定名导致 13 个 Reflect/*/name.js 用例退潮。NewBuiltin 的
+	// nonConstructableBuiltins 名单按裸名登记且支持 "'." 后缀回退, 两种
+	// 写法的 [[Construct]] 判定一致, 改裸名不改变可构造性。
 
 	// ===== proxy trap 分发公共段 (T5 r8dXes) =====
 	// reflectProxyTrap 对 proxy 目标做 GetMethod(handler, trapName) 语义分发:
@@ -121,7 +129,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	}
 
 	// Reflect.get(target, key, receiver?) — 读取目标属性
-	reflectObj.SetBuiltinProperty("get", object.NewBuiltin("Reflect.get", func(args ...object.Value) object.Value {
+	reflectObj.SetBuiltinProperty("get", object.NewBuiltin("get", func(args ...object.Value) object.Value {
 		target, errVal := reflectTargetArg(args, "Reflect.get")
 		if errVal != nil {
 			return errVal
@@ -161,7 +169,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	}))
 
 	// Reflect.set(target, key, value, receiver?) — 写入目标属性
-	reflectObj.SetBuiltinProperty("set", object.NewBuiltin("Reflect.set", func(args ...object.Value) object.Value {
+	reflectObj.SetBuiltinProperty("set", object.NewBuiltin("set", func(args ...object.Value) object.Value {
 		target, errVal := reflectTargetArg(args, "Reflect.set")
 		if errVal != nil {
 			return errVal
@@ -204,7 +212,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	}))
 
 	// Reflect.has(target, key) — 检查属性是否存在 (含原型链)
-	reflectObj.SetBuiltinProperty("has", object.NewBuiltin("Reflect.has", func(args ...object.Value) object.Value {
+	reflectObj.SetBuiltinProperty("has", object.NewBuiltin("has", func(args ...object.Value) object.Value {
 		target, errVal := reflectTargetArg(args, "Reflect.has")
 		if errVal != nil {
 			return errVal
@@ -245,7 +253,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	}))
 
 	// Reflect.deleteProperty(target, key) — 删除自有属性
-	reflectObj.SetBuiltinProperty("deleteProperty", object.NewBuiltin("Reflect.deleteProperty", func(args ...object.Value) object.Value {
+	reflectObj.SetBuiltinProperty("deleteProperty", object.NewBuiltin("deleteProperty", func(args ...object.Value) object.Value {
 		target, errVal := reflectTargetArg(args, "Reflect.deleteProperty")
 		if errVal != nil {
 			return errVal
@@ -302,7 +310,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	}))
 
 	// Reflect.getPrototypeOf(target) — 获取原型
-	reflectObj.SetBuiltinProperty("getPrototypeOf", object.NewBuiltin("Reflect.getPrototypeOf", func(args ...object.Value) object.Value {
+	reflectObj.SetBuiltinProperty("getPrototypeOf", object.NewBuiltin("getPrototypeOf", func(args ...object.Value) object.Value {
 		if len(args) < 1 {
 			return object.NullSingleton
 		}
@@ -354,7 +362,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	}))
 
 	// Reflect.setPrototypeOf(target, proto) — 设置原型
-	reflectObj.SetBuiltinProperty("setPrototypeOf", object.NewBuiltin("Reflect.setPrototypeOf", func(args ...object.Value) object.Value {
+	reflectObj.SetBuiltinProperty("setPrototypeOf", object.NewBuiltin("setPrototypeOf", func(args ...object.Value) object.Value {
 		if len(args) < 2 {
 			return object.NewBoolean(false)
 		}
@@ -381,7 +389,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	}))
 
 	// Reflect.ownKeys(target) — 返回自有属性键数组
-	reflectObj.SetBuiltinProperty("ownKeys", object.NewBuiltin("Reflect.ownKeys", func(args ...object.Value) object.Value {
+	reflectObj.SetBuiltinProperty("ownKeys", object.NewBuiltin("ownKeys", func(args ...object.Value) object.Value {
 		if len(args) < 1 {
 			return object.NewArray(nil)
 		}
@@ -432,7 +440,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	}))
 
 	// Reflect.isExtensible(target) — 检查是否可扩展
-	reflectObj.SetBuiltinProperty("isExtensible", object.NewBuiltin("Reflect.isExtensible", func(args ...object.Value) object.Value {
+	reflectObj.SetBuiltinProperty("isExtensible", object.NewBuiltin("isExtensible", func(args ...object.Value) object.Value {
 		if len(args) < 1 {
 			return object.NewBoolean(false)
 		}
@@ -453,7 +461,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	}))
 
 	// Reflect.apply(fn, thisArg, argsArray) — 以 thisArg 调用 fn
-	reflectObj.SetBuiltinProperty("apply", object.NewBuiltin("Reflect.apply", func(args ...object.Value) object.Value {
+	reflectObj.SetBuiltinProperty("apply", object.NewBuiltin("apply", func(args ...object.Value) object.Value {
 		if len(args) < 1 {
 			return object.UndefinedSingleton
 		}
@@ -472,7 +480,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	}))
 
 	// Reflect.construct(target, argsArray[, newTarget]) — 以构造方式调用
-	reflectObj.SetBuiltinProperty("construct", object.NewBuiltin("Reflect.construct", func(args ...object.Value) object.Value {
+	reflectObj.SetBuiltinProperty("construct", object.NewBuiltin("construct", func(args ...object.Value) object.Value {
 		if len(args) < 1 || !object.IsConstructor(args[0]) {
 			return object.NewTypeError("Reflect.construct: target is not a constructor")
 		}
@@ -583,7 +591,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	// Reflect.defineProperty(target, key, desc) — 定义属性, 返回布尔。
 	// 此前未注册 (T4 r8DmKW: Reflect/defineProperty/not-a-constructor 族
 	// 直接 ReferenceError)。
-	reflectObj.SetBuiltinProperty("defineProperty", object.NewBuiltin("Reflect.defineProperty", func(args ...object.Value) object.Value {
+	reflectObj.SetBuiltinProperty("defineProperty", object.NewBuiltin("defineProperty", func(args ...object.Value) object.Value {
 		target, errVal := reflectTargetArg(args, "Reflect.defineProperty")
 		if errVal != nil {
 			return errVal
@@ -624,7 +632,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	// Reflect.getOwnPropertyDescriptor(target, key) — 自有属性描述符。
 	// proxy 走 getOwnPropertyDescriptor trap (含不变式校验, 见
 	// proxyGetOwnPropertyDescriptor, 与 Object.getOwnPropertyDescriptor 同路)。
-	reflectObj.SetBuiltinProperty("getOwnPropertyDescriptor", object.NewBuiltin("Reflect.getOwnPropertyDescriptor", func(args ...object.Value) object.Value {
+	reflectObj.SetBuiltinProperty("getOwnPropertyDescriptor", object.NewBuiltin("getOwnPropertyDescriptor", func(args ...object.Value) object.Value {
 		target, errVal := reflectTargetArg(args, "Reflect.getOwnPropertyDescriptor")
 		if errVal != nil {
 			return errVal
@@ -645,7 +653,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	}))
 
 	// Reflect.preventExtensions(target) — 阻止扩展, 返回布尔
-	reflectObj.SetBuiltinProperty("preventExtensions", object.NewBuiltin("Reflect.preventExtensions", func(args ...object.Value) object.Value {
+	reflectObj.SetBuiltinProperty("preventExtensions", object.NewBuiltin("preventExtensions", func(args ...object.Value) object.Value {
 		target, errVal := reflectTargetArg(args, "Reflect.preventExtensions")
 		if errVal != nil {
 			return errVal

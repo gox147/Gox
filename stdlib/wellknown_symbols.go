@@ -155,21 +155,23 @@ func setupSymbolToPrimitiveMember(reg *object.RealmRegistry) {
 	if p == nil {
 		return
 	}
-	object.SetWellKnownSymbolMethod(p, sym,
-		object.NewBuiltinMethod("[Symbol.toPrimitive]", func(this object.Value, args ...object.Value) object.Value {
-			// 规范 20.4.3.5 的第一步是 thisSymbolValue(this value), 不是"原样
-			// 返回 this": Symbol 原值返回自身; Symbol wrapper object 返回被
-			// 包装的 Symbol; **其余一律 TypeError**。
-			//
-			// 少了这层校验, `Symbol.prototype[Symbol.toPrimitive].call({})`
-			// 会静默返回那个普通对象 —— test262
-			// Symbol/prototype/Symbol.toPrimitive/this-val-obj-non-symbol-wrapper.js
-			// 正是断言它必须抛。
-			if s, ok := this.(*object.Symbol); ok {
-				return s
-			}
-			return thisTypeError("Symbol", "[Symbol.toPrimitive]", this)
-		}))
+	method := object.NewBuiltinMethod("[Symbol.toPrimitive]", func(this object.Value, args ...object.Value) object.Value {
+		// 规范 20.4.3.5 的第一步是 thisSymbolValue(this value), 不是"原样
+		// 返回 this": Symbol 原值返回自身; Symbol wrapper object 返回被
+		// 包装的 Symbol; **其余一律 TypeError**。
+		//
+		// 少了这层校验, `Symbol.prototype[Symbol.toPrimitive].call({})`
+		// 会静默返回那个普通对象 —— test262
+		// Symbol/prototype/Symbol.toPrimitive/this-val-obj-non-symbol-wrapper.js
+		// 正是断言它必须抛。
+		if s, ok := this.(*object.Symbol); ok {
+			return s
+		}
+		return thisTypeError("Symbol", "[Symbol.toPrimitive]", this)
+	})
+	// 规范 20.4.3.5: length = 1, 描述符 { w:false, e:false, c:true }。
+	method.SetFunctionLength(1)
+	object.SetWellKnownSymbolConstMethod(p, sym, method, true)
 }
 
 // setupSymbolHasInstanceMember 装配 %Function.prototype%[@@hasInstance]。
@@ -184,14 +186,16 @@ func setupSymbolHasInstanceMember(reg *object.RealmRegistry) {
 	if p == nil {
 		return
 	}
-	object.SetWellKnownSymbolMethod(p, sym,
-		object.NewBuiltinMethod("[Symbol.hasInstance]", func(this object.Value, args ...object.Value) object.Value {
-			var v object.Value = object.UndefinedSingleton
-			if len(args) > 0 {
-				v = args[0]
-			}
-			return ordinaryHasInstance(this, v)
-		}))
+	method := object.NewBuiltinMethod("[Symbol.hasInstance]", func(this object.Value, args ...object.Value) object.Value {
+		var v object.Value = object.UndefinedSingleton
+		if len(args) > 0 {
+			v = args[0]
+		}
+		return ordinaryHasInstance(this, v)
+	})
+	// 规范 19.2.3.6: length = 1, 描述符 { w:false, e:false, c:false }。
+	method.SetFunctionLength(1)
+	object.SetWellKnownSymbolConstMethod(p, sym, method, false)
 }
 
 // ordinaryHasInstance 实现规范 7.3.19 OrdinaryHasInstance(C, O)。

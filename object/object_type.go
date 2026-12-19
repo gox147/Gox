@@ -488,6 +488,24 @@ func SetWellKnownSymbolMethod(v Value, sym *Symbol, fn Value) {
 	}
 }
 
+// SetWellKnownSymbolConstMethod 注册**不可写**的 well-known Symbol 方法成员。
+//
+// 多数 @@xxx 方法 (@@iterator / @@match / ...) 的规范描述符是
+// { writable: true, enumerable: false, configurable: true }, 走
+// SetWellKnownSymbolMethod。但有两个例外明确是 writable:false:
+//   - Function.prototype[@@hasInstance]: { w:false, e:false, c:false }
+//   - Symbol.prototype[@@toPrimitive] : { w:false, e:false, c:true  }
+//
+// 之前这两个也走可写版本, test262 的 prop-desc.js 逐位比对 writable 时挂。
+// configurable 因方法而异, 由调用方按规范显式给出。
+func SetWellKnownSymbolConstMethod(v Value, sym *Symbol, fn Value, configurable bool) {
+	if w, ok := v.(symbolPropertyWriter); ok {
+		w.DefineOwnSymbolProperty(sym, PropertyDescriptor{
+			Value: fn, Writable: false, Enumerable: false, Configurable: configurable,
+		})
+	}
+}
+
 // SetWellKnownSymbolAccessor 在任意对象上注册 well-known Symbol **访问器**
 // 成员 (@@species 这类): { [[Get]]: getter, [[Set]]: undefined,
 // enumerable: false, configurable: true }。
