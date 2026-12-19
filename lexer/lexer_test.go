@@ -522,3 +522,44 @@ func TestArrowFunction(t *testing.T) {
 		}
 	}
 }
+
+// TestIsWhiteSpace 钉住 ECMAScript 12.2 WhiteSpace 全集：
+// TAB/VT/FF/SP + NBSP + ZWNBSP(BOM) + Zs 分隔符；
+// 明确排除 NEL(U+0085) 与 LineTerminator（由 skipWhitespaceAndComments 单独按行处理）。
+func TestIsWhiteSpace(t *testing.T) {
+	white := []rune{
+		'\t', '\v', '\f', ' ',
+		'\u00A0', '\uFEFF', '\u1680', '\u202F', '\u205F', '\u3000',
+		'\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005',
+		'\u2006', '\u2007', '\u2008', '\u2009', '\u200A',
+	}
+	for _, r := range white {
+		if !isWhiteSpace(r) {
+			t.Errorf("U+%04X 应为 ES WhiteSpace", r)
+		}
+	}
+	notWhite := []rune{'\u0085', '\n', '\r', '\u2028', '\u2029', 'A', '0', '_', '\u200B'}
+	for _, r := range notWhite {
+		if isWhiteSpace(r) {
+			t.Errorf("U+%04X 不应为 ES WhiteSpace", r)
+		}
+	}
+}
+
+// TestESWhiteSpaceTokenization 验证扩展空白在复合赋值两侧被正确跳过。
+func TestESWhiteSpaceTokenization(t *testing.T) {
+	input := "var x\u00A0+\uFEFF=\u30001;\u1680x\u2009+=\u202F2;"
+	// U+FEFF 把 "+" 与 "=" 分开 → 两个独立 token（不是 PLUS_EQ），
+	// 这正是 ES 把 ZWNBSP 当普通空白处理的结果。
+	want := []TokenType{
+		VAR, IDENTIFIER, PLUS, ASSIGN, INT_LITERAL, SEMICOLON,
+		IDENTIFIER, PLUS_EQ, INT_LITERAL, SEMICOLON, EOF,
+	}
+	l := New(input)
+	for i, wt := range want {
+		tok := l.NextToken()
+		if tok.Type != wt {
+			t.Fatalf("token[%d]: want %s, got %s (%q)", i, wt, tok.Type, tok.Literal)
+		}
+	}
+}

@@ -1092,12 +1092,34 @@ func isLineTerminator(r rune) bool {
 	return r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029'
 }
 
+// isWhiteSpace 报告 r 是否为 ECMAScript 规范 12.2 的 WhiteSpace 码点。
+// 不含 LineTerminator（LF/CR/LS/PS）——那四个在 skipWhitespaceAndComments
+// 里单独按行计数处理，混进来会让行号错乱。
+//
+// WhiteSpace :: TAB | VT | FF | SP | NBSP | ZWNBSP | USP
+//   - U+0009 TAB / U+000B VT / U+000C FF / U+0020 SP
+//   - U+00A0 NBSP（不换行空格）
+//   - U+FEFF ZWNBSP（BOM，规范允许出现在源文本任意位置）
+//   - USP = Unicode Space_Separator（Zs）类别：U+1680、U+2000..U+200A、
+//     U+202F、U+205F、U+3000
+//
+// 不用 unicode.IsSpace：它多算了 U+0085（NEL，ES 里不是空白），会把本该
+// 报语法错的源码静默放过；也少算了 ES 允许的 U+FEFF。
+func isWhiteSpace(r rune) bool {
+	switch r {
+	case '\t', '\v', '\f', ' ', '\u00A0', '\uFEFF', '\u1680', '\u202F', '\u205F', '\u3000':
+		return true
+	}
+	return r >= '\u2000' && r <= '\u200A'
+}
+
 // skipWhitespaceAndComments 跳过空白字符和注释。
-// 支持: 空格, 制表符, 换行 (含 CR/LS/PS), 单行注释 (//), 多行注释 (/* */)
+// 支持: ES WhiteSpace 全集（含 NBSP/BOM/Zs）、换行 (CR/LF/LS/PS)、
+// 单行注释 (//)、多行注释 (/* */)。
 func (l *Lexer) skipWhitespaceAndComments() {
 	for {
 		switch {
-		case l.ch == ' ' || l.ch == '\t' || l.ch == '\u000B' || l.ch == '\u000C':
+		case isWhiteSpace(l.ch):
 			l.readChar()
 		case l.ch == '\r':
 			// CR 与 CRLF 都只算一个行终止符 (\r\n 不重复计数)。
