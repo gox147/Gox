@@ -26,7 +26,7 @@ type Parser struct {
 	tokens []lexer.Token // 预分词的令牌切片
 	pos    int           // 当前令牌位置
 	errors *ErrorList
-	src    string        // 原始源码 ([[SourceText]] 切片的事实来源)
+	src    string // 原始源码 ([[SourceText]] 切片的事实来源)
 	// lastBlockRbraceEnd 是最近一次完整解析的块级 '}' 的 EndOffset。
 	// 块解析 (parseBlockImpl/parseBlockWithDirectives) 出口处 curToken 恰为
 	// '}' 时记录 —— 类成员包装器用它回填方法体的源码终点 (rFXXbq)。
@@ -35,8 +35,8 @@ type Parser struct {
 	prefixParseFns map[lexer.TokenType]prefixParseFn
 	infixParseFns  map[lexer.TokenType]infixParseFn
 
-	inLoop        bool // 是否在循环体内 (用于 break/continue)
-	allowAwait    bool // 是否处于 async 上下文 (用于裸 await 早错; 每进一个函数体按该函数自身的 async 与否重置)
+	inLoop     bool // 是否在循环体内 (用于 break/continue)
+	allowAwait bool // 是否处于 async 上下文 (用于裸 await 早错; 每进一个函数体按该函数自身的 async 与否重置)
 	// allowYield 标记当前函数体是否 generator / async-generator 体
 	// (规范的 [Yield] 参数上下文)。LabelIdentifier : Identifier 的早错误:
 	// It is a Syntax Error if this production has a [Yield] parameter and
@@ -46,8 +46,8 @@ type Parser struct {
 	// 函数自身是否 generator 重置; 箭头函数没有自己的 [Yield] 参数, 词法
 	// 继承外层值 (同 newTargetAllowed 的口径)。默认 false (script/module
 	// 顶层与非生成器函数体)。
-	allowYield bool
-	depth      int // 当前语法嵌套深度 (表达式/语句递归层数)
+	allowYield    bool
+	depth         int  // 当前语法嵌套深度 (表达式/语句递归层数)
 	depthExceeded bool // 已触发嵌套深度上限 (后续解析短路，防错误洪水)
 
 	// coverInitPending 收集本语句中遇到的 CoverInitializedName 属性
@@ -2999,7 +2999,7 @@ func (p *Parser) parseFunctionExpression() ast.Expression {
 func (p *Parser) parseAsyncExpression() ast.Expression {
 	if p.peekTokenIs(lexer.FUNCTION) {
 		srcStart := p.curToken().StartOffset // async 关键字
-		p.nextToken() // 移到 function
+		p.nextToken()                        // 移到 function
 		fn := &ast.FunctionExpression{Token: p.curToken()}
 		fn.IsAsync = true
 		if p.peekTokenIs(lexer.ASTERISK) {
@@ -3019,7 +3019,7 @@ func (p *Parser) parseAsyncExpression() ast.Expression {
 		}
 		p.nextToken()
 		fn.Body, fn.Strict = p.parseNonArrowFunctionBody(true, fn.IsGenerator)
-			p.checkUseStrictWithNonSimpleParams(fn.Parameters)
+		p.checkUseStrictWithNonSimpleParams(fn.Parameters)
 		if fn.Strict {
 			p.checkStrictFunctionParams(fn.Parameters)
 		}
@@ -3079,7 +3079,8 @@ func (p *Parser) finishAsyncArrow(expr ast.Expression) ast.Expression {
 
 // parseYieldExpression 解析 yield 表达式
 // (YieldExpression : yield [no LineTerminator here] AssignmentExpression /
-//  yield * AssignmentExpression)。
+//
+//	yield * AssignmentExpression)。
 //
 // 在 sloppy 非生成器代码里 yield **恒**是普通标识符 (IdentifierReference),
 // 不开启 yield 表达式 —— node 22 实测: `var yield=4; yield+1 / yield-1 /
@@ -3400,8 +3401,10 @@ func (p *Parser) parseProperty() *ast.Property {
 	if !isGenerator && !isAsync &&
 		(p.curTokenIs(lexer.IDENTIFIER) && !p.curToken().IdentHasEscape &&
 			(p.curToken().Literal == "get" || p.curToken().Literal == "set")) &&
-		((p.peekTokenIs(lexer.IDENTIFIER) || isKeywordProperty(p.peekToken().Type)) &&
-			p.peek2TokenIs(lexer.LPAREN) ||
+		(((p.peekTokenIs(lexer.IDENTIFIER) || isKeywordProperty(p.peekToken().Type) ||
+			p.peekTokenIs(lexer.STRING_LITERAL) || p.peekTokenIs(lexer.INT_LITERAL) ||
+			p.peekTokenIs(lexer.FLOAT_LITERAL)) &&
+			p.peek2TokenIs(lexer.LPAREN)) ||
 			p.peekTokenIs(lexer.LBRACKET)) {
 		if p.curToken().Literal == "get" {
 			prop.Kind = ast.PROP_GETTER
@@ -3438,7 +3441,7 @@ func (p *Parser) parseProperty() *ast.Property {
 		}
 		p.nextToken() // 到 {
 		fn.Body, fn.Strict = p.parseNonArrowFunctionBody(false, false)
-			p.checkUseStrictWithNonSimpleParams(fn.Parameters)
+		p.checkUseStrictWithNonSimpleParams(fn.Parameters)
 		restore()
 		if fn.Strict {
 			p.checkStrictFunctionParams(fn.Parameters)
@@ -3535,7 +3538,7 @@ func (p *Parser) parseProperty() *ast.Property {
 		}
 		p.nextToken()
 		fn.Body, fn.Strict = p.parseNonArrowFunctionBody(isAsync, isGenerator)
-			p.checkUseStrictWithNonSimpleParams(fn.Parameters)
+		p.checkUseStrictWithNonSimpleParams(fn.Parameters)
 		restore()
 		if fn.Strict {
 			p.checkStrictFunctionParams(fn.Parameters)
@@ -3895,9 +3898,9 @@ func (p *Parser) parsePrivateAccessor(member *ast.ClassMethod) *ast.ClassMethod 
 	if p.peekTokenIs(lexer.LPAREN) {
 		p.nextToken() // cur = (
 		// 私有访问器不能是 async —— 同步上下文
-	// 私有访问器 / 类访问器 / constructor: 同步上下文
-	restore := p.setAllowAwait(false)
-	member.Parameters = p.parseParameters(lexer.RPAREN, false, false)
+		// 私有访问器 / 类访问器 / constructor: 同步上下文
+		restore := p.setAllowAwait(false)
+		member.Parameters = p.parseParameters(lexer.RPAREN, false, false)
 		if !p.curTokenIs(lexer.RPAREN) {
 			restore()
 			return nil
@@ -3929,8 +3932,8 @@ func (p *Parser) parsePrivateMember(member *ast.ClassMethod) *ast.ClassMethod {
 	// 由 parseClassMember 解析 * / async 前缀时置好)。
 	if p.peekTokenIs(lexer.LPAREN) {
 		p.nextToken() // cur = (
-	restore := p.setAllowAwait(member.IsAsync)
-	member.Parameters = p.parseParameters(lexer.RPAREN, member.IsAsync, member.IsGenerator)
+		restore := p.setAllowAwait(member.IsAsync)
+		member.Parameters = p.parseParameters(lexer.RPAREN, member.IsAsync, member.IsGenerator)
 		if !p.curTokenIs(lexer.RPAREN) {
 			restore()
 			return nil
@@ -4120,7 +4123,6 @@ func (p *Parser) asyncModifierAhead() bool {
 	}
 	return isPropertyNameToken(peek.Type) && p.peekTokenAt(2).Type == lexer.LPAREN
 }
-
 
 func (p *Parser) parseConditionalExpression(left ast.Expression) ast.Expression {
 	expr := &ast.ConditionalExpression{Token: p.curToken(), Condition: left}
@@ -4761,7 +4763,7 @@ func (p *Parser) parseClassDeclaration() *ast.ClassDeclaration {
 		p.addError(fmt.Sprintf("expected '{' in class, got %s", p.peekToken().Type))
 		return nil
 	}
-	p.nextToken()   // 进入成员区域
+	p.nextToken() // 进入成员区域
 	// 类体恒严格 (ClassBody 内的方法/字段初始化器按 strict 解析, 与是否
 	// 含指令无关) —— extends 表达式在外层上下文里求值, 故包裹从成员区域开始。
 	restoreStrict := p.setStrict(true)
@@ -4842,8 +4844,8 @@ func (p *Parser) parseClassExpression() ast.Expression {
 
 	// 可选 extends 子句 (与声明一致: 仅支持 Identifier 形式)
 	if p.peekTokenIs(lexer.IDENTIFIER) && p.peekToken().Literal == "extends" {
-		p.nextToken() // cur = extends
-		p.nextToken() // cur = 父类首 token
+		p.nextToken()                    // cur = extends
+		p.nextToken()                    // cur = 父类首 token
 		p.checkClassHeritageEarlyError() // 裸箭头 heritage 早错（带括号的合法形式放行）
 		cls.SuperClass = p.parseExpression(LOWEST)
 		if cls.SuperClass == nil {
@@ -4856,7 +4858,7 @@ func (p *Parser) parseClassExpression() ast.Expression {
 		p.addError(fmt.Sprintf("expected '{' in class, got %s", p.peekToken().Type))
 		return nil
 	}
-	p.nextToken()   // 进入成员区域
+	p.nextToken() // 进入成员区域
 	// 类体恒严格 (ClassBody 内的方法/字段初始化器按 strict 解析, 与是否
 	// 含指令无关) —— extends 表达式在外层上下文里求值, 故包裹从成员区域开始。
 	restoreStrict := p.setStrict(true)
@@ -5065,9 +5067,9 @@ func (p *Parser) parseClassMemberInner() *ast.ClassMethod {
 			p.nextToken()
 		}
 		// 访问器不能是 async —— 同步上下文
-	// 私有访问器 / 类访问器 / constructor: 同步上下文
-	restore := p.setAllowAwait(false)
-	member.Parameters = p.parseParameters(lexer.RPAREN, false, false)
+		// 私有访问器 / 类访问器 / constructor: 同步上下文
+		restore := p.setAllowAwait(false)
+		member.Parameters = p.parseParameters(lexer.RPAREN, false, false)
 		if !p.curTokenIs(lexer.RPAREN) {
 			restore()
 			return nil
@@ -5084,9 +5086,9 @@ func (p *Parser) parseClassMemberInner() *ast.ClassMethod {
 		member.Name = "constructor"
 		p.nextToken()
 		// constructor 不能是 async —— 同步上下文
-	// 私有访问器 / 类访问器 / constructor: 同步上下文
-	restore := p.setAllowAwait(false)
-	member.Parameters = p.parseParameters(lexer.RPAREN, false, false)
+		// 私有访问器 / 类访问器 / constructor: 同步上下文
+		restore := p.setAllowAwait(false)
+		member.Parameters = p.parseParameters(lexer.RPAREN, false, false)
 		if !p.curTokenIs(lexer.RPAREN) {
 			restore()
 			return nil
@@ -5644,9 +5646,10 @@ func (p *Parser) checkExportClauseTerminator(endLine int) {
 // checkSameLineASI 在表达式语句收尾处检查「同一行缺分号」。
 //
 // ASI (spec 12.9 / S7.9): 分号只在三种情形下自动插入 ——
-//   1) 下一 token 前有换行 (LineTerminator);
-//   2) 下一 token 是 `}` ;
-//   3) 到达输入末尾。
+//  1. 下一 token 前有换行 (LineTerminator);
+//  2. 下一 token 是 `}` ;
+//  3. 到达输入末尾。
+//
 // 因此「同一行、下一 token 既非 `;` 也非 `}`/EOF」= 缺分号 ⇒ SyntaxError。
 // 例如 `{1 2} 3` 里第一个 1 之后紧跟同行的 2, 既不换行也不收块, 必须报错
 // (test262 asi/S7.9_A10_T8.js); 而 `{ 1 \n 2 } 3` 换行可插入分号, 合法

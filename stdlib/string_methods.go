@@ -453,7 +453,7 @@ func setupStringProto() *object.Object {
 	}))
 
 	// split(separator, limit)
-	p.SetBuiltinProperty("split", object.NewBuiltinMethod("split", func(this object.Value, args ...object.Value) object.Value {
+	splitFn := object.NewBuiltinMethod("split", func(this object.Value, args ...object.Value) object.Value {
 		// 规范步骤 1: RequireObjectCoercible(this)
 		if !requireObjectCoercible(this) {
 			return thisTypeError("String", "split", this)
@@ -472,28 +472,28 @@ func setupStringProto() *object.Object {
 		if errv != nil {
 			return errv
 		}
-		// 无分隔符: 返回整个字符串作为唯一元素
-		if len(args) < 1 || isUndefinedValue(args[0]) {
-			return object.NewArray([]object.Value{object.NewString(s.Value)})
-		}
-
-		// limit 解析: 省略或负数表示不限，0 表示空数组。
-		// ToIntegerOrInfinity 的 abrupt 必须传播（return-abrupt-from-limit 族）。
-		limit := -1
+		// 规范顺序: S = ToString(O) → lim = ToUint32(limit) (缺省 2^32-1)
+		// → R = ToString(separator) → lim==0 返回空数组。此前把 undefined
+		// 分隔符提前短路在 limit 解析之前, limit=0 时误返回整串。
+		lim := int64(4294967295)
 		if len(args) > 1 && !isUndefinedValue(args[1]) {
-			l, errv := toIntE(args[1])
+			f, errv := toFloatE(args[1])
 			if errv != nil {
 				return errv
 			}
-			limit = int(l)
+			lim = int64(toUint32Float(f))
 		}
-		if limit == 0 {
-			return object.NewArray([]object.Value{})
+		// 无分隔符 / undefined 分隔符: [S]（limit==0 时为空数组）。
+		if len(args) < 1 || isUndefinedValue(args[0]) {
+			if lim == 0 {
+				return object.NewArray([]object.Value{})
+			}
+			return object.NewArray([]object.Value{object.NewString(s.Value)})
 		}
 
-		// 正则分隔符：与内建 @@split 同一条 regExpSplit 实现（捕获组按序拼进结果）
+		// 正则分隔符：与内建 @@split 同一条 regExpSplit 实现（捕获组按序拼进结果）。
 		if re, isRe := args[0].(*object.RegExp); isRe {
-			return regExpSplit(re, s.Value, limit)
+			return regExpSplit(re, s.Value, int(lim))
 		}
 
 		sep, isStr := args[0].(*object.String)
@@ -507,6 +507,9 @@ func setupStringProto() *object.Object {
 			}
 			sep = sv
 		}
+		if lim == 0 {
+			return object.NewArray([]object.Value{})
+		}
 		// 空分隔符: 按 UTF-16 码元逐个拆分
 		if sep.Value == "" {
 			chars := object.SplitCharsUTF16(s.Value)
@@ -514,22 +517,73 @@ func setupStringProto() *object.Object {
 			for i, c := range chars {
 				out[i] = object.NewString(c)
 			}
-			if limit > 0 && limit < len(out) {
-				out = out[:limit]
+			if lim < int64(len(out)) {
+				out = out[:lim]
 			}
 			return object.NewArray(out)
 		}
 
 		parts := strings.Split(s.Value, sep.Value)
-		if limit > 0 && limit < len(parts) {
-			parts = parts[:limit]
+		if lim < int64(len(parts)) {
+			parts = parts[:lim]
 		}
 		elements := make([]object.Value, len(parts))
 		for i, part := range parts {
 			elements[i] = object.NewString(part)
 		}
 		return object.NewArray(elements)
-	}))
+	})
+	splitFn.SetFunctionLength(2)
+	p.SetBuiltinProperty("split", splitFn)
+
+	// substr(start, length): Annex B.2.3.1 遗留方法（test262 built-ins 仍覆盖）。
+	// start 支持负索引（从末尾倒数）；length 缺省到末尾，负值按 0。
+	substrFn := object.NewBuiltinMethod("substr", func(this object.Value, args ...object.Value) object.Value {
+		if !requireObjectCoercible(this) {
+			return thisTypeError("String", "substr", this)
+		}
+		s, errv := thisStringCoerced(this, p, "substr")
+		if errv != nil {
+			return errv
+		}
+		n := int64(object.UTF16Len(s.Value))
+		start := int64(0)
+		if len(args) > 0 && !isUndefinedValue(args[0]) {
+			v, errv := toIntE(args[0])
+			if errv != nil {
+				return errv
+			}
+			if v < 0 {
+				start = n + v
+				if start < 0 {
+					start = 0
+				}
+			} else if v > n {
+				start = n
+			} else {
+				start = v
+			}
+		}
+		length := n - start
+		if len(args) > 1 && !isUndefinedValue(args[1]) {
+			l, errv := toIntE(args[1])
+			if errv != nil {
+				return errv
+			}
+			if l < 0 {
+				l = 0
+			} else if l > n-start {
+				l = n - start
+			}
+			length = l
+		}
+		if length <= 0 || start >= n {
+			return object.NewString("")
+		}
+		return object.NewString(object.SliceUTF16(s.Value, int(start), int(start+length)))
+	})
+	substrFn.SetFunctionLength(2)
+	p.SetBuiltinProperty("substr", substrFn)
 
 	// substring(start, end): 负数按 0 处理，start > end 时自动交换
 	p.SetBuiltinProperty("substring", object.NewBuiltinMethod("substring", func(this object.Value, args ...object.Value) object.Value {
@@ -820,7 +874,13 @@ func setupStringProto() *object.Object {
 		// （exec 循环 + GetSubstitution + 函数式实参全量），消除快路径与
 		// 派发路径的口径分叉。
 		if re, isRe := args[0].(*object.RegExp); isRe {
-			return regExpReplace(re, s.Value, args[1])
+			// 规范 @@replace GetMethod: 实例自身/原型链上把 Symbol.replace
+			// 置为 undefined 时按普通对象走 ToString(searchValue) 字符串路径。
+			if m, merr := getMethodViaSymbol(args[0], object.GetGlobalSymbol("Symbol.replace")); merr != nil {
+				return merr
+			} else if m != nil {
+				return regExpReplace(re, s.Value, args[1])
+			}
 		}
 
 		// 规范: ToString(searchValue) 走 ToPrimitive(string) —— toString 返回
@@ -906,45 +966,79 @@ func setupStringProto() *object.Object {
 		// 规范: 用非全局正则做 replaceAll 应抛 TypeError（IsRegExp/flags 检查
 		// 已在上方完成）。其余与 replace 同一条 regExpReplace 实现。
 		if re, isRe := args[0].(*object.RegExp); isRe {
-			if !re.Global {
-				return object.NewErrorWithName("TypeError",
-					"String.prototype.replaceAll called with a non-global RegExp argument")
+			if m, merr := getMethodViaSymbol(args[0], object.GetGlobalSymbol("Symbol.replace")); merr != nil {
+				return merr
+			} else if m != nil {
+				if !re.Global {
+					return object.NewErrorWithName("TypeError",
+						"String.prototype.replaceAll called with a non-global RegExp argument")
+				}
+				return regExpReplace(re, s.Value, args[1])
 			}
-			return regExpReplace(re, s.Value, args[1])
 		}
 
-		search := toStr(args[0])
-		// 函数回调
-		if object.IsCallable(args[1]) {
-			fn := args[1]
-			var result strings.Builder
-			remaining := s.Value
-			for {
-				idx := strings.Index(remaining, search)
-				if idx < 0 {
-					result.WriteString(remaining)
-					break
-				}
-				result.WriteString(remaining[:idx])
-				matchStr := remaining[idx : idx+len(search)]
-				replaced := object.CallFunction(fn, object.UndefinedSingleton, object.NewString(matchStr))
-				result.WriteString(toStr(replaced))
-				// 空匹配按规范前进一个码元 ( advanceStringIndex ), 否则
-				// search="" 时 idx 恒 0、remaining 永不前进 —— 死循环挂死
-				// (replaceValue-call-matching-empty 族)。
-				step := len(search)
-				if step == 0 {
-					step = 1
-				}
-				if idx+step > len(remaining) {
-					break
-				}
-				remaining = remaining[idx+step:]
-			}
-			return object.NewString(result.String())
+		searchStr, errv := toPrimitiveToString(args[0])
+		if errv != nil {
+			return errv
 		}
-		replacement := toStr(args[1])
-		return object.NewString(strings.ReplaceAll(s.Value, search, replacement))
+		search := searchStr.Value
+		functional := object.IsCallable(args[1])
+		// 规范步骤 9: 非函数式时 replaceValue 的 ToString 在匹配收集之前
+		// 执行一次 (毒 toString 即使零匹配也必须抛)。
+		var replacement string
+		if !functional {
+			rps, errv := toPrimitiveToString(args[1])
+			if errv != nil {
+				return errv
+			}
+			replacement = rps.Value
+		}
+		// 规范步骤 10-12: 收集所有匹配位置 (StringIndexOf 循环，空搜索串
+		// 时 advanceBy = 1，位置覆盖 0..len(含末尾))。
+		input := s.Value
+		var positions []int
+		if search == "" {
+			for i := 0; i <= len(input); i++ {
+				positions = append(positions, i)
+			}
+		} else {
+			from := 0
+			for from <= len(input) {
+				idx := strings.Index(input[from:], search)
+				if idx < 0 {
+					break
+				}
+				pos := from + idx
+				positions = append(positions, pos)
+				from = pos + len(search)
+			}
+		}
+		var result strings.Builder
+		last := 0
+		for _, pos := range positions {
+			if pos < last || pos > len(input) {
+				continue
+			}
+			result.WriteString(input[last:pos])
+			if functional {
+				fn := args[1]
+				replaced := object.CallFunction(fn, object.UndefinedSingleton,
+					object.NewString(search), object.NewNumber(float64(pos)), object.NewString(input))
+				if thr := callbackThrown(); thr != nil {
+					return thr
+				}
+				rs, errv := toPrimitiveToString(replaced)
+				if errv != nil {
+					return errv
+				}
+				result.WriteString(rs.Value)
+			} else {
+				result.WriteString(expandReplacement(replacement, search, nil, nil, input, pos))
+			}
+			last = pos + len(search)
+		}
+		result.WriteString(input[last:])
+		return object.NewString(result.String())
 	}))
 
 	// repeat(count): 负数抛 RangeError，Infinity 亦为非法长度

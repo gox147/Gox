@@ -694,12 +694,18 @@ func setupRegExpProto() *object.Object {
 		if len(args) > 0 {
 			input = toStr(args[0])
 		}
-		limit := -1
-		if len(args) > 1 {
-			limit = int(toFloat(args[1]))
+		// 规范 @@split: lim = limit undefined ? 2^32-1 : ToUint32(limit);
+		// lim==0 返回空数组。旧代码把缺省 limit 当 -1 传给 regExpSplit,
+		// 新实现按规范把 <=0 视为空数组, 必须先在此完成缺省归一。
+		lim := int64(4294967295)
+		if len(args) > 1 && !isUndefinedValue(args[1]) {
+			f, errv := toFloatE(args[1])
+			if errv != nil {
+				return errv
+			}
+			lim = int64(toUint32Float(f))
 		}
-
-		return regExpSplit(re, input, limit)
+		return regExpSplit(re, input, int(lim))
 	}))
 
 	// ===== B7: 内建方法 length 规范值 =====
@@ -810,28 +816,55 @@ func namedGroupsOfResult(res object.Value) map[string]string {
 // 分隔符点集合与 re.Split 内部用的是同一条 FindAll 管线；若两侧匹配数
 // 不一致（空匹配推进等边界语义分叉），宁可退回无捕获的旧行为也不拼错。
 func regExpSplit(re *object.RegExp, input string, limit int) object.Value {
-	parts := re.Split(input, limit)
-	result := make([]object.Value, 0, len(parts))
-	locs := re.FindAllStringSubmatchIndex(input, func() int {
-		if limit > 0 {
-			return limit - 1
+	// 规范 RegExp.prototype[@@split] 主循环（用已求得的匹配序列模拟 sticky
+	// 逐位 exec）：
+	//   - limit 计入所有输出元素（含捕获组）；
+	//   - 空匹配与上次末尾重合时不产出片段（e == p 跳过），只前进一位；
+	//   - 末尾剩余片段仅在未达 limit 时追加。
+	if limit <= 0 {
+		return object.NewArray([]object.Value{})
+	}
+	matches := re.FindAllStringSubmatchIndex(input, -1)
+	result := make([]object.Value, 0, 8)
+	p := 0
+	size := len(input)
+	for _, m := range matches {
+		if len(result) >= limit {
+			return object.NewArray(result)
 		}
-		return -1
-	}())
-	withCaptures := len(locs) == len(parts)-1 && len(parts) > 0
-	for i, part := range parts {
-		result = append(result, object.NewString(part))
-		if !withCaptures || i >= len(locs) {
+		start, end := m[0], m[1]
+		if start < p || start >= size {
 			continue
 		}
-		loc := locs[i]
-		for g := 1; g < len(loc)/2; g++ {
-			if loc[g*2] >= 0 {
-				result = append(result, object.NewString(input[loc[g*2]:loc[g*2+1]]))
+		if end == p && start == p {
+			// e == p (空匹配无进展): 不产出, 等下一个位置
+			continue
+		}
+		result = append(result, object.NewString(input[p:start]))
+		if len(result) >= limit {
+			return object.NewArray(result)
+		}
+		for g := 2; g+1 < len(m); g += 2 {
+			var v object.Value
+			if m[g] >= 0 {
+				v = object.NewString(input[m[g]:m[g+1]])
 			} else {
-				result = append(result, object.UndefinedSingleton)
+				v = object.UndefinedSingleton
+			}
+			result = append(result, v)
+			if len(result) >= limit {
+				return object.NewArray(result)
 			}
 		}
+		p = end
+		if end == start {
+			// 空匹配产出后, 下一个字符起点作为后续 p 基准由下一轮 start>p 处理
+		}
+	}
+	// 规范循环结束后无条件追加剩余尾段 (含 p==size 的空尾段:
+	// "a1b2".split(/\d/) → ["a","b",""]); 仅当已达 limit 才省略。
+	if len(result) < limit {
+		result = append(result, object.NewString(input[p:]))
 	}
 	return object.NewArray(result)
 }
@@ -1082,26 +1115,41 @@ func expandReplacement(replacement, match string, groups []string, named map[str
 			result.WriteString(input[end:])
 			i++
 		case next >= '0' && next <= '9':
-			// 捕获组 $1, $2, ..., $99
-			num := 0
-			j := i + 1
-			for j < len(replacement) && replacement[j] >= '0' && replacement[j] <= '9' {
-				num = num*10 + int(replacement[j]-'0')
-				j++
-			}
-			if num == 0 {
-				// $0 表示整个匹配
-				result.WriteString(match)
-				i = j - 1
-			} else if num <= len(groups) {
-				result.WriteString(groups[num-1])
-				i = j - 1
-			} else {
-				// 无对应捕获组，保留字面文本 $n
-				result.WriteString(replacement[i : j-1])
-				i = j - 2
+			// 捕获组 $n / $nn (GetSubstitution Table 53):
+			//   - 先看两位 nn (01..99)，nn <= m 则用第 nn 组；
+			//   - 否则若首位 n (1..9) <= m 则用第 n 组 (单 digit);
+			//   - $0 不是合法捕获索引，按字面保留 "$0"。
+			// 注意不能吞掉全部连续数字: "$1115" 在只有 2 组时应展开为
+			// 第 1 组 + "115" (S15.5.4.11_A3 系列)。
+			if next == '0' {
+				// $0 / $00 都非法；$01 (两位 01=1) 仍按 $01 捕获 1。
+				if i+2 < len(replacement) && replacement[i+2] >= '1' && replacement[i+2] <= '9' {
+					n := int(replacement[i+2] - '0')
+					if n <= len(groups) {
+						result.WriteString(groups[n-1])
+						i += 2
+						continue
+					}
+				}
+				result.WriteByte('$')
 				continue
 			}
+			n := int(next - '0')
+			if i+2 < len(replacement) && replacement[i+2] >= '0' && replacement[i+2] <= '9' {
+				nn := n*10 + int(replacement[i+2]-'0')
+				if nn <= len(groups) {
+					result.WriteString(groups[nn-1])
+					i += 2
+					continue
+				}
+			}
+			if n <= len(groups) {
+				result.WriteString(groups[n-1])
+				i++
+				continue
+			}
+			// 无对应捕获组: 保留字面 "$" (后续数字在下一轮原样复制)
+			result.WriteByte('$')
 		default:
 			result.WriteByte('$')
 		}

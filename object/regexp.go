@@ -45,6 +45,10 @@ type RegExp struct {
 	PropDescs map[string]PropertyDescriptor
 	// propKeyOrder 记录 defineProperty 定义键的创建顺序 (OwnKeys 口径)。
 	propKeyOrder []string
+	// funcSymStore 提供实例自身的 Symbol 键属性槽 (SymbolPropertyStore)。
+	// 此前 only 字符串 PropDescs: defineProperty(re, Symbol.replace, ...) /
+	// re[Symbol.match] = ... 全被静默忽略, 覆写内置符号协议无效。
+	funcSymStore
 	// ProtoOverride 是派生类实例 (class MyRe extends RegExp) 的 [[Prototype]]
 	// 覆盖 —— super() 回填的派生类原型 (MyRe.prototype)。普通实例为 nil,
 	// GetProto 回落 RegExpProto。与 TypedArray.ProtoOverride 同法。

@@ -16,14 +16,23 @@ import (
 // "function"，且 Object() / new Object() 必须可调用。
 func setupObjectGlobal() *object.BuiltinFunction {
 	o := object.NewBuiltin("Object", func(args ...object.Value) object.Value {
-		// Object() / Object(null) / Object(undefined) → 新的空对象
-		if len(args) == 0 {
+		// Object() / Object(null) / Object(undefined) → 新的空对象。
+		// 规范 OrdinaryObjectCreate(%Object.prototype%): 必须挂 Object.prototype,
+		// 否则 new Object() 得不到 toString/valueOf/hasOwnProperty
+		// (String.prototype.split 的 instance-is-object 等用例经 ToString 失败)。
+		newPlainObject := func() object.Value {
+			if op := object.GetObjectPrototype(); op != nil {
+				return object.NewObjectWithProto(op)
+			}
 			return object.NewObject()
+		}
+		if len(args) == 0 {
+			return newPlainObject()
 		}
 		v := args[0]
 		switch v.(type) {
 		case *object.Null, *object.Undefined:
-			return object.NewObject()
+			return newPlainObject()
 		case *object.Object, *object.Array, *object.Map, *object.Set,
 			*object.RegExp, *object.Promise, *object.Error, *object.Proxy,
 			*object.Closure, *object.CompiledFunction,

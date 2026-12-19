@@ -182,7 +182,8 @@ func TestStringRepeatAndReplaceAllErrors(t *testing.T) {
 	assertJSThrows(t, `"ab".repeat(-1)`, "RangeError")
 	assertJSThrows(t, `"aaa".replaceAll(/a/, "b")`, "TypeError")
 	assertJS(t, `"aaa".replaceAll(/a/g, "b")`, "bbb")
-	assertJS(t, `"abc".replace(/b/, "[$0]")`, "a[b]c")
+	// GetSubstitution: $0 不在合法捕获索引 (1-99) 内，按字面量保留。
+	assertJS(t, `"abc".replace(/b/, "[$0]")`, "a[$0]c")
 	assertJS(t, `"John Smith".replace(/(\w+)\s(\w+)/, "$2, $1")`, "Smith, John")
 }
 
