@@ -757,9 +757,17 @@ func (b *BuiltinFunction) OwnDescriptor(name string) (PropertyDescriptor, bool) 
 	}
 	switch name {
 	case "name":
-		return functionNameDescriptor(b)
+		d, ok := functionNameDescriptor(b)
+		if ok && b.Frozen {
+			d.Configurable = false
+		}
+		return d, ok
 	case "length":
-		return closureLengthDescriptor(b.Length), true
+		d := closureLengthDescriptor(b.Length)
+		if b.Frozen {
+			d.Configurable = false
+		}
+		return d, true
 	}
 	if b.Properties != nil {
 		if v, ok := b.Properties[name]; ok {
@@ -810,6 +818,12 @@ func (b *BuiltinFunction) DeleteOwn(name string) bool {
 	}
 	switch name {
 	case "name", "length":
+		// 结构体字段提供的 length/name 默认 configurable:true;
+		// 冻结后 (b.Frozen) OwnDescriptor 报告 false → [[Delete]] 必须拒绝。
+		d, ok := b.OwnDescriptor(name)
+		if !ok || !d.Configurable {
+			return false
+		}
 		markDeleted(&b.PropDescs, name)
 		return true
 	}

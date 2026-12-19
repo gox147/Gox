@@ -267,6 +267,11 @@ func (c *Closure) GetProperty(name string) (Value, bool) {
 		// Function.prototype 共享方法实现见 funcproto.go
 		return funcProtoLookup(c, name)
 	}
+	// 非严格用户函数: caller/arguments 保留宽松语义 (不得沿原型链命中
+	// Function.prototype 上的毒化访问器抛出 TypeError)。
+	if (name == "caller" || name == "arguments") && c.Fn != nil && !c.Fn.IsStrict {
+		return nil, false
+	}
 	// 其余属性沿函数对象 [[Prototype]] 链查找 (如 .constructor → Function /
 	// GeneratorFunction / AsyncFunction / AsyncGeneratorFunction)。
 	if val, ok := funcProtoLookupChain(c, name); ok {
@@ -336,6 +341,25 @@ func (c *Closure) SetProperty(name string, val Value) {
 		}
 	}
 	// 其余属性存入 Props (如 class 的静态方法/访问器)
+	// 非严格用户函数对 caller/arguments 的赋值不触发原型链毒化 setter。
+	skipProtoSetter := (name == "caller" || name == "arguments") && c.Fn != nil && !c.Fn.IsStrict
+	if c.Props != nil {
+		if _, exists := c.Props[name]; !exists && !skipProtoSetter {
+			if acc := funcProtoAccessorSetter(c, name); acc != nil {
+				if acc.Setter != nil && IsCallable(acc.Setter) {
+					CallFunction(acc.Setter, c, val)
+				}
+				return
+			}
+		}
+	} else if !skipProtoSetter {
+		if acc := funcProtoAccessorSetter(c, name); acc != nil {
+			if acc.Setter != nil && IsCallable(acc.Setter) {
+				CallFunction(acc.Setter, c, val)
+			}
+			return
+		}
+	}
 	if c.Props == nil {
 		c.Props = make(map[string]Value)
 	}
@@ -410,6 +434,47 @@ type BuiltinFunction struct {
 	// 却省掉每个函数一次 map 建立。用户显式 defineProperty 的 length 仍写
 	// PropDescs, 优先级不变。
 	Length int
+	// NonExtensible / Frozen 承载内建函数对象的 [[Extensible]] 槽位与冻结态
+	// (round16 %ThrowTypeError% 需 Object.isFrozen===true / isExtensible===false)。
+	// 零值即可扩展、未冻结，与改前行为一致。
+	NonExtensible bool
+	Frozen        bool
+}
+
+// IsExtensible / PreventExtensions / freezeProperties 让 *BuiltinFunction 满足
+// extensibility / ExtensibleObject 接口（Object.freeze/seal/isFrozen 路径）。
+func (b *BuiltinFunction) IsExtensible() bool  { return !b.NonExtensible }
+func (b *BuiltinFunction) PreventExtensions() { b.NonExtensible = true }
+
+func (b *BuiltinFunction) freezeProperties(freeze bool) {
+	b.Frozen = freeze
+	if len(b.PropDescs) > 0 {
+		for k, d := range b.PropDescs {
+			if d.Deleted {
+				continue
+			}
+			d.Configurable = false
+			if freeze {
+				d.Writable = false
+			}
+			b.PropDescs[k] = d
+		}
+	}
+	if len(b.Properties) > 0 {
+		// 把未显式定义的自有属性逐个物化为不可配置描述符。
+		if b.PropDescs == nil {
+			b.PropDescs = make(map[string]PropertyDescriptor)
+		}
+		for k, v := range b.Properties {
+			if _, ok := b.PropDescs[k]; ok {
+				continue
+			}
+			b.PropDescs[k] = PropertyDescriptor{
+				Value: v, Writable: !freeze,
+				Enumerable: !b.NonEnumProps[k], Configurable: false,
+			}
+		}
+	}
 }
 
 // constructCallDepth 记录当前是否处于"内建经 new 调用"的同步窗口。
@@ -481,14 +546,29 @@ func (b *BuiltinFunction) GetProperty(name string) (Value, bool) {
 
 func (b *BuiltinFunction) SetProperty(name string, val Value) {
 	// 显式定义过的描述符优先 (与 GetProperty / OwnDescriptor 的优先级对称):
-	// 不可写则静默失败, 可写则只改值。
+	// 访问器调用 setter; 不可写则静默失败, 可写则只改值。
 	if d, ok := b.PropDescs[name]; ok {
-		if !d.Writable {
+		if d.Deleted {
+			if acc := funcProtoAccessorSetter(b, name); acc != nil {
+				if acc.Setter != nil && IsCallable(acc.Setter) {
+					CallFunction(acc.Setter, b, val)
+				}
+				return
+			}
+		} else {
+			if acc, isAcc := d.Value.(*Accessor); isAcc {
+				if acc.Setter != nil && IsCallable(acc.Setter) {
+					CallFunction(acc.Setter, b, val)
+				}
+				return
+			}
+			if !d.Writable {
+				return
+			}
+			d.Value = val
+			b.PropDescs[name] = d
 			return
 		}
-		d.Value = val
-		b.PropDescs[name] = d
-		return
 	}
 	// 规范: length / name 是 { [[Writable]]: false } 自有属性。Gox 里内建名
 	// 由 NewBuiltin 的结构体字段给 (等价 SetFunctionName), 因此这里的赋值只
@@ -496,6 +576,23 @@ func (b *BuiltinFunction) SetProperty(name string, val Value) {
 	// 需要改内建 length 请用 DefineOwn (显式写 PropDescs)。
 	switch name {
 	case "length", "name":
+		return
+	}
+	// 无自有数据属性: 沿 [[Prototype]] 链找访问器 setter (如 Function.prototype
+	// 上的毒化 caller/arguments 访问器 —— 赋值须抛 TypeError)。
+	if acc := funcProtoAccessorSetter(b, name); acc != nil {
+		if acc.Setter != nil && IsCallable(acc.Setter) {
+			CallFunction(acc.Setter, b, val)
+		}
+		return
+	}
+	if b.Properties != nil {
+		if _, exists := b.Properties[name]; exists {
+			b.Properties[name] = val
+			return
+		}
+	}
+	if b.NonExtensible {
 		return
 	}
 	if b.Properties == nil {

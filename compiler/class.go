@@ -497,11 +497,11 @@ func (c *Compiler) compileStaticElements(superName string, statics []*ast.ClassM
 			pkeyIdx := c.constants.AddConstant(object.NewString(c.privateKey(m.Name)))
 			switch {
 			case m.IsGetter:
-				c.emitter.Emit(bytecode.OP_SET_GETTER, pkeyIdx)
+				c.emitter.Emit(bytecode.OP_SET_GETTER_NE, pkeyIdx)
 			case m.IsSetter:
-				c.emitter.Emit(bytecode.OP_SET_SETTER, pkeyIdx)
+				c.emitter.Emit(bytecode.OP_SET_SETTER_NE, pkeyIdx)
 			default:
-				c.emitter.Emit(bytecode.OP_SET_PROP, pkeyIdx)
+				c.emitter.Emit(bytecode.OP_SET_METHOD, pkeyIdx)
 			}
 			continue
 		}
@@ -515,38 +515,30 @@ func (c *Compiler) compileStaticElements(superName string, statics []*ast.ClassM
 		}
 		meta.SourceText = m.Source
 		midx := c.constants.AddConstant(meta)
-		if m.ComputedKey != nil && !m.IsGetter && !m.IsSetter {
-			// 动态键静态方法: SET_INDEX 弹 [obj, key, val] 三元组,
-			// 先 DUP obj 让写入消耗副本 (getter/setter 走 DYN 弹2保留 obj, 不需要)。
-			c.emitter.EmitNoOperand(bytecode.OP_DUP)
-		}
 		c.emitter.Emit(bytecode.OP_FUNCTION, midx) // [obj, fn]
 		if m.ComputedKey != nil {
-			// 动态键静态方法: [obj(, obj), fn] → key → DYN 访问器/SET_INDEX
+			// 动态键静态方法: [obj, fn] → key → [obj, fn, key] → DYN 定义指令
 			if err := c.emitStaticKey(m.ComputedKey); err != nil {
 				return err
 			}
 			switch {
 			case m.IsGetter:
-				// [obj, fn, key] → SET_GETTER_DYN(弹2留obj) → [obj]
-				c.emitter.EmitNoOperand(bytecode.OP_SET_GETTER_DYN)
+				c.emitter.EmitNoOperand(bytecode.OP_SET_GETTER_DYN_NE)
 			case m.IsSetter:
-				c.emitter.EmitNoOperand(bytecode.OP_SET_SETTER_DYN)
+				c.emitter.EmitNoOperand(bytecode.OP_SET_SETTER_DYN_NE)
 			default:
-				c.emitter.EmitNoOperand(bytecode.OP_SWAP)
-				c.emitter.EmitNoOperand(bytecode.OP_SET_INDEX)
-				c.emitter.EmitNoOperand(bytecode.OP_POP)
+				c.emitter.EmitNoOperand(bytecode.OP_SET_METHOD_DYN)
 			}
 			continue
 		}
 		keyIdx := c.constants.AddConstant(object.NewString(m.Name))
 		switch {
 		case m.IsGetter:
-			c.emitter.Emit(bytecode.OP_SET_GETTER, keyIdx) // [obj]
+			c.emitter.Emit(bytecode.OP_SET_GETTER_NE, keyIdx) // [obj]
 		case m.IsSetter:
-			c.emitter.Emit(bytecode.OP_SET_SETTER, keyIdx) // [obj]
+			c.emitter.Emit(bytecode.OP_SET_SETTER_NE, keyIdx) // [obj]
 		default:
-			c.emitter.Emit(bytecode.OP_SET_PROP, keyIdx) // [obj]
+			c.emitter.Emit(bytecode.OP_SET_METHOD, keyIdx) // [obj]
 		}
 	}
 	return nil

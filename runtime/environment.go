@@ -49,6 +49,10 @@ type Environment struct {
 	store map[string]Binding // 变量名 → 绑定
 	outer *Environment       // 外层作用域 (nil 表示全局作用域)
 
+	// realm 记录本环境所属的独立 realm 注册表 (nil 表示主 realm)。
+	// 供执行期解析该环境所属 realm 的规范内建 (如 %ThrowTypeError%)。
+	realm *object.RealmRegistry
+
 	// version 随每次绑定变更自增 (T2-4 热点优化)。VM 的全局读取内联
 	// 缓存 (OP_LOAD_GLOBAL) 以它做失效判据: 缓存快照版本 != 当前版本
 	// 即整体作废。热路径只有 Get/读取, 不触碰 version。
@@ -513,6 +517,12 @@ func (e *Environment) Outer() object.Environment {
 	}
 	return e.outer
 }
+
+// SetRealmRegistry 绑定本环境所属的独立 realm 注册表。
+func (e *Environment) SetRealmRegistry(r *object.RealmRegistry) { e.realm = r }
+
+// RealmRegistry 返回本环境所属的独立 realm 注册表 (nil 表示主 realm)。
+func (e *Environment) RealmRegistry() *object.RealmRegistry { return e.realm }
 
 // GetInner 返回内部环境指针 (用于 VM 直接操作)
 func (e *Environment) GetInner() *Environment {

@@ -605,14 +605,19 @@ func (vm *VM) defineClosureAccessor(obj object.Value, propName string, fn object
 		return
 	}
 	var acc *object.Accessor
-	if cur, exists := c.Props[propName]; exists {
-		if a, isAcc := cur.(*object.Accessor); isAcc {
+	if d, ok := c.OwnDescriptor(propName); ok {
+		if a, isAcc := d.Value.(*object.Accessor); isAcc {
 			acc = a
 		}
 	}
 	if acc == nil {
 		acc = &object.Accessor{}
-		c.SetProperty(propName, acc)
+		// 类静态访问器按规范是 DefinePropertyOrThrow 语义: 直接写自有描述符
+		// (不可枚举/可配置), 不得走 SetProperty 触发继承的 setter (如
+		// %Function.prototype% 上 caller/arguments 毒化访问器)。
+		c.DefineOwn(propName, object.PropertyDescriptor{
+			Value: acc, Writable: false, Enumerable: false, Configurable: true,
+		})
 	}
 	if isGetter {
 		acc.Getter = fn

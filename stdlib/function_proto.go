@@ -40,6 +40,41 @@ func setupFunctionIntrinsics(env *runtime.Environment, reg *object.RealmRegistry
 	}
 	setRealmFunctionPrototype(reg, funcProto)
 
+	// ===== %ThrowTypeError% + Function.prototype.caller/arguments 毒化访问器 =====
+	//
+	// 10.2.4.1: %ThrowTypeError% 是每次建域唯一的内建函数:
+	//   - 调用即抛该 realm 的 TypeError;
+	//   - name "", length 0 (均 {w:false,e:false,c:false} —— 因冻结);
+	//   - [[Prototype]] = %Function.prototype%;
+	//   - 不可扩展、已冻结 (isFrozen===true, isExtensible===false);
+	//   - 无自有 caller/arguments (沿原型链继承下面两个毒化访问器)。
+	// 10.2.4.2/3: Function.prototype 自有 caller/arguments 为访问器
+	//   {get: %ThrowTypeError%, set: %ThrowTypeError%, enumerable:false,
+	//    configurable:true}。所有普通函数 (及 bound 函数) 读/写这两个属性
+	//   沿 [[Prototype]] 链命中这两个访问器 → 抛 TypeError。
+	thrower := object.NewBuiltin("", func(args ...object.Value) object.Value {
+		e := object.NewTypeError("%s", "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them")
+		// 抛出的 TypeError 须属于 %ThrowTypeError% 所在 realm。
+		if cv, ok := env.Get("TypeError"); ok && cv != nil {
+			if pv, ok2 := cv.GetProperty("prototype"); ok2 && object.IsObjectLike(pv) {
+				e.Proto = pv
+			}
+		}
+		return e
+	})
+	thrower.SetFunctionLength(0)
+	if funcProto != nil {
+		thrower.FuncPrototype = funcProto
+	}
+	object.FreezeProperties(thrower, true)
+	setRealmThrowTypeError(reg, thrower)
+	poison := object.NewAccessor(thrower, thrower)
+	for _, k := range []string{"caller", "arguments"} {
+		funcProto.DefineOwn(k, object.PropertyDescriptor{
+			Value: poison, Writable: false, Enumerable: false, Configurable: true,
+		})
+	}
+
 	// B5 (rFsmHG) 15.2.3.3-4-35..38: call/apply/bind/toString 必须是
 	// %Function.prototype% 的自有数据属性 ({writable:true, enumerable:false,
 	// configurable:true})。此前只存在于各可调用类型 GetProperty 的虚拟分发，

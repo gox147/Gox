@@ -1718,6 +1718,34 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 					o.DefineBuiltinAccessor(propName, nil, val)
 				}
 			case *object.Closure:
+				if sym, isSym := key.(*object.Symbol); isSym {
+					if op == bytecode.OP_SET_METHOD_DYN {
+						o.DefineOwnSymbolProperty(sym, object.PropertyDescriptor{
+							Value: val, Writable: true, Enumerable: false, Configurable: true,
+						})
+					} else {
+						acc := &object.Accessor{}
+						if d, ok := o.GetSymbolPropertyDescriptor(sym); ok {
+							if a, isAcc := d.Value.(*object.Accessor); isAcc {
+								acc = a
+							}
+						}
+						if op == bytecode.OP_SET_GETTER_DYN_NE {
+							acc.Getter = val
+						} else {
+							acc.Setter = val
+						}
+						o.DefineOwnSymbolProperty(sym, object.PropertyDescriptor{
+							Value: acc, Writable: false, Enumerable: false, Configurable: true,
+						})
+					}
+					if err := vm.checkCallbackErr(); err != nil {
+						if terr := vm.rethrowBridgeError(err); terr != nil {
+							return terr
+						}
+					}
+					continue
+				}
 				propName := toJSString(key)
 				if op == bytecode.OP_SET_METHOD_DYN {
 					o.DefineOwn(propName, object.PropertyDescriptor{

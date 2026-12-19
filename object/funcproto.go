@@ -35,6 +35,11 @@ func funcProtoLookup(_ Value, name string) (Value, bool) {
 	switch name {
 	case "call":
 		m := NewBuiltinMethod("call", func(this Value, args ...Value) Value {
+			if !IsCallable(this) {
+				e := realmTypeError(this, "Function.prototype.call called on non-callable")
+				e.ForceThrow = true
+				return e
+			}
 			thisArg := args0OrUndefined(args)
 			var rest []Value
 			if len(args) > 1 {
@@ -45,12 +50,24 @@ func funcProtoLookup(_ Value, name string) (Value, bool) {
 			return CallFunction(this, thisArg, rest...)
 		})
 		m.ReturnIsValue = true
+		m.SetFunctionLength(1)
 		return m, true
 	case "apply":
 		m := NewBuiltinMethod("apply", func(this Value, args ...Value) Value {
+			if !IsCallable(this) {
+				e := realmTypeError(this, "Function.prototype.apply called on non-callable")
+				e.ForceThrow = true
+				return e
+			}
 			thisArg := args0OrUndefined(args)
 			callArgs := []Value{}
 			if len(args) > 1 {
+				argArray := args[1]
+				if argArray != nil && argArray != UndefinedSingleton && argArray != NullSingleton && !IsObjectLike(argArray) {
+					e := realmTypeError(this, "Function.prototype.apply: CreateListFromArrayLike called on non-object")
+					e.ForceThrow = true
+					return e
+				}
 				if arr, ok := args[1].(*Array); ok {
 					callArgs = make([]Value, len(arr.Elements))
 					copy(callArgs, arr.Elements)
@@ -75,9 +92,15 @@ func funcProtoLookup(_ Value, name string) (Value, bool) {
 			return CallFunction(this, thisArg, callArgs...)
 		})
 		m.ReturnIsValue = true
+		m.SetFunctionLength(2)
 		return m, true
 	case "bind":
 		m := NewBuiltinMethod("bind", func(this Value, args ...Value) Value {
+			if !IsCallable(this) {
+				e := realmTypeError(this, "Function.prototype.bind called on non-callable")
+				e.ForceThrow = true
+				return e
+			}
 			thisArg := args0OrUndefined(args)
 			var pre []Value
 			if len(args) > 1 {
@@ -116,6 +139,7 @@ func funcProtoLookup(_ Value, name string) (Value, bool) {
 			return bound
 		})
 		m.ReturnIsValue = true
+		m.SetFunctionLength(1)
 		return m, true
 	case "toString":
 		return NewBuiltinMethod("toString", func(this Value, args ...Value) Value {
@@ -193,6 +217,20 @@ func nativeNameFitsGrammar(name string) bool {
 		return false
 	}
 	return true
+}
+
+// realmTypeError 创建 TypeError 并按接收者所属 realm 绑定原型
+// (跨 realm 调用 Function.prototype.apply 等抛出的错误须属于该 realm)。
+func realmTypeError(receiver Value, format string, args ...interface{}) *Error {
+	e := NewTypeError(format, args...)
+	if c, ok := receiver.(*Closure); ok && c.Env != nil {
+		if tv, ok2 := c.Env.Get("TypeError"); ok2 && tv != nil {
+			if pv, ok3 := tv.GetProperty("prototype"); ok3 && IsObjectLike(pv) {
+				e.Proto = pv
+			}
+		}
+	}
+	return e
 }
 
 // args0OrUndefined 返回 args[0]，args 为空时返回 undefined (thisArg 位置)。
@@ -413,6 +451,27 @@ func FuncPrototypeForCompiled(fn *CompiledFunction) Value {
 // funcProtoLookupChain 沿函数对象的 [[Prototype]] 链查找属性。
 // 供 Closure/BuiltinFunction/BuiltinMethod 的 GetProperty 在专有分支之后兜底
 // (例如 .constructor 应解析到 Function / GeneratorFunction 等)。
+// funcProtoAccessorSetter 沿函数对象 [[Prototype]] 链查找 name 的访问器属性
+// (普通赋值的 [[Set]] 语义: 命中访问器时调用 setter, this = 原对象)。
+// 用于函数对象的 SetProperty: 例如普通函数赋值 caller/arguments 须命中
+// Function.prototype 上的毒化访问器抛 TypeError, 而不是在自身上新建数据属性。
+// 返回 nil 表示链上无该键 (或链上是数据属性 —— 由调用方决定是否覆盖)。
+func funcProtoAccessorSetter(v Value, name string) *Accessor {
+	p := ProtoOf(v)
+	for i := 0; i < 64 && p != nil; i++ {
+		if store, ok := p.(OwnPropertyStore); ok {
+			if d, found := store.OwnDescriptor(name); found && !d.Deleted {
+				if acc, isAcc := d.Value.(*Accessor); isAcc {
+					return acc
+				}
+				return nil
+			}
+		}
+		p = ProtoOf(p)
+	}
+	return nil
+}
+
 func funcProtoLookupChain(v Value, name string) (Value, bool) {
 	p := FuncPrototypeOf(v)
 	// 最多 64 层防环 (正常链长 <= 4)。

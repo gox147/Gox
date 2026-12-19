@@ -67,6 +67,12 @@ type RealmRegistry struct {
 
 	// Temporal 各类型的 prototype，按 ObjectType 键（object/temporal_types.go）。
 	TemporalProtos map[ObjectType]Value
+
+	// ===== 规范内建（round16）=====
+	// ThrowTypeError 是 %ThrowTypeError% —— 每次建域唯一、冻结、无可扩展槽位的
+	// 内建函数（10.2.4.1）。Function.prototype.caller/arguments 的访问器
+	// get/set 均为它；非严格 arguments 对象的 callee 也是该 realm 的它。
+	ThrowTypeError Value
 }
 
 // SetStdlibErrorProto / SetPromiseCtor / SetPromiseProtoThen —— stdlib 侧槽位。
@@ -232,4 +238,42 @@ func (r *RealmRegistry) SetTemporalProto(t ObjectType, p Value) {
 
 func (r *RealmRegistry) GetTemporalProto(t ObjectType) Value {
 	return r.TemporalProtos[t]
+}
+
+// SetThrowTypeError / GetThrowTypeError —— %ThrowTypeError% 槽位（per-realm）。
+func (r *RealmRegistry) SetThrowTypeError(v Value) { r.ThrowTypeError = v }
+func (r *RealmRegistry) GetThrowTypeError() Value  { return r.ThrowTypeError }
+
+// GetThrowTypeError 取当前语境的 %ThrowTypeError%（realm 感知；无则包级）。
+func GetThrowTypeError() Value {
+	if r := CurrentRealm(); r != nil && r.ThrowTypeError != nil {
+		return r.ThrowTypeError
+	}
+	return throwTypeErrorIntrinsic
+}
+
+// SetThrowTypeError 写包级 %ThrowTypeError%（主 realm 建域时调用）。
+func SetThrowTypeError(v Value) { throwTypeErrorIntrinsic = v }
+
+var throwTypeErrorIntrinsic Value
+
+// GetThrowTypeErrorForRealm 取指定 realm 的 %ThrowTypeError%（nil → 主 realm）。
+func GetThrowTypeErrorForRealm(r *RealmRegistry) Value {
+	if r != nil && r.ThrowTypeError != nil {
+		return r.ThrowTypeError
+	}
+	return GetThrowTypeError()
+}
+
+// RealmOfEnvironment 沿对象环境链查找所属 realm 注册表 (无则 nil)。
+func RealmOfEnvironment(env Environment) *RealmRegistry {
+	for i := 0; env != nil && i < 64; i++ {
+		if ra, ok := env.(interface{ RealmRegistry() *RealmRegistry }); ok {
+			if r := ra.RealmRegistry(); r != nil {
+				return r
+			}
+		}
+		env = env.Outer()
+	}
+	return nil
 }

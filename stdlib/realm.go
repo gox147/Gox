@@ -89,6 +89,15 @@ func setRealmFunctionPrototype(reg *object.RealmRegistry, v object.Value) {
 	object.SetFunctionPrototype(v)
 }
 
+// setRealmThrowTypeError 建域期写本 realm 的 %ThrowTypeError%% 槽位。
+func setRealmThrowTypeError(reg *object.RealmRegistry, v object.Value) {
+	if reg != nil {
+		reg.SetThrowTypeError(v)
+		return
+	}
+	object.SetThrowTypeError(v)
+}
+
 func setRealmGeneratorFunctionPrototype(reg *object.RealmRegistry, v object.Value) {
 	if reg != nil {
 		reg.SetGeneratorFunctionPrototype(v)

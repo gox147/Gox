@@ -38,6 +38,9 @@ func SetupGlobalsRealm() (*runtime.Environment, *object.RealmRegistry) {
 
 func setupGlobals(reg *object.RealmRegistry) *runtime.Environment {
 	env := runtime.NewEnvironment()
+	if reg != nil {
+		env.SetRealmRegistry(reg)
+	}
 
 	// ===== 原型对象 =====
 	// 必须先于构造器创建: 构造器需要 prototype 属性，

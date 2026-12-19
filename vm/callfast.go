@@ -123,7 +123,7 @@ func (vm *VM) callClosureFromStack(closure *object.Closure, numArgs int) error {
 		for i := 0; i < numArgs; i++ {
 			argsCopy[i] = argAt(i)
 		}
-		frame.Locals[fn.ArgumentsSlot] = object.NewArray(argsCopy)
+		frame.Locals[fn.ArgumentsSlot] = newArgumentsObject(closure, argsCopy)
 	}
 
 	// 实参读完了，才把栈截到调用前的高度（截断会清槽，先清就取不到值）。

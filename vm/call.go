@@ -489,7 +489,7 @@ func (vm *VM) callClosure(closure *object.Closure, args []object.Value) error {
 	if !fn.SkipArguments && fn.ArgumentsSlot >= 0 && fn.ArgumentsSlot < len(frame.Locals) {
 		argsCopy := make([]object.Value, len(args))
 		copy(argsCopy, args)
-		frame.Locals[fn.ArgumentsSlot] = object.NewArray(argsCopy)
+		frame.Locals[fn.ArgumentsSlot] = newArgumentsObject(closure, argsCopy)
 	}
 
 	// 命名函数表达式的自引用: 名字槽位指向闭包自身 (递归入口)
@@ -499,6 +499,29 @@ func (vm *VM) callClosure(closure *object.Closure, args []object.Value) error {
 
 	vm.pushFrame(frame)
 	return nil
+}
+
+// newArgumentsObject 物化 arguments 对象。strict 或非简单形参列表对应
+// UnmappedArgumentsObject: 自有 callee 为 {get/set: %ThrowTypeError%,
+// enumerable:false, configurable:false} 的毒化访问器 (10.4.4.6).
+func newArgumentsObject(closure *object.Closure, args []object.Value) *object.Array {
+	arr := object.NewArray(args)
+	if closure == nil || closure.Fn == nil {
+		return arr
+	}
+	fn := closure.Fn
+	if fn.IsStrict || fn.HasNonSimpleParams {
+		reg := object.RealmOfEnvironment(closure.Env)
+		if thrower := object.GetThrowTypeErrorForRealm(reg); thrower != nil {
+			arr.DefineOwn("callee", object.PropertyDescriptor{
+				Value:        object.NewAccessor(thrower, thrower),
+				Writable:     false,
+				Enumerable:   false,
+				Configurable: false,
+			})
+		}
+	}
+	return arr
 }
 
 // genHasPrologue 报告该生成器函数是否需要在调用时同步执行形参前导段
