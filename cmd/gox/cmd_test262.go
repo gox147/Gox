@@ -523,6 +523,16 @@ func firstLine(s string) string {
 func runCase(root string, c *test262Case, timeout time.Duration) test262Result {
 	start := time.Now()
 	res := test262Result{RelPath: c.RelPath}
+	// 用例隔离：上一个 VM 在 getter 回调抛错后若提前返回而未消费桥错误槽，
+	// 残留的 callbackError 会在本用例首次触发回调检查的指令 (如 harness 的
+	// SetProperty) 被当成本次异常抛出 —— 同分片下一用例会莫名在 sta.js:18
+	// 报上一个用例的 throw 值。runner 每个用例是独立 VM 语义，入口先清桥槽。
+	object.TakeCallbackError()
+	object.TakeCallbackErrorValue()
+	defer func() {
+		object.TakeCallbackError()
+		object.TakeCallbackErrorValue()
+	}()
 
 	srcDir := filepath.Dir(filepath.Join(root, "test", c.RelPath))
 	isModule := hasFlag(c, "module")

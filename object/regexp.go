@@ -871,6 +871,13 @@ func translatePropertyEscapes(pattern string) string {
 				inClass = true
 			} else if c == ']' && inClass {
 				inClass = false
+			} else if c == '{' && !inClass && !isUQuantifierAt(pattern, i) && !isUnicodeBraceEscapeAt(pattern, i) {
+				// u 模式裸 '{' 只能是量词语法的一部分 (sec-patterns):
+				// `/\p{...}/u` 这类把 '{' 当字面的写法必须 SyntaxError。
+				// 注入越界码点令 RE2 必然编译失败。
+				b.WriteString(`\x{110000}`)
+				i++
+				continue
 			}
 			b.WriteByte(c)
 			i++
@@ -887,12 +894,19 @@ func translatePropertyEscapes(pattern string) string {
 				inClass = false // \[ 是字面 '[', 不开类
 			}
 			b.WriteByte(c)
+			if next == '{' {
+				// \{ 是字面 '{'，不能被下一轮当成裸量词花括号。
+				b.WriteByte('{')
+				i += 2
+				continue
+			}
 			i++
 			continue
 		}
 		if i+2 >= len(pattern) || pattern[i+2] != '{' {
-			b.WriteByte(c)
-			i++
+			// u 模式 \p/\P 必须跟 '{' (grammar-extension-no-braces-*)。
+			b.WriteString(`\x{110000}`)
+			i += 2
 			continue
 		}
 		end := strings.IndexByte(pattern[i+3:], '}')
@@ -919,7 +933,7 @@ func translatePropertyEscapes(pattern string) string {
 				continue
 			}
 		}
-		replacement, ok := translateOnePropertyEscape(next == 'P', content)
+		replacement, ok := translateOnePropertyEscape(next == 'P', content, inClass)
 		if ok {
 			b.WriteString(replacement)
 		} else {
@@ -934,103 +948,58 @@ func translatePropertyEscapes(pattern string) string {
 	return b.String()
 }
 
+// isUnicodeBraceEscapeAt 判断 pattern[i:] (pattern[i]=='{') 是否属于 \u{...}
+// 转义（其花括号是转义语法的一部分，不是裸量词花括号）。
+func isUnicodeBraceEscapeAt(pattern string, i int) bool {
+	if i < 2 || pattern[i-1] != 'u' || pattern[i-2] != '\\' {
+		return false
+	}
+	// 反斜杠必须未被转义（连续反斜杠个数为奇数）。
+	bs := 0
+	for j := i - 2; j >= 0 && pattern[j] == '\\'; j-- {
+		bs++
+	}
+	if bs%2 == 0 {
+		return false
+	}
+	end := strings.IndexByte(pattern[i+1:], '}')
+	if end < 1 {
+		return false
+	}
+	return isHexRun(pattern[i+1 : i+1+end])
+}
+
+// isUQuantifierAt 判断 pattern[i:] (pattern[i]=='{') 是否构成 u 模式合法量词
+// {n} / {n,} / {n,m}；u 模式下裸 '{' 不作字面量。
+func isUQuantifierAt(pattern string, i int) bool {
+	j := i + 1
+	start := j
+	for j < len(pattern) && pattern[j] >= '0' && pattern[j] <= '9' {
+		j++
+	}
+	if j == start {
+		return false
+	}
+	if j < len(pattern) && pattern[j] == ',' {
+		j++
+		for j < len(pattern) && pattern[j] >= '0' && pattern[j] <= '9' {
+			j++
+		}
+	}
+	return j < len(pattern) && pattern[j] == '}'
+}
+
 // translateOnePropertyEscape 翻译单个属性转义内容, negated 为 \P 时真。
 // 第二返回值 false 表示不认识 (调用方原样保留 → SyntaxError)。
-func translateOnePropertyEscape(negated bool, content string) (string, bool) {
-	// 语法上不允许任何空格: \p{ General_Category=Lu } 必须 SyntaxError
-	// (loose-matching-01/02)。含空格 → 原样保留, RE2 报 SyntaxError。
-	for i := 0; i < len(content); i++ {
-		if content[i] == ' ' || content[i] == '\t' || content[i] == '\n' || content[i] == '\r' {
-			return "", false
-		}
-	}
-	name, value := content, ""
-	hasValue := false
-	// 仅 '=' 是 u 模式合法分隔符; ':' 是 v 标志 class-set 语法的扩展,
-	// u 模式必须 SyntaxError (grammar-extension-separator)。
-	if idx := strings.IndexByte(content, '='); idx >= 0 {
-		name, value = content[:idx], content[idx+1:]
-		hasValue = true
-	}
-	name = propCanonicalName(name)
-	value = propCanonicalValue(value)
-	if hasValue {
-		if value == "" {
-			return "", false
-		}
-		switch name {
-		case "General_Category", "gc", "GeneralCategory":
-			short, ok2 := propGCLongToShort[value]
-			if !ok2 {
-				short, ok2 = propGCShort[value]
-			}
-			if !ok2 {
-				return "", false
-			}
-			return propGCClass(short, negated), true
-		case "Script", "sc", "Script_Extensions", "scx", "ScriptExtensions":
-			script, ok2 := propScriptValueName(value)
-			if !ok2 {
-				return "", false
-			}
-			return propScriptClass(script, negated), true
-		}
-		// 二元属性带值 (\p{ASCII=Yes} 等) 与未知属性名带值: 规范均 SyntaxError
-		// (binary-property-with-value-ASCII_-_Yes)。
+func translateOnePropertyEscape(negated bool, content string, inClass bool) (string, bool) {
+	// Unicode 17.0.0 数据表解析（object/unicode17_props.go）：属性名/值
+	// 的大小写与 '_' 规则、白名单二元属性、Script_Extensions 覆盖语义都在
+	// 那里实现；此处只负责格式化（类内只写内容，类外写完整 [...]）。
+	ranges, ok := unicode17Resolve(content)
+	if !ok {
 		return "", false
 	}
-	// 无值形态: 先按 General_Category 值匹配 (General_CategoryValue 经
-	// UnicodeMatchPropertyValue, 大小写不敏感) —— 覆盖 \p{Lu}/\p{Letter}/
-	// \p{space}/\p{Unassigned} 等。键用**剥 '_' 后小写**双表:
-	// 属性名经 propCanonicalName 已剥 '_', 而 GC 长值键带 '_'
-	// (\p{Close_Punctuation} / \p{Space_Separator} 族)。
-	lv := propCanonicalValue(name)
-	if short, ok := propGCLongToShort[lv]; ok {
-		return propGCClass(short, negated), true
-	}
-	if short, ok := propGCShort[lv]; ok {
-		return propGCClass(short, negated), true
-	}
-	if short, ok := propGCLongToShortNounder[lv]; ok {
-		return propGCClass(short, negated), true
-	}
-	// Any/ASCII/Assigned: 属性名精确大小写 (loose-matching-03..10:
-	// \p{any}/\p{ANY}/\p{Ascii}/\p{assigned} 等均 SyntaxError)。
-	switch name {
-	case "Any":
-		return propBinaryRanges("any", negated), true
-	case "ASCII":
-		return propBinaryRanges("ascii", negated), true
-	case "Assigned":
-		return propBinaryRanges("assigned", negated), true
-	}
-	// 二元属性 (unicode.Properties 表, 物化为区间); 别名先行
-	// (UnicodeMatchProperty: Hex→Hex_Digit / AHex→ASCII_Hex_Digit / Alpha→
-	// Alphabetic 等, 属性名大小写敏感、仅 '_' 已剥除)。
-	// 查表键统一剥 '_' (propCanonicalName 已剥, 而表键带 '_', 如
-	// ASCIIHexDigit -> ASCII_Hex_Digit; 别名键同理)。
-	if cn, ok := propBinaryAlias[name]; ok {
-		name = cn
-	}
-	if rt, ok := propBinaryTable(propNounder(name)); ok {
-		return propMaterialize([](*unicode.RangeTable){rt}, negated), true
-	}
-	// 派生二元属性: 取各组成键的 RangeTable 合并物化 (RE2 不认
-	// Other_Alphabetic 等键, 不能用 \p{...} 组合)
-	if parts, ok := propDerivedBinary[propNounder(name)]; ok {
-		var tables []*unicode.RangeTable
-		for _, k := range parts {
-			if rt := propRangeTableByName(k); rt != nil {
-				tables = append(tables, rt)
-			}
-		}
-		return propMaterialize(tables, negated), true
-	}
-	// 脚本名: RE2 原生支持 (多词名走物化, 见 propScriptClass)
-	if sn, ok := propScriptName(name); ok {
-		return propScriptClass(sn, negated), true
-	}
-	return "", false
+	return unicode17Format(ranges, negated, inClass), true
 }
 
 // propScriptClass 生成脚本字符类。Go 1.26 的 RE2 对 \p{name} 只认
