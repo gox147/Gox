@@ -1,9 +1,23 @@
 package parser
 
 import (
+	"reflect"
+
 	"github.com/14752222/Gox/ast"
 	"github.com/14752222/Gox/lexer"
 )
+
+// nilStatement 报告 s 是否为 nil 或持有 typed-nil 指针。
+// 解析器在语法错误时 (如 `const x;` 缺初始化器) 会返回 typed-nil *ast.XxxStatement,
+// 塞进 ast.Statement 接口后 s != nil 但底层指针为 nil —— 直接类型断言后解引用
+// 字段会 panic。采集声明名时这类语句不含任何绑定, 一律跳过。
+func nilStatement(s ast.Statement) bool {
+	if s == nil {
+		return true
+	}
+	v := reflect.ValueOf(s)
+	return v.Kind() == reflect.Ptr && v.IsNil()
+}
 
 // ==================== 块级早错 (rUZN3k 第 1 块) ====================
 //
@@ -41,6 +55,9 @@ func blockVarDeclaredNames(stmts []ast.Statement) []string {
 }
 
 func stmtVarNames(s ast.Statement) []string {
+	if nilStatement(s) {
+		return nil
+	}
 	switch v := s.(type) {
 	case *ast.VarStatement:
 		return declNames(v.Name, v.More)
@@ -166,6 +183,9 @@ func blockLexicallyDeclaredNames(stmts []ast.Statement) []blockLexicalEntry {
 }
 
 func stmtLexicalEntries(s ast.Statement) []blockLexicalEntry {
+	if nilStatement(s) {
+		return nil
+	}
 	var names []blockLexicalEntry
 	add := func(ns []string, sloppyOK bool) {
 		for _, n := range ns {
@@ -362,6 +382,64 @@ func forOfHeadLexicalNames(v *ast.ForOfStatement) []string {
 		names = append(names, ast.PatternBoundNames(&ast.AssignmentExpression{Left: v.Pattern})...)
 	}
 	return names
+}
+
+// ==================== switch CaseBlock 早错 (sec-switch-statement-static-semantics-early-errors) ====================
+//
+// 规范:
+//   SwitchStatement : switch ( Expression ) CaseBlock
+//     - It is a Syntax Error if the LexicallyDeclaredNames of CaseBlock contains
+//       any duplicate entries.
+//     - It is a Syntax Error if any element of the LexicallyDeclaredNames of
+//       CaseBlock also occurs in the VarDeclaredNames of CaseBlock.
+//
+// 与 checkBlockRedeclaration 的两点关键差异:
+//   1. 所有 CaseClause/DefaultClause 的 StatementList 合并成**一个**声明空间
+//      (跨 case 也冲突) —— 这是 switch 与普通 block 的本质区别;
+//   2. CaseBlock **不适用** annex B B.3.3 的 sloppy function 重复豁免
+//      (test262 function-name-redeclaration-attempt-with-function.js 明确期望
+//      SyntaxError), 故 lexical 内部重复一律报错, 无视 sloppyFnDupOK。
+//
+// var ∩ var 合法 (var f; var f 不报错), 只检查 lexical 参与的两条规则。
+func (p *Parser) checkSwitchCaseBlockRedeclaration(stmt *ast.SwitchStatement) {
+	if stmt == nil || len(stmt.Cases) == 0 {
+		return
+	}
+	// 所有 case 的语句拍平成一个 StatementList。
+	var all []ast.Statement
+	for _, c := range stmt.Cases {
+		if c == nil {
+			continue
+		}
+		all = append(all, c.Statements...)
+	}
+	entries := blockLexicallyDeclaredNames(all)
+	if len(entries) == 0 {
+		return
+	}
+	tok := stmt.Token
+
+	// 规则 2: lexical ∩ var。
+	varSet := make(map[string]bool)
+	for _, n := range blockVarDeclaredNames(all) {
+		varSet[n] = true
+	}
+	for _, e := range entries {
+		if varSet[e.name] {
+			p.errors.Add("Identifier '"+e.name+"' has already been declared", tok.Line, tok.Column)
+			return // 一条足够, 避免同一 switch 里重复报
+		}
+	}
+
+	// 规则 1: lexical 内部重复 (switch CaseBlock 无 sloppy function 豁免)。
+	seen := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if seen[e.name] {
+			p.errors.Add("Identifier '"+e.name+"' has already been declared", tok.Line, tok.Column)
+			return
+		}
+		seen[e.name] = true
+	}
 }
 
 // forInHeadLexicalNames 取 for-in 头部的词法绑定名。

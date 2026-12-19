@@ -4632,6 +4632,12 @@ func (p *Parser) parseSwitchStatement() *ast.SwitchStatement {
 	}
 
 	p.inLoop = prevInLoop
+
+	// CaseBlock 静态语义早错 (sec-switch-statement-static-semantics-early-errors):
+	// 所有 case 语句合并的 LexicallyDeclaredNames 不得重复、不得与 VarDeclaredNames
+	// 相交。此前 case 体是逐个 parseStatement 收集、从不检查, 24 条 negative:parse
+	// 用例一路漏到 runtime (block_early_errors.go 有同款收集器, 复用之)。
+	p.checkSwitchCaseBlockRedeclaration(stmt)
 	return stmt
 }
 
