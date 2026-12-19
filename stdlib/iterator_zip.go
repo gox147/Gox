@@ -368,14 +368,18 @@ func setupZipMethods(fn *object.BuiltinFunction) {
 			open[i] = true
 		}
 		openCount := len(iters)
-		closeAllOpen := func() {
+		closeAllOpen := func() object.Value {
+			var firstErr object.Value
 			for i, o := range open {
 				if o && iters[i] != nil {
-					object.CloseIterator(iters[i].obj)
+					if ev := object.CloseIterator(iters[i].obj); ev != nil && firstErr == nil {
+						firstErr = ev
+					}
 					open[i] = false
 				}
 			}
 			openCount = 0
+			return firstErr
 		}
 		it = &object.JSIterator{Name: "Iterator Helper", NextFn: func() (object.Value, bool) {
 			if len(iters) == 0 {
@@ -452,8 +456,8 @@ func setupZipMethods(fn *object.BuiltinFunction) {
 			}
 			return out, false
 		}}
-		it.ReturnHook = func() {
-			closeAllOpen()
+		it.ReturnHook = func() object.Value {
+			return closeAllOpen()
 		}
 		return it
 	}

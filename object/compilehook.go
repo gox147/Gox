@@ -258,6 +258,46 @@ func TakeDirectEvalNewTarget() (newTarget Value, allowed bool, ok bool) {
 	return v, a, true
 }
 
+// directEvalSelfBinding 记录「直接 eval 调用者函数的命名函数表达式自引用绑定」。
+// 规范 sec-function-definitions-runtime-semantics-evaluation: 命名函数表达式的
+// BindingIdentifier 在函数作用域内以不可变绑定存在 (严格模式下赋值抛 TypeError,
+// 严格直接 eval 源码同样能看到并受其约束)。Gox 的 eval 此前只做全局 eval,
+// 看不到这个绑定, 于是严格模式下 `eval("Name = 1")` 落到未声明赋值抛
+// ReferenceError 而非 TypeError。VM 把调用者帧闭包的 (名字, 槽位值) 经此桥
+// 传给 eval 内建; eval 在严格语境下以 `const <name> = <param>` 注入包装函数,
+// 复现不可变绑定语义。一次性桥, 与 this 桥同纪律 (消费即清除, 避免泄漏)。
+var (
+	directEvalSelfName  string
+	directEvalSelfValue Value
+	hasDirectEvalSelf   bool
+)
+
+// SetDirectEvalSelfBinding 由 vm 在确认「本次调用是直接 eval」后调用。name 为
+// 空串表示调用者无命名函数表达式自引用绑定 (清除标志)。
+func SetDirectEvalSelfBinding(name string, val Value) {
+	if name == "" {
+		directEvalSelfName = ""
+		directEvalSelfValue = nil
+		hasDirectEvalSelf = false
+		return
+	}
+	directEvalSelfName = name
+	directEvalSelfValue = val
+	hasDirectEvalSelf = true
+}
+
+// TakeDirectEvalSelfBinding 取出并清除直接 eval 的命名函数表达式自引用绑定。
+func TakeDirectEvalSelfBinding() (name string, val Value, ok bool) {
+	if !hasDirectEvalSelf {
+		return "", nil, false
+	}
+	n, v := directEvalSelfName, directEvalSelfValue
+	directEvalSelfName = ""
+	directEvalSelfValue = nil
+	hasDirectEvalSelf = false
+	return n, v, true
+}
+
 // directEvalSuperHome 记录「直接 eval 调用点的 super home 上下文」(roiE5Z)。
 // 与 this / new.target 两桥同纪律: VM 在确认本次调用是直接 eval 后写入
 // (随 OP_EVAL_MARK 家族的 home 标记), eval 内建在 runGlobalEval 里取出并

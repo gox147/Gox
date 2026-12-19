@@ -192,12 +192,16 @@ func setupObjectPrototype(o *object.BuiltinFunction) {
 	// (内建函数按 strict 语义拿 this, 裸调用拿到的是 undefined, 不会
 	// 归一成 globalThis)。这条以前被"内建方法裸调用 → is not a function"
 	// 的假象遮住 (rYFTlt), 修掉它之后才现形。
-	proto.SetBuiltinProperty("valueOf", object.NewBuiltinMethod("valueOf", func(this object.Value, args ...object.Value) object.Value {
+	// 返回值可以是 Error 对象 (Object.prototype.valueOf.call(err) → err),
+	// ReturnIsValue + ForceThrow 让合法返回的 Error 值不被当成异常。
+	objProtoValueOf := object.NewBuiltinMethod("valueOf", func(this object.Value, args ...object.Value) object.Value {
 		if isUndefinedValue(this) || isNullValue(this) {
-			return object.NewTypeError("Object.prototype.valueOf called on null or undefined")
+			return throwFromCtor(object.NewTypeError("Object.prototype.valueOf called on null or undefined"))
 		}
 		return this
-	}))
+	})
+	objProtoValueOf.ReturnIsValue = true
+	proto.SetBuiltinProperty("valueOf", objProtoValueOf)
 
 	// hasOwnProperty(): 只查自有属性，不沿原型链。
 	proto.SetBuiltinProperty("hasOwnProperty", object.NewBuiltinMethod("hasOwnProperty", func(this object.Value, args ...object.Value) object.Value {
@@ -560,12 +564,6 @@ func hasOwnPropertyImpl(this object.Value, key object.Value) bool {
 		}
 		if idx, err := strconv.Atoi(name); err == nil && idx >= 0 {
 			return idx < len([]rune(t.Value))
-		}
-		return false
-	case *object.Error:
-		switch name {
-		case "name", "message", "stack":
-			return true
 		}
 		return false
 	}

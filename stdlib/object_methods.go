@@ -103,17 +103,17 @@ func setupObjectGlobal() *object.BuiltinFunction {
 	}))
 
 	// Object.assign(target, ...sources)
-	o.SetProperty("assign", object.NewBuiltin("assign", func(args ...object.Value) object.Value {
+	oAssign := object.NewBuiltin("assign", func(args ...object.Value) object.Value {
 		if len(args) == 0 {
-			return object.NewTypeError("Object.assign: target cannot be undefined")
+			return throwFromCtor(object.NewTypeError("Object.assign: target cannot be undefined"))
 		}
 		// RequireObjectCoercible(target): null/undefined → TypeError
 		// (19.1.2.1.1 Target-Null/Target-Undefined)。
 		if _, isUndef := args[0].(*object.Undefined); isUndef {
-			return object.NewTypeError("Object.assign called on non-object")
+			return throwFromCtor(object.NewTypeError("Object.assign called on non-object"))
 		}
 		if _, isNull := args[0].(*object.Null); isNull {
-			return object.NewTypeError("Object.assign called on non-object")
+			return throwFromCtor(object.NewTypeError("Object.assign called on non-object"))
 		}
 		target, ok := args[0].(*object.Object)
 		if !ok {
@@ -130,7 +130,7 @@ func setupObjectGlobal() *object.BuiltinFunction {
 					if store, ok2 := src.(object.OwnPropertyStore); ok2 && len(store.EnumerableOwnKeys()) > 0 {
 						for _, k := range store.EnumerableOwnKeys() {
 							if idx, err := strconv.Atoi(k); err == nil && idx >= 0 && idx < object.UTF16Len(s.Value) {
-								return object.NewTypeError("Cannot assign to read only property '%s' of string", k)
+								return throwFromCtor(object.NewTypeError("Cannot assign to read only property '%s' of string", k))
 							}
 						}
 					}
@@ -157,13 +157,15 @@ func setupObjectGlobal() *object.BuiltinFunction {
 					// (target-set-not-writable / target-is-frozen-* /
 					// target-is-non-extensible-* / target-is-sealed-* 族)。
 					if errVal := setOrThrow(target, k, val); errVal != nil {
-						return errVal
+						return throwFromCtor(errVal)
 					}
 				}
 			}
 		}
 		return target
-	}))
+	})
+	oAssign.ReturnIsValue = true
+	o.SetProperty("assign", oAssign)
 
 	// Object.freeze(obj): 不可扩展，且所有自有数据属性变为不可写、不可配置。
 	// 经 object.FreezeProperties 统一处理 *Object 与 *Array —— 数组的索引
@@ -171,21 +173,23 @@ func setupObjectGlobal() *object.BuiltinFunction {
 	// arr.push(1) 仍写得进去)。
 	// proxy: freeze 走 [[PreventExtensions]] trap; trap 报 false → TypeError
 	// (freeze/throws-when-false)。
-	o.SetProperty("freeze", object.NewBuiltin("freeze", func(args ...object.Value) object.Value {
+	oFreeze := object.NewBuiltin("freeze", func(args ...object.Value) object.Value {
 		if len(args) == 0 {
 			return object.UndefinedSingleton
 		}
 		if res, handled, errVal := proxyTrapDispatch(args[0], "preventExtensions"); errVal != nil {
-			return errVal
+			return throwFromCtor(errVal)
 		} else if handled {
 			if !object.IsTruthyValue(res) {
-				return object.NewTypeError("'preventExtensions' trap returned false")
+				return throwFromCtor(object.NewTypeError("'preventExtensions' trap returned false"))
 			}
 		}
 		freezeTarget := innermostTargetOf(args[0])
 		object.FreezeProperties(freezeTarget, true)
 		return args[0]
-	}))
+	})
+	oFreeze.ReturnIsValue = true
+	o.SetProperty("freeze", oFreeze)
 
 	// Object.isFrozen(obj): 不可扩展且所有自有属性均不可写、不可配置
 	o.SetProperty("isFrozen", object.NewBuiltin("isFrozen", func(args ...object.Value) object.Value {
@@ -201,21 +205,23 @@ func setupObjectGlobal() *object.BuiltinFunction {
 	// Object.seal(obj): 不可扩展，所有自有属性不可配置 (但保持可写)。
 	// proxy: seal 走 [[PreventExtensions]] trap; trap 报 false → TypeError
 	// (seal/throws-when-false)。
-	o.SetProperty("seal", object.NewBuiltin("seal", func(args ...object.Value) object.Value {
+	oSeal := object.NewBuiltin("seal", func(args ...object.Value) object.Value {
 		if len(args) == 0 {
 			return object.UndefinedSingleton
 		}
 		if res, handled, errVal := proxyTrapDispatch(args[0], "preventExtensions"); errVal != nil {
-			return errVal
+			return throwFromCtor(errVal)
 		} else if handled {
 			if !object.IsTruthyValue(res) {
-				return object.NewTypeError("'preventExtensions' trap returned false")
+				return throwFromCtor(object.NewTypeError("'preventExtensions' trap returned false"))
 			}
 		}
 		sealTarget := innermostTargetOf(args[0])
 		object.FreezeProperties(sealTarget, false)
 		return args[0]
-	}))
+	})
+	oSeal.ReturnIsValue = true
+	o.SetProperty("seal", oSeal)
 
 	// Object.isSealed(obj): 不可扩展且所有自有属性均不可配置
 	o.SetProperty("isSealed", object.NewBuiltin("isSealed", func(args ...object.Value) object.Value {
@@ -492,7 +498,7 @@ func setupObjectGlobal() *object.BuiltinFunction {
 			retFn, found := iterator.GetProperty("return")
 			if found && retFn != nil && object.IsCallable(retFn) {
 				object.CallFunction(retFn, iterator)
-				object.TakeCallbackErrorValue() // 关闭期错误按规范吞掉
+				object.TakeThrownValue() // 关闭期错误按规范吞掉 (双槽成对清空)
 			}
 		}
 		runIterator := func(iterator object.Value) object.Value {
@@ -504,7 +510,7 @@ func setupObjectGlobal() *object.BuiltinFunction {
 					return object.NewTypeError("Object.fromEntries: iterator has no callable next")
 				}
 				result := object.CallFunction(nextFn, iterator)
-				if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+				if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 					return ev // next 抛错: 按规范不关闭, 原样上抛
 				}
 				if !object.IsObjectValue(result) {
@@ -551,7 +557,7 @@ func setupObjectGlobal() *object.BuiltinFunction {
 			return object.NewTypeError("Object.fromEntries: [Symbol.iterator] is not a function")
 		}
 		iterator := object.CallFunction(iterFn, args[0])
-		if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+		if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 			return ev
 		}
 		if !object.IsObjectValue(iterator) {
@@ -611,22 +617,24 @@ func setupObjectGlobal() *object.BuiltinFunction {
 	}))
 
 	// Object.defineProperty(obj, prop, descriptor)
-	o.SetProperty("defineProperty", object.NewBuiltin("defineProperty", func(args ...object.Value) object.Value {
+	// 规范返回首参 O (可以是 Error 对象) —— ReturnIsValue 让合法的 Error
+	// 返回值不被当作抛出信号; 真正的异常经 throwFromCtor/throwSignal 标记。
+	objDefineProperty := object.NewBuiltin("defineProperty", func(args ...object.Value) object.Value {
 		// 规范: O/P/Attributes 缺一不可 —— 缺参 → ToObject/ToPropertyKey/
 		// ToPropertyDescriptor 链上必然 TypeError (15.2.3.6 族)。
 		if len(args) < 3 {
-			return object.NewTypeError("Object.defineProperty called on non-object")
+			return throwFromCtor(object.NewTypeError("Object.defineProperty called on non-object"))
 		}
 		// Type(O) 不是 Object → TypeError (ES5 15.2.3.6 step 1 至今保留;
 		// 15.2.3.6-1-x 族: undefined/null/number/string/boolean 全抛)。
 		if !object.IsObjectValue(args[0]) {
-			return object.NewTypeError("Object.defineProperty called on non-object")
+			return throwFromCtor(object.NewTypeError("Object.defineProperty called on non-object"))
 		}
 		// ToPropertyKey 先于描述符解析 (15.2.3.6-2-47: P 是既无 toString
 		// 又无有效 valueOf 的对象 → TypeError)。
 		if _, isSym := args[1].(*object.Symbol); !isSym {
 			if key, errVal := toPropertyKey(args[1]); errVal != nil {
-				return errVal
+				return throwFromCtor(errVal)
 			} else {
 				args[1] = object.NewString(key)
 			}
@@ -635,7 +643,7 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		// → TypeError (15.2.3.6-3-x, 在 trap 分发与 target 落点之前)。
 		parsed, errVal := toPropertyDescriptor(args[2])
 		if errVal != nil {
-			return errVal
+			return throwFromCtor(errVal)
 		}
 		// globalThis: 在全局环境上定义自有属性 (var/函数声明之外的新绑定)。
 		if g, ok := args[0].(*object.GlobalObject); ok {
@@ -648,14 +656,14 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		}
 		// proxy: defineProperty trap 分发 (T5); falsy → TypeError (始终严格语义)
 		if res, handled, errVal := proxyTrapDispatch(args[0], "defineProperty", args[1], args[2]); errVal != nil {
-			return errVal
+			return throwFromCtor(errVal)
 		} else if handled {
 			if !object.IsTruthyValue(res) {
-				return object.NewTypeError("'defineProperty' trap returned false")
+				return throwFromCtor(object.NewTypeError("'defineProperty' trap returned false"))
 			}
 			// [[DefineOwnProperty]] 不变式 (Proxy/defineProperty targetdesc-*):
 			// trap 报 true 后仍须对 target 描述符做兼容性校验。
-			return proxyDefinePropertyInvariant(args[0], args[1], parsed)
+			return throwSignal(proxyDefinePropertyInvariant(args[0], args[1], parsed))
 		}
 		// 无 trap: 解包 target 走下方 OwnPropertyStore 通道 (此前 *Proxy 非
 		// OwnPropertyStore, 静默 no-op —— trap-is-undefined 转发族)。
@@ -666,12 +674,12 @@ func setupObjectGlobal() *object.BuiltinFunction {
 				break
 			}
 			if res, handled, errVal := proxyTrapDispatch(args[0], "defineProperty", args[1], args[2]); errVal != nil {
-				return errVal
+				return throwFromCtor(errVal)
 			} else if handled {
 				if !object.IsTruthyValue(res) {
-					return object.NewTypeError("'defineProperty' trap returned false")
+					return throwFromCtor(object.NewTypeError("'defineProperty' trap returned false"))
 				}
-				return proxyDefinePropertyInvariant(args[0], args[1], parsed)
+				return throwSignal(proxyDefinePropertyInvariant(args[0], args[1], parsed))
 			}
 			args[0] = p.Target
 		}
@@ -685,20 +693,22 @@ func setupObjectGlobal() *object.BuiltinFunction {
 				// OwnPropertyStore 的类型 (函数类等) 无符号键属性, 静默忽略。
 				if sp, ok := args[0].(object.SymbolPropertyStore); ok {
 					if errVal := defineOneSymbolProperty(sp, sym, args[2], args[0]); errVal != nil {
-						return errVal
+						return throwFromCtor(errVal)
 					}
 				}
 				return args[0]
 			}
 			if errVal := defineOneProperty(args[0], store, toStr(args[1]), args[2]); errVal != nil {
-				return errVal
+				return throwFromCtor(errVal)
 			}
 			return args[0]
 		}
 		// Date/Map/Set 等无属性槽位的对象类型: 保持 no-op (Gox 对象模型
 		// 残余 —— 与赋值语义 d.foo=1 的现状一致, 待独立开单)。
 		return args[0]
-	}))
+	})
+	objDefineProperty.ReturnIsValue = true
+	o.SetProperty("defineProperty", objDefineProperty)
 
 	// Object.getOwnPropertyDescriptor(obj, prop)
 	o.SetProperty("getOwnPropertyDescriptor", object.NewBuiltin("getOwnPropertyDescriptor", func(args ...object.Value) object.Value {
@@ -789,40 +799,40 @@ func setupObjectGlobal() *object.BuiltinFunction {
 	}))
 
 	// Object.setPrototypeOf(obj, proto)
-	o.SetProperty("setPrototypeOf", object.NewBuiltin("setPrototypeOf", func(args ...object.Value) object.Value {
+	oSetPrototypeOf := object.NewBuiltin("setPrototypeOf", func(args ...object.Value) object.Value {
 		// RequireObjectCoercible(O): undefined/null → TypeError
 		// (o-not-obj-coercible)。
 		if len(args) == 0 {
-			return object.NewTypeError("Object.setPrototypeOf called on null or undefined")
+			return throwFromCtor(object.NewTypeError("Object.setPrototypeOf called on null or undefined"))
 		}
 		if _, isUndef := args[0].(*object.Undefined); isUndef {
-			return object.NewTypeError("Object.setPrototypeOf called on null or undefined")
+			return throwFromCtor(object.NewTypeError("Object.setPrototypeOf called on null or undefined"))
 		}
 		if _, isNull := args[0].(*object.Null); isNull {
-			return object.NewTypeError("Object.setPrototypeOf called on null or undefined")
+			return throwFromCtor(object.NewTypeError("Object.setPrototypeOf called on null or undefined"))
 		}
 		// Type(proto) ∈ {Object, Null} 先校验 (proto-not-obj)。
 		if args[1] != nil {
 			if _, isNullP := args[1].(*object.Null); !isNullP && !object.IsObjectValue(args[1]) {
-				return object.NewTypeError("Object.setPrototypeOf: proto must be an object or null")
+				return throwFromCtor(object.NewTypeError("Object.setPrototypeOf: proto must be an object or null"))
 			}
 		}
 		// proxy: setPrototypeOf trap 分发 (T5); falsy → TypeError, 成功返回 obj
 		if res, handled, errVal := proxyTrapDispatch(args[0], "setPrototypeOf", args[1]); errVal != nil {
-			return errVal
+			return throwFromCtor(errVal)
 		} else if handled {
 			if !object.IsTruthyValue(res) {
-				return object.NewTypeError("'setPrototypeOf' trap returned false")
+				return throwFromCtor(object.NewTypeError("'setPrototypeOf' trap returned false"))
 			}
 			// 不变式 (10.5.5 step 26): target 不可扩展且 proto 与 target 实际
 			// [[Prototype]] 不同 → TypeError。
 			if p, isP := args[0].(*object.Proxy); isP && p.Target != nil {
 				if ext, ev := targetIsExtensibleOf(p.Target); ev != nil {
-					return ev
+					return throwFromCtor(ev)
 				} else if !ext {
 					tp, ev2 := targetProtoOf(p.Target)
 					if ev2 != nil {
-						return ev2
+						return throwFromCtor(ev2)
 					}
 					var want object.Value = object.NullSingleton
 					if args[1] != nil {
@@ -831,7 +841,7 @@ func setupObjectGlobal() *object.BuiltinFunction {
 						}
 					}
 					if want != tp {
-						return object.NewTypeError("'setPrototypeOf' trap: proxy target is non-extensible but the prototype does not match the target's prototype")
+						return throwFromCtor(object.NewTypeError("'setPrototypeOf' trap: proxy target is non-extensible but the prototype does not match the target's prototype"))
 					}
 				}
 			}
@@ -859,13 +869,13 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		}
 		if !sameProto(obj.Proto, newProto) {
 			if !obj.Extensible {
-				return object.NewTypeError("Object.setPrototypeOf: object is not extensible")
+				return throwFromCtor(object.NewTypeError("Object.setPrototypeOf: object is not extensible"))
 			}
 			if newProto != nil {
 				cur := newProto
 				for {
 					if cur == args[0] {
-						return object.NewTypeError("Object.setPrototypeOf: prototype chain cycle detected")
+						return throwFromCtor(object.NewTypeError("Object.setPrototypeOf: prototype chain cycle detected"))
 					}
 					next, ok2 := cur.(*object.Object)
 					if !ok2 || next.Proto == nil {
@@ -877,7 +887,9 @@ func setupObjectGlobal() *object.BuiltinFunction {
 			obj.Proto = newProto
 		}
 		return args[0]
-	}))
+	})
+	oSetPrototypeOf.ReturnIsValue = true
+	o.SetProperty("setPrototypeOf", oSetPrototypeOf)
 
 	// Object.getOwnPropertyNames(obj)
 	o.SetProperty("getOwnPropertyNames", object.NewBuiltin("getOwnPropertyNames", func(args ...object.Value) object.Value {
@@ -1027,24 +1039,24 @@ func setupObjectGlobal() *object.BuiltinFunction {
 	}))
 
 	// Object.preventExtensions(obj)
-	o.SetProperty("preventExtensions", object.NewBuiltin("preventExtensions", func(args ...object.Value) object.Value {
+	oPreventExtensions := object.NewBuiltin("preventExtensions", func(args ...object.Value) object.Value {
 		if len(args) > 0 {
 			// proxy: preventExtensions trap 分发 (T5); falsy → TypeError
 			if res, handled, errVal := proxyTrapDispatch(args[0], "preventExtensions"); errVal != nil {
-				return errVal
+				return throwFromCtor(errVal)
 			} else if handled {
 				if !object.IsTruthyValue(res) {
-					return object.NewTypeError("'preventExtensions' trap returned false")
+					return throwFromCtor(object.NewTypeError("'preventExtensions' trap returned false"))
 				}
 				// 不变式 (10.5.2 step 15-18): 先把 target 置为不可扩展, 若
 				// trap 返回 true 但 target 原本可扩展 → TypeError
 				// (return-true-target-is-extensible)。
 				if p, isP := args[0].(*object.Proxy); isP && p.Target != nil {
 					if ext, ev := targetIsExtensibleOf(p.Target); ev != nil {
-						return ev
+						return throwFromCtor(ev)
 					} else if ext {
 						object.PreventExtensions(p.Target)
-						return object.NewTypeError("'preventExtensions' trap returned true but the proxy target is extensible")
+						return throwFromCtor(object.NewTypeError("'preventExtensions' trap returned true but the proxy target is extensible"))
 					}
 				}
 				return args[0]
@@ -1060,30 +1072,32 @@ func setupObjectGlobal() *object.BuiltinFunction {
 			return args[0]
 		}
 		return object.UndefinedSingleton
-	}))
+	})
+	oPreventExtensions.ReturnIsValue = true
+	o.SetProperty("preventExtensions", oPreventExtensions)
 
 	// Object.defineProperties(obj, descriptors) (ES5)
 	// 批量 defineProperty: descriptors 的每个自有属性 {value, get, set...}
 	// 都定义到 obj 上，返回 obj。
-	o.SetProperty("defineProperties", object.NewBuiltin("defineProperties", func(args ...object.Value) object.Value {
+	oDefineProperties := object.NewBuiltin("defineProperties", func(args ...object.Value) object.Value {
 		// 规范: Type(O) 非 Object → TypeError (15.2.3.7 step 1); 属性不足
 		// 一样过不了校验链。
 		if len(args) < 2 || !object.IsObjectValue(args[0]) {
-			return object.NewTypeError("Object.defineProperties called on non-object")
+			return throwFromCtor(object.NewTypeError("Object.defineProperties called on non-object"))
 		}
 		// Properties = ToObject(props): null/undefined → TypeError
 		// (15.2.3.7-2-1/-2-2); 非空字符串包装的每个码元都是非对象 descObj →
 		// ToPropertyDescriptor TypeError; 其余原始值包装无可枚举自有属性 → 空处理。
 		if _, isUndef := args[1].(*object.Undefined); isUndef {
-			return object.NewTypeError("Object.defineProperties: properties cannot be undefined")
+			return throwFromCtor(object.NewTypeError("Object.defineProperties: properties cannot be undefined"))
 		}
 		if _, isNull := args[1].(*object.Null); isNull {
-			return object.NewTypeError("Object.defineProperties: properties cannot be null")
+			return throwFromCtor(object.NewTypeError("Object.defineProperties: properties cannot be null"))
 		}
 		var propsStore object.OwnPropertyStore
 		if s, isStr := args[1].(*object.String); isStr {
 			if object.UTF16Len(s.Value) > 0 {
-				return object.NewTypeError("Property description must be an object")
+				return throwFromCtor(object.NewTypeError("Property description must be an object"))
 			}
 			return args[0] // 空字符串: 无可枚举自有属性
 		} else if store, ok := args[1].(object.OwnPropertyStore); ok {
@@ -1094,7 +1108,7 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		// 统一自有属性接口: 普通对象 / 数组 / 函数类都可作 target。
 		store, ok := args[0].(object.OwnPropertyStore)
 		if !ok {
-			return object.NewTypeError("Object.defineProperties: target must be an object")
+			return throwFromCtor(object.NewTypeError("Object.defineProperties: target must be an object"))
 		}
 		for _, key := range propsStore.EnumerableOwnKeys() {
 			descVal, found := args[1].GetProperty(key)
@@ -1102,11 +1116,13 @@ func setupObjectGlobal() *object.BuiltinFunction {
 				continue
 			}
 			if errVal := defineOneProperty(args[0], store, key, descVal); errVal != nil {
-				return errVal
+				return throwFromCtor(errVal)
 			}
 		}
 		return args[0]
-	}))
+	})
+	oDefineProperties.ReturnIsValue = true
+	o.SetProperty("defineProperties", oDefineProperties)
 
 	// Object.getOwnPropertySymbols(obj) (ES6): 返回 Symbol 自有键
 	o.SetProperty("getOwnPropertySymbols", object.NewBuiltin("getOwnPropertySymbols", func(args ...object.Value) object.Value {
@@ -1191,7 +1207,10 @@ func setOrThrow(target *object.Object, key string, val object.Value) object.Valu
 		if acc, isAcc := desc.Value.(*object.Accessor); isAcc {
 			if acc.Setter != nil && object.IsCallable(acc.Setter) {
 				object.CallFunction(acc.Setter, target, val)
-				if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+				// 成对消费双槽: 只取 value 槽会让 error 槽残留, 调用方
+				// 经返回值抛出后残留槽在后续 checkCallbackErr 再次触发,
+				// catch 之后的下一条语句复抛同一个异常 (target-set-user-error)。
+				if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 					return ev
 				}
 			}
@@ -1474,12 +1493,14 @@ func getOwnProperty(v object.Value, key string) (object.Value, bool) {
 	return object.UndefinedSingleton, false
 }
 
-// setupErrorTypes 设置 Error 构造器到全局环境。
 // toStringViaPrimitive 对对象做规范的 ToPrimitive(string hint) → ToString:
 // 先 toString 后 valueOf, 钩子抛错原样传播, 结果为 Symbol 抛 TypeError。
 func toStringViaPrimitive(v object.Value) (string, object.Value) {
 	for _, m := range []string{"toString", "valueOf"} {
 		fn, ok := v.GetProperty(m)
+		if thr := callbackThrown(); thr != nil {
+			return "", thr
+		}
 		if !ok || !object.IsCallable(fn) {
 			continue
 		}
@@ -1497,166 +1518,526 @@ func toStringViaPrimitive(v object.Value) (string, object.Value) {
 	return "", object.NewTypeError("Cannot convert object to primitive value")
 }
 
-// isObjectLikeValue 判定 toString 的 this 是否对象 (含包装对象/错误值)。
+// isObjectLikeValue 判定值是否为规范意义上的对象 (包装对象/内建对象/函数不在
+// 原始值六类之列)。
 func isObjectLikeValue(v object.Value) bool {
-	switch v.(type) {
-	case *object.Object, *object.Array, *object.Error, *object.PrimitiveObject,
-		*object.GlobalObject, *object.Proxy, *object.Date, *object.Closure:
-		return true
+	if v == nil {
+		return false
 	}
-	return false
+	return object.IsObjectLike(v)
+}
+
+// ===== 错误构造器公共辅助 =====
+
+// throwFromCtor 把回调桥/内部转换上报的异常以"抛出信号"返回给 VM。
+// Error 一族构造器带 ReturnIsValue=true (返回的 *Error 是构造结果),
+// 因此抛出信号必须打 ForceThrow 标记才会被 vm.throwIfError 识别为异常;
+// 非 *Error 的原始抛值包一层 Error 并挂 Original, VM 抛出时还原身份。
+func throwFromCtor(ev object.Value) object.Value {
+	if ev == nil {
+		return object.UndefinedSingleton
+	}
+	if e, ok := ev.(*object.Error); ok {
+		e.ForceThrow = true
+		return e
+	}
+	w := object.NewErrorWithName("Error", object.ToString(ev))
+	w.Original = ev
+	w.ForceThrow = true
+	return w
+}
+
+// throwSignal 给 *Error 打 ForceThrow 标记 (供 ReturnIsValue 的"可返回对象"
+// 内建把真正的异常与合法返回的 Error 值区分开); 非 Error 原样返回。
+func throwSignal(v object.Value) object.Value {
+	if e, ok := v.(*object.Error); ok {
+		e.ForceThrow = true
+	}
+	return v
+}
+
+// errorValueToString 实现规范 ToString (错误构造器 message 参数用):
+// Symbol 抛 TypeError; 对象先 ToPrimitive(string 提示) (@@toPrimitive 优先,
+// 其次 toString → valueOf, 结果必须是原始值), 钩子异常原样传播。
+func errorValueToString(v object.Value) (string, object.Value) {
+	if v == nil {
+		return "undefined", nil
+	}
+	u := object.UnwrapPrimitive(v)
+	if w, ok := u.(*object.PrimitiveObject); ok {
+		if _, isSym := w.Primitive.(*object.Symbol); isSym {
+			return "", object.NewTypeError("Cannot convert a Symbol value to a string")
+		}
+	}
+	if _, isSym := u.(*object.Symbol); isSym {
+		return "", object.NewTypeError("Cannot convert a Symbol value to a string")
+	}
+	if !isObjectLikeValue(u) {
+		return object.ToString(u), nil
+	}
+	prim, errV := errorToPrimitiveString(v)
+	if errV != nil {
+		return "", errV
+	}
+	if _, isSym := prim.(*object.Symbol); isSym {
+		return "", object.NewTypeError("Cannot convert a Symbol value to a string")
+	}
+	return object.ToString(prim), nil
+}
+
+// errorToPrimitiveString 实现 ToPrimitive(v, string):
+// @@toPrimitive 优先, 其次 OrdinaryToPrimitive 的 toString → valueOf。
+func errorToPrimitiveString(v object.Value) (object.Value, object.Value) {
+	if sym := object.GetGlobalSymbol("Symbol.toPrimitive"); sym != nil {
+		m, errV := getMethodViaSymbol(v, sym)
+		if errV != nil {
+			return nil, errV
+		}
+		if m != nil {
+			r := object.CallFunction(m, v, object.NewString("string"))
+			if thr := callbackThrown(); thr != nil {
+				return nil, thr
+			}
+			if r == nil || isObjectLikeValue(r) {
+				return nil, object.NewTypeError("Cannot convert object to primitive value")
+			}
+			return r, nil
+		}
+	}
+	for _, name := range []string{"toString", "valueOf"} {
+		fn, ok := v.GetProperty(name)
+		if thr := callbackThrown(); thr != nil {
+			return nil, thr
+		}
+		if !ok || !object.IsCallable(fn) {
+			continue
+		}
+		r := object.CallFunction(fn, v)
+		if thr := callbackThrown(); thr != nil {
+			return nil, thr
+		}
+		if r != nil && !isObjectLikeValue(r) {
+			return r, nil
+		}
+	}
+	return nil, object.NewTypeError("Cannot convert object to primitive value")
+}
+
+// errorGetProperty 读取 v 的属性并捕获回调桥异常 (含 Proxy get trap / getter 抛错)。
+func errorGetProperty(v object.Value, name string) (object.Value, object.Value) {
+	if v == nil {
+		return object.UndefinedSingleton, nil
+	}
+	val, found := v.GetProperty(name)
+	if thr := callbackThrown(); thr != nil {
+		return nil, thr
+	}
+	if !found || val == nil {
+		return object.UndefinedSingleton, nil
+	}
+	return val, nil
+}
+
+// errorProxyTrap 是 proxyTrapDispatch 的错误安全版本: 通过 callbackThrown 消费
+// 回调桥双槽 (不残留 callbackError), 并把 trap 抛出的非 Error 值包成带 Original
+// 的 *Error (VM 抛出时还原原始抛值身份)。
+func errorProxyTrap(v object.Value, trapName string, args ...object.Value) (object.Value, bool, object.Value) {
+	for {
+		p, ok := v.(*object.Proxy)
+		if !ok {
+			return nil, false, nil
+		}
+		if p.IsRevoked {
+			return nil, true, object.NewTypeError("Cannot perform '%s' on a proxy that has been revoked", trapName)
+		}
+		trap, present := object.GetProxyTrapMethod(p.Handler, trapName)
+		if !present {
+			if tp, isP := p.Target.(*object.Proxy); isP {
+				v = tp
+				continue
+			}
+			return nil, false, nil
+		}
+		if !object.IsCallable(trap) {
+			return nil, true, object.NewTypeError("'%s' trap must be callable", trapName)
+		}
+		trapArgs := make([]object.Value, 0, len(args)+1)
+		trapArgs = append(trapArgs, p.Target)
+		trapArgs = append(trapArgs, args...)
+		res := object.CallFunction(trap, p.Handler, trapArgs...)
+		if thr := callbackThrown(); thr != nil {
+			return nil, true, thr
+		}
+		return res, true, nil
+	}
+}
+
+// errorHasProperty 实现规范 HasProperty (OrdinaryHasProperty + Proxy has trap),
+// 不触发 getter (InstallErrorCause 用)。
+func errorHasProperty(v object.Value, name string) (bool, object.Value) {
+	for {
+		if v == nil {
+			return false, nil
+		}
+		if p, ok := v.(*object.Proxy); ok {
+			res, handled, errV := errorProxyTrap(p, "has", object.NewString(name))
+			if errV != nil {
+				return false, errV
+			}
+			if handled {
+				return res != nil && object.IsTruthyValue(res), nil
+			}
+			v = p.Target
+			continue
+		}
+		if st, ok := v.(object.OwnPropertyStore); ok {
+			if st.HasOwn(name) {
+				return true, nil
+			}
+		}
+		var next object.Value
+		if gp, ok := v.(interface{ GetProto() object.Value }); ok {
+			next = gp.GetProto()
+		} else {
+			next = object.ProtoOf(v)
+		}
+		if next == nil || next == object.NullSingleton || next == object.UndefinedSingleton {
+			return false, nil
+		}
+		v = next
+	}
+}
+
+// installErrorCause 实现 InstallErrorCause (20.5.8.1):
+// options 为对象且 HasProperty(options, "cause") 为真时, 取 cause 并定义
+// 非枚举自有数据属性 cause。返回非 nil 表示应抛出的错误值。
+func installErrorCause(e *object.Error, options object.Value) object.Value {
+	if options == nil || options == object.UndefinedSingleton || !isObjectLikeValue(options) {
+		return nil
+	}
+	has, errV := errorHasProperty(options, "cause")
+	if errV != nil {
+		return errV
+	}
+	if !has {
+		return nil
+	}
+	cause, errV := errorGetProperty(options, "cause")
+	if errV != nil {
+		return errV
+	}
+	e.DefineOwn("cause", object.BuiltinProperty(cause))
+	return nil
+}
+
+// errorProxyGetOwnPropertyDescriptor 实现 Proxy [[GetOwnProperty]] 的
+// "原样返回 trap 结果" 版本 (供 stack setter 观测 gOPD trap; 与标准不变式
+// 校验版的区别是返回原始描述符对象而非 describeProperty 重建)。
+// 返回 (descriptor-or-undefined, errVal)。
+func errorProxyGetOwnPropertyDescriptor(p *object.Proxy, name string) (object.Value, object.Value) {
+	res, handled, errVal := errorProxyTrap(p, "getOwnPropertyDescriptor", object.NewString(name))
+	if errVal != nil {
+		return nil, errVal
+	}
+	if handled {
+		if res == nil || res == object.UndefinedSingleton || res == object.NullSingleton {
+			return object.UndefinedSingleton, nil
+		}
+		if !isObjectLikeValue(res) {
+			return nil, object.NewTypeError("'getOwnPropertyDescriptor' trap must return an Object or undefined")
+		}
+		return res, nil
+	}
+	t := innermostTargetOf(p)
+	var store object.OwnPropertyStore
+	if st, ok := t.(object.OwnPropertyStore); ok {
+		store = st
+	} else if wrapped, ok := toObjectValue(t).(object.OwnPropertyStore); ok {
+		store = wrapped
+	}
+	if store != nil {
+		if d, found := store.OwnDescriptor(name); found {
+			return describeProperty(d), nil
+		}
+	}
+	return object.UndefinedSingleton, nil
+}
+
+// errorProxySetFallback 处理 Proxy 无 set trap 时 [[Set]] 转发到 target 的
+// 普通路径 (receiver 仍是 proxy)。
+func errorProxySetFallback(tgt object.Value, name string, val, receiver object.Value) object.Value {
+	if tgt == nil {
+		return object.NewTypeError("Cannot set property '%s' of proxy target", name)
+	}
+	st, ok := tgt.(object.OwnPropertyStore)
+	if !ok {
+		return object.NewTypeError("Cannot set property '%s'", name)
+	}
+	if desc, exists := st.OwnDescriptor(name); exists {
+		if acc, isAcc := desc.Value.(*object.Accessor); isAcc {
+			if acc.Setter != nil && object.IsCallable(acc.Setter) {
+				object.CallFunction(acc.Setter, receiver, val)
+				if thr := callbackThrown(); thr != nil {
+					return thr
+				}
+				return object.UndefinedSingleton
+			}
+			return object.NewTypeError("Cannot set property '%s' which has only a getter", name)
+		}
+		if !desc.Writable {
+			return object.NewTypeError("Cannot assign to read only property '%s'", name)
+		}
+		desc.Value = val
+		st.DefineOwn(name, desc)
+		return object.UndefinedSingleton
+	}
+	if !object.IsExtensible(tgt) {
+		return object.NewTypeError("Cannot define property '%s': object is not extensible", name)
+	}
+	st.DefineOwn(name, object.DataProperty(val))
+	return object.UndefinedSingleton
+}
+
+// errorNewTargetProto 实现 GetPrototypeFromConstructor:
+// 读 newTarget.prototype, 非对象时按 GetFunctionRealm(newTarget) 取该 realm
+// 的 intrinsicDefaultProto (闭包经 Env 取构造器; Proxy 解包到 target);
+// 都不可得时回落 defaultProto (当前 realm 装配好的原型)。
+// 返回 (proto, errVal)。
+func errorNewTargetProto(nt object.Value, ctorName string, defaultProto object.Value) (object.Value, object.Value) {
+	if nt == nil || nt == object.UndefinedSingleton || nt == object.NullSingleton {
+		return defaultProto, nil
+	}
+	pv, found := nt.GetProperty("prototype")
+	if thr := callbackThrown(); thr != nil {
+		return nil, thr
+	}
+	if found && isObjectLikeValue(pv) {
+		return pv, nil
+	}
+	// GetFunctionRealm 回落
+	cur := nt
+	for cur != nil {
+		if p, isProxy := cur.(*object.Proxy); isProxy {
+			if p.Target == nil {
+				break
+			}
+			cur = p.Target
+			continue
+		}
+		if c, isClosure := cur.(*object.Closure); isClosure && c.Env != nil {
+			if cv, ok := c.Env.Get(ctorName); ok && cv != nil {
+				p, found2 := cv.GetProperty("prototype")
+				if thr := callbackThrown(); thr != nil {
+					return nil, thr
+				}
+				if found2 && isObjectLikeValue(p) {
+					return p, nil
+				}
+			}
+		}
+		break
+	}
+	return defaultProto, nil
+}
+
+// iterableToList 实现规范 IterableToList (7.4.3) + GetIterator/IteratorStepValue:
+// GetMethod(errors, @@iterator) 缺失/不可调用 → TypeError; 调用结果非对象 →
+// TypeError; next 非可调用 → TypeError; IteratorResult 非对象 → TypeError;
+// 任一突发完成原样传播。
+func iterableToList(v object.Value) ([]object.Value, object.Value) {
+	// 字符串原始值: 规范经 String.prototype[@@iterator] 按码点迭代
+	if s, ok := v.(*object.String); ok {
+		var out []object.Value
+		for _, r := range s.Value {
+			out = append(out, object.NewString(string(r)))
+		}
+		return out, nil
+	}
+	sym := object.GetGlobalSymbol("Symbol.iterator")
+	var method object.Value
+	if sym != nil {
+		m, errV := getMethodViaSymbol(v, sym)
+		if errV != nil {
+			return nil, errV
+		}
+		method = m
+	}
+	if method == nil {
+		return nil, object.NewTypeError("AggregateError: argument is not iterable")
+	}
+	iter := object.CallFunction(method, v)
+	if thr := callbackThrown(); thr != nil {
+		return nil, thr
+	}
+	if iter == nil || !isObjectLikeValue(iter) {
+		return nil, object.NewTypeError("AggregateError: iterator is not an object")
+	}
+	nextFn, errV := errorGetProperty(iter, "next")
+	if errV != nil {
+		return nil, errV
+	}
+	if nextFn == nil || !object.IsCallable(nextFn) {
+		return nil, object.NewTypeError("AggregateError: iterator next is not a function")
+	}
+	var list []object.Value
+	for {
+		res := object.CallFunction(nextFn, iter)
+		if thr := callbackThrown(); thr != nil {
+			return nil, thr
+		}
+		if res == nil || !isObjectLikeValue(res) {
+			return nil, object.NewTypeError("AggregateError: iterator result is not an object")
+		}
+		doneV, errV := errorGetProperty(res, "done")
+		if errV != nil {
+			return nil, errV
+		}
+		if doneV != nil && object.IsTruthyValue(doneV) {
+			break
+		}
+		valV, errV := errorGetProperty(res, "value")
+		if errV != nil {
+			return nil, errV
+		}
+		if valV == nil {
+			valV = object.UndefinedSingleton
+		}
+		list = append(list, valV)
+	}
+	return list, nil
 }
 
 // stdlibErrorProto 是 Error.prototype 对象, 供后置装配的错误子类型
 // (AggregateError) 挂原型链 (setupErrorTypes 先于 setupEvalAndMisc 执行)。
 var stdlibErrorProto *object.Object
 
+// setupErrorTypes 设置 Error / NativeErrors / SuppressedError 构造器、
+// Error.prototype 家族 (含 ES2026 Error.prototype.stack 访问器) 到全局环境。
 func setupErrorTypes(env *runtime.Environment, reg *object.RealmRegistry) {
-	// Error 构造器
-	env.Declare("Error", func() *object.BuiltinFunction {
-		f := object.NewBuiltin("Error", func(args ...object.Value) object.Value {
-			msg := ""
-			if len(args) > 0 {
-				msg = toStr(args[0])
-			}
-			return object.NewError(msg)
-		})
-		f.ReturnIsValue = true
-		object.RegisterErrorConstructor("Error", f)
-		// Error.isError(arg) (ES2025): 品牌校验 —— 实际是 *Error 才为 true,
-		// instanceof 式判定无法跨构造器伪装 (T4 r8DmKW: Error/isError 族)。
-		f.SetProperty("isError", object.NewBuiltin("isError", func(args ...object.Value) object.Value {
-			if len(args) == 0 {
-				return object.FalseSingleton
-			}
-			_, ok := args[0].(*object.Error)
-			return object.NewBoolean(ok)
-		}))
-		return f
-	}(), false)
+	// 每 realm 的错误原型 (构造器闭包在装配完成后才被调用, 变量先声明后赋值)
+	var errorProto *object.Object
+	nativeProtos := map[string]*object.Object{}
 
-	env.Declare("TypeError", func() *object.BuiltinFunction {
-		f := object.NewBuiltin("TypeError", func(args ...object.Value) object.Value {
-			msg := ""
-			if len(args) > 0 {
-				msg = toStr(args[0])
+	// realmErrorFor 创建属于本 realm 的错误 (原型取自本 realm 的同名构造器)。
+	// Error.prototype.stack 访问器属于各自的 realm, 跨 realm 调用时抛出的
+	// TypeError 必须是访问器所属 realm 的类型 (setter-cross-realm)。
+	realmErrorFor := func(name, msg string) object.Value {
+		e := object.NewErrorWithName(name, msg)
+		if cv, ok := env.Get(name); ok && cv != nil {
+			if pv, ok2 := cv.GetProperty("prototype"); ok2 && object.IsObjectLike(pv) {
+				e.Proto = pv
 			}
-			return &object.Error{Message: msg, Name: "TypeError"}
-		})
-		f.ReturnIsValue = true
-		object.RegisterErrorConstructor("TypeError", f)
-		return f
-	}(), false)
+		}
+		return e
+	}
 
-	env.Declare("RangeError", func() *object.BuiltinFunction {
-		f := object.NewBuiltin("RangeError", func(args ...object.Value) object.Value {
-			msg := ""
-			if len(args) > 0 {
-				msg = toStr(args[0])
-			}
-			return &object.Error{Message: msg, Name: "RangeError"}
-		})
-		f.ReturnIsValue = true
-		object.RegisterErrorConstructor("RangeError", f)
-		return f
-	}(), false)
-
-	env.Declare("ReferenceError", func() *object.BuiltinFunction {
-		f := object.NewBuiltin("ReferenceError", func(args ...object.Value) object.Value {
-			msg := ""
-			if len(args) > 0 {
-				msg = toStr(args[0])
-			}
-			return &object.Error{Message: msg, Name: "ReferenceError"}
-		})
-		f.ReturnIsValue = true
-		object.RegisterErrorConstructor("ReferenceError", f)
-		return f
-	}(), false)
-
-	env.Declare("SyntaxError", func() *object.BuiltinFunction {
-		f := object.NewBuiltin("SyntaxError", func(args ...object.Value) object.Value {
-			msg := ""
-			if len(args) > 0 {
-				msg = toStr(args[0])
-			}
-			return &object.Error{Message: msg, Name: "SyntaxError"}
-		})
-		f.ReturnIsValue = true
-		object.RegisterErrorConstructor("SyntaxError", f)
-		return f
-	}(), false)
-
-	// EvalError (规范 19.5.6.1): 此前构造器从未注册 (typeof EvalError ===
-	// 'undefined'), NativeErrors/EvalError 族 46 条全灭 —— 而 length 表
-	// (builtin_lengths.go "EvalError": 1) 早已登记, 属注册遗漏而非未实现。
-	// 其余 Error 子类 (TypeError/RangeError/…) 均走 RegisterErrorConstructor,
-	// EvalError 对齐同一模型, 保证 is-a-constructor / instance-proto /
-	// proto-from-ctor-realm 等反射口径一致。
-	env.Declare("EvalError", func() *object.BuiltinFunction {
-		f := object.NewBuiltin("EvalError", func(args ...object.Value) object.Value {
-			msg := ""
-			if len(args) > 0 {
-				msg = toStr(args[0])
-			}
-			return &object.Error{Message: msg, Name: "EvalError"}
-		})
-		f.ReturnIsValue = true
-		object.RegisterErrorConstructor("EvalError", f)
-		return f
-	}(), false)
-
-	// SuppressedError (ES2023 explicit resource management): 释放资源时又抛错、
-	// 且此前已有挂起异常时的合成错误 (error = 后发生的, suppressed = 被压制的)。
-	env.Declare("SuppressedError", func() *object.BuiltinFunction {
-		f := object.NewBuiltin("SuppressedError", func(args ...object.Value) object.Value {
-			var errV object.Value = object.UndefinedSingleton
-			var suppressedV object.Value = object.UndefinedSingleton
-			msg := ""
-			if len(args) > 0 {
-				errV = args[0]
-			}
-			if len(args) > 1 {
-				suppressedV = args[1]
-			}
-			if len(args) > 2 {
-				msg = toStr(args[2])
-			}
-			e := object.NewSuppressedError(errV, suppressedV)
-			if msg != "" {
+	// makeErrorCtor 构造 (message[, options]) 形态的标准错误构造器:
+	//   - message 非 undefined → ToString → 非枚举自有 message 数据属性;
+	//   - InstallErrorCause(options) → 非枚举自有 cause;
+	//   - new.target 原型解析 (跨 realm / 自定义 newTarget / super())。
+	makeErrorCtor := func(name string, defaultProto func() object.Value) *object.BuiltinFunction {
+		f := object.NewBuiltin(name, func(args ...object.Value) object.Value {
+			e := &object.Error{Name: name}
+			if len(args) > 0 && args[0] != nil && args[0] != object.UndefinedSingleton {
+				msg, errV := errorValueToString(args[0])
+				if errV != nil {
+					return throwFromCtor(errV)
+				}
 				e.Message = msg
+				e.DefineOwn("message", object.BuiltinProperty(object.NewString(msg)))
 			}
+			if len(args) > 1 && args[1] != nil && args[1] != object.UndefinedSingleton {
+				if errV := installErrorCause(e, args[1]); errV != nil {
+					return throwFromCtor(errV)
+				}
+			}
+			proto := defaultProto()
+			if nt := object.PendingConstructTarget(); nt != nil && nt != object.UndefinedSingleton {
+				p, errV := errorNewTargetProto(nt, name, proto)
+				if errV != nil {
+					return throwFromCtor(errV)
+				}
+				proto = p
+			}
+			e.Proto = proto
 			return e
 		})
 		f.ReturnIsValue = true
-		object.RegisterErrorConstructor("SuppressedError", f)
+		f.SetFunctionLength(1)
+		object.RegisterErrorConstructor(name, f)
 		return f
-	}(), false)
+	}
 
-	// URIError: 此前完全缺失, 用例里 `new URIError()` 会退化成 ReferenceError
-	// (test262 dynamic-import eval-rqstd-abrupt-err-uri 断言 error.name)。
-	env.Declare("URIError", func() *object.BuiltinFunction {
-		f := object.NewBuiltin("URIError", func(args ...object.Value) object.Value {
-			msg := ""
-			if len(args) > 0 {
-				msg = toStr(args[0])
-			}
-			return &object.Error{Message: msg, Name: "URIError"}
-		})
-		f.ReturnIsValue = true
-		object.RegisterErrorConstructor("URIError", f)
-		return f
-	}(), false)
+	// Error
+	errCtor := makeErrorCtor("Error", func() object.Value { return errorProto })
+	env.Declare("Error", errCtor, false)
+	// Error.isError(arg) (ES2025): 品牌校验 —— 实际是 *Error 才为 true。
+	errCtor.SetProperty("isError", object.NewBuiltin("isError", func(args ...object.Value) object.Value {
+		if len(args) == 0 {
+			return object.FalseSingleton
+		}
+		_, ok := args[0].(*object.Error)
+		return object.NewBoolean(ok)
+	}))
+
+	// NativeErrors + SuppressedError 构造器
+	nativeNames := []string{"TypeError", "RangeError", "ReferenceError", "SyntaxError", "URIError", "SuppressedError", "EvalError"}
+	for _, n := range nativeNames {
+		name := n
+		var f *object.BuiltinFunction
+		if name == "SuppressedError" {
+			// SuppressedError(error, suppressed, message) (length 3):
+			// message 非 undefined → ToString; error/suppressed/message 均非枚举数据属性。
+			f = object.NewBuiltin(name, func(args ...object.Value) object.Value {
+				e := &object.Error{Name: "SuppressedError"}
+				var errV object.Value = object.UndefinedSingleton
+				var supV object.Value = object.UndefinedSingleton
+				if len(args) > 0 && args[0] != nil {
+					errV = args[0]
+				}
+				if len(args) > 1 && args[1] != nil {
+					supV = args[1]
+				}
+				// 规范 20.5.7.1.1 步骤 3-5: 先序列化 message 并定义自有
+				// message, 再定义 error / suppressed —— 属性顺序是
+				// message → error → suppressed (order-of-args-evaluation)。
+				if len(args) > 2 && args[2] != nil && args[2] != object.UndefinedSingleton {
+					msg, msgErr := errorValueToString(args[2])
+					if msgErr != nil {
+						return throwFromCtor(msgErr)
+					}
+					e.Message = msg
+					e.DefineOwn("message", object.BuiltinProperty(object.NewString(msg)))
+				}
+				e.DefineOwn("error", object.BuiltinProperty(errV))
+				e.DefineOwn("suppressed", object.BuiltinProperty(supV))
+				proto := object.Value(nativeProtos[name])
+				if nt := object.PendingConstructTarget(); nt != nil && nt != object.UndefinedSingleton {
+					p, errV2 := errorNewTargetProto(nt, name, proto)
+					if errV2 != nil {
+						return throwFromCtor(errV2)
+					}
+					proto = p
+				}
+				e.Proto = proto
+				return e
+			})
+			f.ReturnIsValue = true
+			f.SetFunctionLength(3)
+			object.RegisterErrorConstructor(name, f)
+		} else {
+			f = makeErrorCtor(name, func() object.Value { return nativeProtos[name] })
+		}
+		env.Declare(name, f, false)
+	}
 
 	// ===== Error.prototype 原型链 (规范 19.5.3, rFXXbq batch26) =====
-	// 此前 Error.prototype 是 undefined, gOPD(Error.prototype, 'name') /
-	// verifyProperty(Error.prototype, ...) 一族 (~107 例) 全数失败。
 	// 每个错误构造器挂一个普通对象作 prototype: name (各型专名) /
 	// message ("") / constructor 回引 / toString; NativeError.prototype
 	// 的 [[Prototype]] 是 Error.prototype, Error.prototype 的是
 	// Object.prototype。
 	op := object.GetObjectPrototype()
-	errorProto := object.NewObject()
+	errorProto = object.NewObject()
 	errorProto.Proto = op
 	errorProto.SetBuiltinProperty("name", object.NewString("Error"))
 	errorProto.SetBuiltinProperty("message", object.NewString(""))
@@ -1703,10 +2084,143 @@ func setupErrorTypes(env *runtime.Environment, reg *object.RealmRegistry) {
 		}
 		return object.NewString(name + ": " + msg)
 	}))
+
+	// ===== ES2026 Error.prototype.stack 访问器 (sec-get-error.prototype.stack /
+	// sec-set-error.prototype.stack) =====
+	// getter: this 非对象 → TypeError; this 无 [[ErrorData]] → undefined;
+	// 仅 *object.Error 实例返回实现定义的栈字符串。
+	getStack := object.NewBuiltinMethod("get stack", func(this object.Value, args ...object.Value) object.Value {
+		if this == nil || !isObjectLikeValue(this) {
+			return realmErrorFor("TypeError", "Error.prototype.stack getter called on non-object")
+		}
+		e, ok := this.(*object.Error)
+		if !ok {
+			return object.UndefinedSingleton
+		}
+		return object.NewString(e.Inspect())
+	})
+	getStack.SetFunctionLength(0)
+
+	// setter: 实现 SetterThatIgnoresPrototypeProperties(this, %Error.prototype%,
+	// "stack", v):
+	//   this 非对象 / v 非 String → TypeError;
+	//   this === %Error.prototype% → TypeError;
+	//   desc = this.[[GetOwnProperty]]("stack"):
+	//     undefined → CreateDataPropertyOrThrow(this, "stack", {w:true,e:true,c:true});
+	//     否则 → Set(this, "stack", v, true) (非可写/无 setter 抛 TypeError)。
+	// Proxy receiver 的 gOPD / defineProperty / set 均经对应 trap 观测。
+	setStack := object.NewBuiltinMethod("set stack", func(this object.Value, args ...object.Value) object.Value {
+		if this == nil || !isObjectLikeValue(this) {
+			return realmErrorFor("TypeError", "Error.prototype.stack setter called on non-object")
+		}
+		var v object.Value = object.UndefinedSingleton
+		if len(args) > 0 && args[0] != nil {
+			v = args[0]
+		}
+		strVal, isStr := v.(*object.String)
+		if !isStr {
+			return realmErrorFor("TypeError", "Error.prototype.stack setter requires a String value")
+		}
+		if this == object.Value(errorProto) {
+			return realmErrorFor("TypeError", "Cannot set property stack of Error.prototype")
+		}
+		val := object.NewString(strVal.Value)
+
+		if p, isProxy := this.(*object.Proxy); isProxy {
+			descVal, errV := errorProxyGetOwnPropertyDescriptor(p, "stack")
+			if errV != nil {
+				return errV
+			}
+			if descVal == nil || descVal == object.UndefinedSingleton {
+				// CreateDataPropertyOrThrow → [[DefineOwnProperty]] (defineProperty trap)
+				descObj := object.NewPlainObject()
+				descObj.SetProperty("value", val)
+				descObj.SetProperty("writable", object.TrueSingleton)
+				descObj.SetProperty("enumerable", object.TrueSingleton)
+				descObj.SetProperty("configurable", object.TrueSingleton)
+				res, handled, errTrap := errorProxyTrap(p, "defineProperty", object.NewString("stack"), descObj)
+				if errTrap != nil {
+					return errTrap
+				}
+				if handled {
+					if res == nil || !object.IsTruthyValue(res) {
+						return realmErrorFor("TypeError", "'defineProperty' trap returned false")
+					}
+					return object.UndefinedSingleton
+				}
+				tgt := innermostTargetOf(p)
+				if !object.IsExtensible(tgt) {
+					return realmErrorFor("TypeError", "Cannot define property stack: object is not extensible")
+				}
+				if st, ok := tgt.(object.OwnPropertyStore); ok {
+					if !st.DefineOwn("stack", object.DataProperty(val)) {
+						return realmErrorFor("TypeError", "Cannot define property stack")
+					}
+				}
+				return object.UndefinedSingleton
+			}
+			// 已有自有描述符 → Set(this, "stack", v, true) (set trap)
+			res, handled, errTrap := errorProxyTrap(p, "set", object.NewString("stack"), val, this)
+			if errTrap != nil {
+				return errTrap
+			}
+			if handled {
+				if res == nil || !object.IsTruthyValue(res) {
+					return realmErrorFor("TypeError", "'set' trap returned false")
+				}
+				return object.UndefinedSingleton
+			}
+			return errorProxySetFallback(innermostTargetOf(p), "stack", val, this)
+		}
+
+		store, ok := this.(object.OwnPropertyStore)
+		if !ok {
+			// 无自有属性存储槽的内建对象 (Map/Date/...): 无自有 stack,
+			// 直接按 CreateDataProperty 语义赋值。
+			if !object.IsExtensible(this) {
+				return realmErrorFor("TypeError", "Cannot define property stack: object is not extensible")
+			}
+			this.SetProperty("stack", val)
+			if thr := callbackThrown(); thr != nil {
+				return thr
+			}
+			return object.UndefinedSingleton
+		}
+		desc, exists := store.OwnDescriptor("stack")
+		if !exists {
+			if !object.IsExtensible(this) {
+				return realmErrorFor("TypeError", "Cannot define property stack: object is not extensible")
+			}
+			if !store.DefineOwn("stack", object.DataProperty(val)) {
+				return realmErrorFor("TypeError", "Cannot define property stack")
+			}
+			return object.UndefinedSingleton
+		}
+		// 已有自有描述符 → Set(this, "stack", v, true)
+		if acc, isAcc := desc.Value.(*object.Accessor); isAcc {
+			if acc.Setter != nil && object.IsCallable(acc.Setter) {
+				object.CallFunction(acc.Setter, this, val)
+				if thr := callbackThrown(); thr != nil {
+					return thr
+				}
+				return object.UndefinedSingleton
+			}
+			return realmErrorFor("TypeError", "Cannot set property 'stack' which has only a getter")
+		}
+		if !desc.Writable {
+			return realmErrorFor("TypeError", "Cannot assign to read only property 'stack'")
+		}
+		desc.Value = val
+		store.DefineOwn("stack", desc)
+		return object.UndefinedSingleton
+	})
+	setStack.SetFunctionLength(1)
+
+	errorProto.DefineNonEnumerableAccessor("stack", getStack, setStack)
+
 	attachPrototype(env, "Error", errorProto)
 	setRealmStdlibErrorProto(reg, errorProto)
 
-	nativeNames := []string{"TypeError", "RangeError", "ReferenceError", "SyntaxError", "URIError", "SuppressedError", "EvalError"}
 	for _, n := range nativeNames {
 		np := object.NewObject()
 		np.Proto = errorProto
@@ -1715,6 +2229,7 @@ func setupErrorTypes(env *runtime.Environment, reg *object.RealmRegistry) {
 		if tv, ok := errorProto.GetProperty("toString"); ok {
 			np.SetBuiltinProperty("toString", tv)
 		}
+		nativeProtos[n] = np
 		attachPrototype(env, n, np)
 		// 规范 19.5.6.2: NativeError 构造器自身的 [[Prototype]] 是 %Error%
 		// (不是 %Function.prototype%)。此前回落默认 Function.prototype,
@@ -2079,7 +2594,10 @@ func proxyTrapDispatch(v object.Value, trapName string, args ...object.Value) (o
 		trapArgs = append(trapArgs, p.Target)
 		trapArgs = append(trapArgs, args...)
 		res := object.CallFunction(trap, p.Handler, trapArgs...)
-		if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+		// 用 TakeThrownValue 成对消费错误/值双槽: trap 抛出非 Error 值
+		// (如 harness 的 Test262Error 普通对象) 时包装为带 Original 的
+		// Error, 传给调用方按 ForceThrow 抛出并在 VM 层还原原始抛值。
+		if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 			return nil, true, ev
 		}
 		return res, true, nil
@@ -2218,7 +2736,7 @@ func proxyGetOwnPropertyDescriptor(pxy *object.Proxy, prop object.Value) object.
 			return object.NewTypeError("Cannot perform 'getOwnPropertyDescriptor' on a proxy that has been revoked")
 		}
 		trapVal, found := pxy.Handler.GetProperty("getOwnPropertyDescriptor")
-		if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+		if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 			return ev
 		}
 		trapMissing := !found || trapVal == nil ||
@@ -2257,7 +2775,7 @@ func proxyGetOwnPropertyDescriptor(pxy *object.Proxy, prop object.Value) object.
 			return object.UndefinedSingleton
 		}
 		res := object.CallFunction(trapVal, pxy.Handler, pxy.Target, prop, pxy)
-		if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+		if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 			return ev
 		}
 		if res == nil || res == object.UndefinedSingleton {

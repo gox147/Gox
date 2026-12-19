@@ -232,6 +232,11 @@ func (o *Object) getProperty(name string, receiver Value) (Value, bool) {
 		if protoObj, ok := o.Proto.(*Object); ok {
 			return protoObj.getProperty(name, receiver)
 		}
+		if gr, ok := o.Proto.(interface {
+			GetPropertyWithReceiver(string, Value) (Value, bool)
+		}); ok {
+			return gr.GetPropertyWithReceiver(name, receiver)
+		}
 		return o.Proto.GetProperty(name)
 	}
 

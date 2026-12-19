@@ -121,7 +121,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			trapArgs = append(trapArgs, p.Target)
 			trapArgs = append(trapArgs, args...)
 			res := object.CallFunction(trap, p.Handler, trapArgs...)
-			if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+			if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 				return nil, true, ev
 			}
 			return res, true, nil
@@ -161,7 +161,15 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if p, ok := target.(*object.Proxy); ok {
 			target = p.Target
 		}
-		val, found := target.GetProperty(key)
+		var val object.Value
+		var found bool
+		if gr, ok := target.(interface {
+			GetPropertyWithReceiver(string, object.Value) (object.Value, bool)
+		}); ok {
+			val, found = gr.GetPropertyWithReceiver(key, receiver)
+		} else {
+			val, found = target.GetProperty(key)
+		}
 		if !found {
 			return object.UndefinedSingleton
 		}
@@ -483,9 +491,12 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	reflectObj.SetBuiltinProperty("apply", reflApply)
 
 	// Reflect.construct(target, argsArray[, newTarget]) — 以构造方式调用
-	reflectObj.SetBuiltinProperty("construct", object.NewBuiltin("construct", func(args ...object.Value) object.Value {
+	// ReturnIsValue: 合法构造结果可以是 *Error 对象 (跨 realm / 自定义
+	// newTarget 构造 Error 族), 不能当作抛出信号; 真正的错误一律经
+	// throwFromCtor 打 ForceThrow 标记 (或解包回调桥原始抛值)。
+	reflConstruct := object.NewBuiltin("construct", func(args ...object.Value) object.Value {
 		if len(args) < 1 || !object.IsConstructor(args[0]) {
-			return object.NewTypeError("Reflect.construct: target is not a constructor")
+			return throwFromCtor(object.NewTypeError("Reflect.construct: target is not a constructor"))
 		}
 		fn := args[0]
 
@@ -503,7 +514,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			// 这条校验正是 harness isConstructor() 的判据，漏掉它会让
 			// 内建函数一律被误判为可构造 (parseInt 等 not-a-constructor 族)。
 			if !object.IsConstructor(args[2]) {
-				return object.NewTypeError("Reflect.construct: newTarget is not a constructor")
+				return throwFromCtor(object.NewTypeError("Reflect.construct: newTarget is not a constructor"))
 			}
 			newTarget = args[2]
 		}
@@ -511,7 +522,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		// TypeError。isConstructor harness 正是靠这一步判定原型方法 (无
 		// [[Construct]] 的 BuiltinMethod) 不可 new。
 		if !object.IsConstructor(newTarget) {
-			return object.NewTypeError("Reflect.construct: newTarget is not a constructor")
+			return throwFromCtor(object.NewTypeError("Reflect.construct: newTarget is not a constructor"))
 		}
 
 		// proxy 构造分发 ([[Construct]], trap-is-null/undefined-target-is-proxy
@@ -523,7 +534,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 				break
 			}
 			if p.IsRevoked {
-				return object.NewTypeError("Cannot perform 'construct' on a proxy that has been revoked")
+				return throwFromCtor(object.NewTypeError("Cannot perform 'construct' on a proxy that has been revoked"))
 			}
 			trap, present := object.GetProxyTrapMethod(p.Handler, "construct")
 			if !present {
@@ -531,20 +542,20 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 				continue
 			}
 			if !object.IsCallable(trap) {
-				return object.NewTypeError("'construct' trap must be callable")
+				return throwFromCtor(object.NewTypeError("'construct' trap must be callable"))
 			}
 			trapArgs := []object.Value{p.Target, object.NewArray(ctorArgs), newTarget}
 			res := object.CallFunction(trap, p.Handler, trapArgs...)
 			if thrown := callbackThrown(); thrown != nil {
-				return thrown
+				return throwFromCtor(thrown)
 			}
 			if !object.IsObjectLike(res) {
-				return object.NewTypeError("'construct' trap must return an object")
+				return throwFromCtor(object.NewTypeError("'construct' trap must return an object"))
 			}
 			return res
 		}
 		if !object.IsConstructor(fn) {
-			return object.NewTypeError("Reflect.construct: target is not a constructor")
+			return throwFromCtor(object.NewTypeError("Reflect.construct: target is not a constructor"))
 		}
 
 		// 1) 创建新对象并绑定原型到 newTarget.prototype
@@ -558,7 +569,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		// getter 抛出 (get-prototype-from-constructor-throws 族), 须在调用
 		// 构造器前把该异常原样抛出 —— 否则会被构造器的其它错误掩盖。
 		if thrown := callbackThrown(); thrown != nil {
-			return thrown
+			return throwFromCtor(thrown)
 		}
 
 		// 2) 以新对象为 this 调用构造器
@@ -588,7 +599,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		// === 语义), 并**同时消费值槽** —— 过去只消费错误槽, 残留的原值会
 		// 污染之后任意一次桥错误的抛出值 (rr1O8P)。
 		if thrown := callbackThrown(); thrown != nil {
-			return thrown
+			return throwFromCtor(thrown)
 		}
 
 		// 3) 构造器返回对象时用返回值，否则用新创建的对象
@@ -596,7 +607,9 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			return result
 		}
 		return obj
-	}))
+	})
+	reflConstruct.ReturnIsValue = true
+	reflectObj.SetBuiltinProperty("construct", reflConstruct)
 
 	// Reflect.defineProperty(target, key, desc) — 定义属性, 返回布尔。
 	// 此前未注册 (T4 r8DmKW: Reflect/defineProperty/not-a-constructor 族

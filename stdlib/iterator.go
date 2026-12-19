@@ -55,7 +55,7 @@ func setupIteratorGlobal(reg *object.RealmRegistry) *object.BuiltinFunction {
 			var it *object.JSIterator
 			it = &object.JSIterator{Name: "Iterator", NextFn: func() (object.Value, bool) {
 				v, done := next()
-				if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+				if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 					it.PendingErr = ev
 					return object.UndefinedSingleton, true
 				}
@@ -68,11 +68,11 @@ func setupIteratorGlobal(reg *object.RealmRegistry) *object.BuiltinFunction {
 				return v, done
 			}}
 			// return() 转发到底层 (get-return-method-when-call-return)。
-			it.ReturnHook = func() { object.CloseIterator(o) }
+			it.ReturnHook = func() object.Value { return object.CloseIterator(o) }
 			return it
 		}
 		next, found := o.GetProperty("next")
-		if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+		if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 			return ev
 		}
 		if !found || !object.IsCallable(next) {
@@ -81,7 +81,7 @@ func setupIteratorGlobal(reg *object.RealmRegistry) *object.BuiltinFunction {
 		var it *object.JSIterator
 		it = &object.JSIterator{Name: "Iterator", NextFn: func() (object.Value, bool) {
 			r := object.CallFunction(next, o)
-			if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+			if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 				it.PendingErr = ev
 				return object.UndefinedSingleton, true
 			}
@@ -91,7 +91,7 @@ func setupIteratorGlobal(reg *object.RealmRegistry) *object.BuiltinFunction {
 				return object.UndefinedSingleton, true
 			}
 			if dv, found := res.GetProperty("done"); found {
-				if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+				if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 					it.PendingErr = ev
 					return object.UndefinedSingleton, true
 				}
@@ -99,26 +99,26 @@ func setupIteratorGlobal(reg *object.RealmRegistry) *object.BuiltinFunction {
 					it.MarkExhausted()
 					return object.UndefinedSingleton, true
 				}
-			} else if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+			} else if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 				it.PendingErr = ev
 				return object.UndefinedSingleton, true
 			}
 			if vv, found := res.GetProperty("value"); found {
-				if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+				if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 					it.PendingErr = ev
 					return object.UndefinedSingleton, true
 				}
 				if vv != nil {
 					return vv, false
 				}
-			} else if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+			} else if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 				it.PendingErr = ev
 				return object.UndefinedSingleton, true
 			}
 			return object.UndefinedSingleton, false
 		}}
 		// return() 转发到底层 (get-return-method-when-call-return)。
-		it.ReturnHook = func() { object.CloseIterator(o) }
+		it.ReturnHook = func() object.Value { return object.CloseIterator(o) }
 		return it
 	})
 	fromFn.SetFunctionLength(1)
@@ -149,11 +149,11 @@ func setupIteratorGlobal(reg *object.RealmRegistry) *object.BuiltinFunction {
 		}}
 		// return 转发语义 (concat/return-is-* 族): 已耗尽或尚未开始步进时
 		// 不转发; 否则关闭当前底层迭代器一次。
-		it.ReturnHook = func() {
+		it.ReturnHook = func() object.Value {
 			if it.IsExhausted() || !started || idx >= len(concats) {
-				return
+				return nil
 			}
-			object.CloseIterator(concats[idx].iter)
+			return object.CloseIterator(concats[idx].iter)
 		}
 		return it
 	}))
@@ -192,7 +192,7 @@ func setupIteratorGlobal(reg *object.RealmRegistry) *object.BuiltinFunction {
 		object.NewBuiltinMethod("[Symbol.dispose]", func(this object.Value, args ...object.Value) object.Value {
 			if rv, found := this.GetProperty("return"); found && object.IsCallable(rv) {
 				object.CallFunction(rv, this)
-				if ev := object.TakeCallbackErrorValue(); ev != object.UndefinedSingleton {
+				if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 					return ev
 				}
 			}

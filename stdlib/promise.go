@@ -1125,9 +1125,10 @@ func argAt(args []object.Value, i int) object.Value {
 }
 
 // newAggregateError 构造 AggregateError (Promise.any 全部失败时使用)。
+// 规范 27.2.4.1.2: errors 与 message 均为非枚举自有数据属性。
 func newAggregateError(errors []object.Value, message string) object.Value {
 	e := object.NewErrorWithName("AggregateError", message)
-	e.SetProperty("errors", object.NewArray(errors))
+	e.DefineOwn("errors", object.BuiltinProperty(object.NewArray(errors)))
 	return e
 }
 

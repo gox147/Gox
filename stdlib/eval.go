@@ -57,6 +57,8 @@ func setupEvalAndMisc(env *runtime.Environment, reg *object.RealmRegistry) {
 		// 处理: this = globalThis (间接 eval 恒在全局 this 下执行, 与 node
 		// 一致 —— 即便源码含 "use strict" 指令也如此), 严格性只看源码指令。
 		evalThis, callerStrict, isDirect := object.TakeDirectEvalThis()
+		// 调用者命名函数表达式的自引用绑定 (严格直接 eval 下赋值为 TypeError)。
+		selfName, selfVal, hasSelf := object.TakeDirectEvalSelfBinding()
 		// 直接 eval 的 new.target 上下文: 调用者帧的 new.target 与「该语境是否
 		// 允许 new.target」(仅非箭头函数体内直接 eval 允许)。与 this 桥同纪律,
 		// 一并消费。非直接 eval 时 ok=false, 按全局 eval 处理 (禁止 new.target)。
@@ -105,40 +107,67 @@ func setupEvalAndMisc(env *runtime.Environment, reg *object.RealmRegistry) {
 			return object.NewErrorWithName("SyntaxError",
 				"SyntaxError: 'arguments' or 'super' call is not allowed in class field initializer")
 		}
-		return runGlobalEval(env, src.Value, evalThis, callerStrict, evalNewTarget, evalNTAllowed, superHome)
+		return runGlobalEval(env, src.Value, evalThis, callerStrict, evalNewTarget, evalNTAllowed, superHome, selfName, selfVal, hasSelf)
 	})
 	evalFn.SetProperty("name", object.NewString("eval"))
 	evalFn.SetFunctionLength(1)
 	env.Declare("eval", evalFn, false)
 
 	// ===== AggregateError (ES2021) =====
+	// 规范 20.5.7.1.1 AggregateError(errors, message [, options]):
+	//   1. O = OrdinaryCreateFromConstructor(NewTarget, "%AggregateError.prototype%",
+	//        « [[ErrorData]], [[AggregateErrors]] »)
+	//   2. message 非 undefined → ToString(message) (Symbol/abrupt 传播)
+	//      → CreateNonEnumerableDataPropertyOrThrow(O, "message", msg)
+	//   3. errorsList = IterableToList(errors) (GetIterator 协议, abrupt 传播)
+	//      → CreateNonEnumerableDataPropertyOrThrow(O, "errors", ArrayFromList)
+	//   4. InstallErrorCause(options) → 非枚举自有 cause
+	//   5. Return O (length 2)。
+	// 此前实现: 静默忽略不可迭代参数/迭代器异常 (仅 Iterate ok=false 置空),
+	// errors/message 为可枚举属性, 未装 new.target 原型, 无 cause/options。
+	var aggProto *object.Object
 	aggFn := object.NewBuiltin("AggregateError", func(args ...object.Value) object.Value {
-		msg := ""
-		if len(args) > 1 {
-			msg = toStr(args[1])
+		e := &object.Error{Name: "AggregateError"}
+		// 参数求值/处理顺序: message ToString 先于 errors 迭代 (规范步骤 +
+		// order-of-args-evaluation 用例断言)。
+		if len(args) > 1 && args[1] != nil && args[1] != object.UndefinedSingleton {
+			msg, errV := errorValueToString(args[1])
+			if errV != nil {
+				return throwFromCtor(errV)
+			}
+			e.Message = msg
+			e.DefineOwn("message", object.BuiltinProperty(object.NewString(msg)))
 		}
-		err := object.NewErrorWithName("AggregateError", msg)
-		errors := object.NewArray([]object.Value{})
-		if len(args) > 0 {
-			if next, ok := object.Iterate(args[0]); ok {
-				var list []object.Value
-				for {
-					v, done := next()
-					if done {
-						break
-					}
-					list = append(list, v)
-				}
-				errors = object.NewArray(list)
+		var errorsArg object.Value = object.UndefinedSingleton
+		if len(args) > 0 && args[0] != nil {
+			errorsArg = args[0]
+		}
+		list, errV := iterableToList(errorsArg)
+		if errV != nil {
+			return throwFromCtor(errV)
+		}
+		e.DefineOwn("errors", object.BuiltinProperty(object.NewArray(list)))
+		if len(args) > 2 && args[2] != nil && args[2] != object.UndefinedSingleton {
+			if errV := installErrorCause(e, args[2]); errV != nil {
+				return throwFromCtor(errV)
 			}
 		}
-		err.SetProperty("errors", errors)
-		return err
+		proto := object.Value(aggProto)
+		if nt := object.PendingConstructTarget(); nt != nil && nt != object.UndefinedSingleton {
+			p, errV := errorNewTargetProto(nt, "AggregateError", proto)
+			if errV != nil {
+				return throwFromCtor(errV)
+			}
+			proto = p
+		}
+		e.Proto = proto
+		return e
 	})
 	aggFn.ReturnIsValue = true
+	aggFn.SetFunctionLength(2)
 	// AggregateError.prototype: [[Prototype]] = Error.prototype, 带
 	// name/message/toString (规范 19.5.6; 此前是裸对象, verifyProperty 族失败)
-	aggProto := object.NewObject()
+	aggProto = object.NewObject()
 	if ep := realmStdlibErrorProto(reg); ep != nil {
 		aggProto.Proto = ep
 	} else if op := realmObjProto(reg); op != nil {
@@ -153,9 +182,8 @@ func setupEvalAndMisc(env *runtime.Environment, reg *object.RealmRegistry) {
 	}
 	setCtorPrototype(aggFn, aggProto)
 	aggProto.SetBuiltinProperty("constructor", aggFn)
-	// errorCtors 注册 (B1 rwjnvX): AggregateError 实例 (newAggregateError /
-	// Promise.any 全拒) 是 *Error{Name:"AggregateError"}, ErrorProtoOf 要经
-	// 注册表找到 aggFn.prototype 才能给出正确 [[Prototype]]。
+	// errorCtors 注册 (B1 rwjnvX): AggregateError 实例是 *Error{Name:"AggregateError"},
+	// 未显式绑定 Proto 的内部错误经注册表找到 aggFn.prototype。
 	object.RegisterErrorConstructor("AggregateError", aggFn)
 	env.Declare("AggregateError", aggFn, false)
 	// 规范 19.5.6.2 同口径: AggregateError 构造器的 [[Prototype]] 是 %Error%
@@ -254,10 +282,10 @@ func splitStrictDirective(src string) (bool, string) {
 // 完成值策略: 若源码是单个表达式，包装为 `return (<expr>)` 捕获其值
 // (覆盖 eval 的绝大多数用途)；多语句源码退回普通函数包装，完成值为
 // undefined (函数体结尾是隐式 return void，编译器不保留语句完成值)。
-func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, callerStrict bool, evalNewTarget object.Value, allowNewTarget bool, superHome object.EvalSuperHome) object.Value {
+func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, callerStrict bool, evalNewTarget object.Value, allowNewTarget bool, superHome object.EvalSuperHome, selfName string, selfVal object.Value, hasSelf bool) object.Value {
 	// parseErr 记录最后一次解析/编译失败的原因, 用于拼进 SyntaxError 帮助定位
 	var parseErr string
-	buildAndRun := func(body string) object.Value {
+	buildAndRun := func(body string, callArgs []object.Value) object.Value {
 		// 编译: 语境三选一, 全部走 eval 专用编译桥 (evalTopLevel=true,
 		// 看板 rabcWh: eval 源码按 Script goal 解析, 顶层 using / await using
 		// 声明是 SyntaxError, 块内/函数体内的 using 仍合法) ——
@@ -294,7 +322,7 @@ func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, 
 		if allowNewTarget {
 			closure.NewTarget = evalNewTarget
 		}
-		result := object.CallFunction(closure, evalThis)
+		result := object.CallFunction(closure, evalThis, callArgs...)
 		if cbErr := object.TakeCallbackError(); cbErr != nil {
 			// 回调桥报告了 eval 代码里的 JS 异常。必须把异常重新交给 VM 的
 			// throw 流程 —— 直接 return result 会把它静默吞成 undefined
@@ -327,6 +355,16 @@ func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, 
 	if strictSource || callerStrict {
 		directive = "\"use strict\";\n"
 	}
+	// 命名函数表达式自引用绑定注入: 仅在严格语境下注入不可变 const 绑定
+	// (规范: 严格模式下对名字赋值抛 TypeError; 非严格模式应静默忽略, 但 Gox
+	// 的局部绑定本就不可写, 注入 const 反而会在非严格抛出, 故只处理严格)。
+	selfParam, selfDecl := "", ""
+	var callArgs []object.Value
+	if hasSelf && selfName != "" && (strictSource || callerStrict) {
+		selfParam = "__gox_eval_self__"
+		selfDecl = " const " + selfName + " = " + selfParam + ";\n"
+		callArgs = []object.Value{selfVal}
+	}
 
 	// 1) 表达式包装: <directive> return (<expr>) —— 去掉末尾分号, 否则
 	// `return (expr;)` 是语法错误, 会错误地退回多语句包装并丢掉完成值
@@ -339,12 +377,12 @@ func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, 
 	// 见 test262 language/statementList/eval-block-with-statment-regexp-literal-flags.js
 	// (看板 r9HBA8)。
 	if expr := trimTrailingSemicolons(body); expr != "" && !startsWithBrace(expr) {
-		if r := buildAndRun("(function(){\n" + directive + " return (" + expr + ") })"); r != nil {
+		if r := buildAndRun("(function("+selfParam+"){\n"+directive+selfDecl+" return ("+expr+") })", callArgs); r != nil {
 			return r
 		}
 	}
 	// 2) 多语句包装: 函数体 (指令仍置于体首, 保证严格语义)
-	if r := buildAndRun("(function(){\n" + directive + src + "\n})"); r != nil {
+	if r := buildAndRun("(function("+selfParam+"){\n"+directive+selfDecl+src+"\n})", callArgs); r != nil {
 		return r
 	}
 	if parseErr != "" {

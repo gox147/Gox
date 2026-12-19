@@ -30,22 +30,17 @@ func MatchBuiltinType(left, right Value) bool {
 		return lt == REGEXP_OBJ
 	case "Promise":
 		return lt == PROMISE_OBJ
-	case "Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError":
+	case "Error":
+		// 任意 [[ErrorData]] 实例都是 Error 的实例 (含子类)。
 		return lt == ERROR_OBJ
-	case "EvalError", "URIError":
-		// NativeErrors 家族: 精确按 Name 匹配 (T1 根因单 rxDOIl)。此前
-		// EvalError 构造器未注册、URIError 不在表内, `new URIError()
-		// instanceof URIError` 恒 false。同 SuppressedError 不能并进
-		// "Error" 宽匹配组 (那组对任意 ERROR_OBJ 都返回真)。
+	case "TypeError", "RangeError", "ReferenceError", "SyntaxError",
+		"EvalError", "URIError", "AggregateError", "SuppressedError":
+		// NativeErrors / 聚合错误族: 兜底按实例 Name 精确匹配 —— 不能并进
+		// "Error" 宽组 (那组对任意 ERROR_OBJ 都返回真, 会让
+		// `new Error() instanceof TypeError` 误判 true; 原型链正常时由
+		// vm.instanceOf 先行命中, 此处仅服务引擎内部未挂原型的错误对象)。
 		if e, ok := left.(*Error); ok {
 			return e.Name == ctorName
-		}
-		return false
-	case "SuppressedError":
-		// explicit resource management: 释放期合成错误。精确按 Name 匹配 ——
-		// 不能并进上面那组 (那组对任意 ERROR_OBJ 都返回真)。
-		if e, ok := left.(*Error); ok {
-			return e.Name == "SuppressedError"
 		}
 		return false
 	case "DisposableStack", "AsyncDisposableStack":

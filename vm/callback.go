@@ -284,6 +284,20 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 					}
 					result = target
 				}
+			} else if errObj, isErr := result.(*object.Error); isErr {
+				// class D extends Error (含 NativeErrors/AggregateError/SuppressedError):
+				// super(...) 返回 *object.Error 实例 ([[ErrorData]])。规范里它应
+				// 成为派生构造器帧的 this, 且 [[Prototype]] 取派生类 prototype
+				// (new.target = 派生构造器闭包) —— 否则派生实例只是普通 *Object,
+				// Error.isError / instanceof / 原型方法全部失配。
+				if nt, ok := vm.pendingNewTarget.(*object.Closure); ok {
+					if pv, found := nt.GetProperty("prototype"); found && pv != nil {
+						errObj.Proto = pv
+					}
+				}
+				if f := vm.currentFrame(); f != nil {
+					f.This = errObj
+				}
 			} else if o, isObj := result.(*object.Object); isObj {
 				// class D extends Iterator (及一切返回普通对象的内建基类):
 				// super() 走 [[Construct]], 返回的普通对象按

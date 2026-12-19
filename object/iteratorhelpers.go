@@ -66,13 +66,13 @@ func CloseIterator(iter Value) Value {
 	}
 	ret, found := iter.GetProperty("return")
 	if !found || !IsCallable(ret) {
-		if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+		if ev := TakeThrownValue(); ev != UndefinedSingleton {
 			return ev
 		}
 		return nil
 	}
 	CallFunction(ret, iter)
-	if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+	if ev := TakeThrownValue(); ev != UndefinedSingleton {
 		return ev
 	}
 	return nil
@@ -105,7 +105,7 @@ func newIteratorDriver(this Value) (*iteratorDriver, Value) {
 		return nil, NewTypeError("Iterator method: receiver must be an Object")
 	}
 	nextFn, found := this.GetProperty("next")
-	if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+	if ev := TakeThrownValue(); ev != UndefinedSingleton {
 		return nil, ev
 	}
 	if !found || !IsCallable(nextFn) {
@@ -117,7 +117,7 @@ func newIteratorDriver(this Value) (*iteratorDriver, Value) {
 // step 推进一步: 返回 (value, done, errVal)。
 func (d *iteratorDriver) step() (Value, bool, Value) {
 	r := CallFunction(d.nextFn, d.recv)
-	if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+	if ev := TakeThrownValue(); ev != UndefinedSingleton {
 		return UndefinedSingleton, true, ev
 	}
 	obj, ok := r.(*Object)
@@ -131,13 +131,13 @@ func (d *iteratorDriver) step() (Value, bool, Value) {
 	}
 	done := false
 	if dv, found := obj.GetProperty("done"); found {
-		if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+		if ev := TakeThrownValue(); ev != UndefinedSingleton {
 			return UndefinedSingleton, true, ev
 		}
 		if dv != nil && dv.IsTruthy() {
 			done = true
 		}
-	} else if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+	} else if ev := TakeThrownValue(); ev != UndefinedSingleton {
 		return UndefinedSingleton, true, ev
 	}
 	var v Value = UndefinedSingleton
@@ -146,13 +146,13 @@ func (d *iteratorDriver) step() (Value, bool, Value) {
 	// next-method-returns-throwing-value-done 族)。
 	if !done {
 		if vv, found := obj.GetProperty("value"); found {
-			if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+			if ev := TakeThrownValue(); ev != UndefinedSingleton {
 				return UndefinedSingleton, true, ev
 			}
 			if vv != nil {
 				v = vv
 			}
-		} else if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+		} else if ev := TakeThrownValue(); ev != UndefinedSingleton {
 			return UndefinedSingleton, true, ev
 		}
 	}
@@ -191,9 +191,11 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 			var innerNext func() (Value, bool)
 			var inner Value
 			closeOuter := func(errVal Value) Value {
-				if ev := CloseIterator(this); ev != nil {
-					return ev
-				}
+				// 规范 IteratorClose (7.4.11): completion 为 throw 时（这里是
+				// errVal）即便关闭底层时 return 访问器/方法自身抛错，也返回
+				// 原始 completion —— 关闭期错误丢弃，原异常胜出
+				// (mapper-throws-then-closing-iterator-also-throws 等)。
+				CloseIterator(this)
 				return errVal
 			}
 			var it *JSIterator
@@ -205,7 +207,7 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 					}
 					if inner != nil {
 						v, done := innerNext()
-						if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+						if ev := TakeThrownValue(); ev != UndefinedSingleton {
 							it.PendingErr = closeOuter(ev)
 							return UndefinedSingleton, true
 						}
@@ -231,7 +233,7 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 					switch name {
 					case "map":
 						r := CallFunction(fn, UndefinedSingleton, v, NewInt(int64(i)))
-						if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+						if ev := TakeThrownValue(); ev != UndefinedSingleton {
 							it.PendingErr = closeOuter(ev)
 							return UndefinedSingleton, true
 						}
@@ -242,7 +244,7 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 						return r, false
 					case "filter":
 						keep := CallFunction(fn, UndefinedSingleton, v, NewInt(int64(i)))
-						if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+						if ev := TakeThrownValue(); ev != UndefinedSingleton {
 							it.PendingErr = closeOuter(ev)
 							return UndefinedSingleton, true
 						}
@@ -252,7 +254,7 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 						}
 					case "flatMap":
 						r := CallFunction(fn, UndefinedSingleton, v)
-						if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+						if ev := TakeThrownValue(); ev != UndefinedSingleton {
 							it.PendingErr = closeOuter(ev)
 							return UndefinedSingleton, true
 						}
@@ -275,11 +277,17 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 			// flatMap 的 return 语义: 先关闭当前 inner (mapper 结果迭代器),
 			// 再关闭底层 —— 两层都要转发 (return-is-forwarded-to-mapper-result
 			// 与 return-is-forwarded-to-underlying-iterator 两族)。
-			it.ReturnHook = func() {
-				CloseIterator(this)
-				if inner != nil {
-					CloseIterator(inner)
+			it.ReturnHook = func() Value {
+				var firstErr Value
+				if ev := CloseIterator(this); ev != nil {
+					firstErr = ev
 				}
+				if inner != nil {
+					if ev := CloseIterator(inner); ev != nil && firstErr == nil {
+						firstErr = ev
+					}
+				}
+				return firstErr
 			}
 			return it
 		})
@@ -378,7 +386,7 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 				}
 				return v, done
 			}}
-			it.ReturnHook = func() { CloseIterator(this) }
+			it.ReturnHook = func() Value { return CloseIterator(this) }
 			return it
 		})
 
@@ -485,7 +493,7 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 					}
 				}
 			}}
-			it.ReturnHook = func() { CloseIterator(this) }
+			it.ReturnHook = func() Value { return CloseIterator(this) }
 			return it
 		})
 
@@ -644,7 +652,7 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 					continue
 				}
 				r := CallFunction(fn, UndefinedSingleton, acc, v, NewInt(int64(i)))
-				if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+				if ev := TakeThrownValue(); ev != UndefinedSingleton {
 					CloseIterator(this)
 					return ev
 				}

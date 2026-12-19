@@ -19,8 +19,9 @@ type JSIterator struct {
 	// ReturnHook 非 nil 时, return() 魔法方法在关闭自身前调用它 ——
 	// helper 派生迭代器借此把 return() 转发给底层迭代器
 	// (return-is-forwarded-to-underlying-iterator 族)。exhausted 置真后
-	// 不再转发 (return-is-not-forwarded-after-exhaustion)。
-	ReturnHook func()
+	// 不再转发 (return-is-not-forwarded-after-exhaustion)。返回非 nil 表示
+	// 关闭期间抛出的错误值（由 VM 还原原始抛值）。
+	ReturnHook func() Value
 	// exhausted 标记底层迭代器已走完 (此后 return() 不再转发)。
 	exhausted bool
 	// PendingErr 非 nil 时, 下一次 next() 返回它 (由 OP_CALL 的
@@ -90,7 +91,7 @@ func (it *JSIterator) GetProperty(name string) (Value, bool) {
 				it.PendingErr = nil
 				return err
 			}
-			if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+			if ev := TakeThrownValue(); ev != UndefinedSingleton {
 				return ev // 底层 next 抛错: 经 throwIfError 转为抛出
 			}
 			return NewIteratorResult(v, done)
@@ -111,8 +112,11 @@ func (it *JSIterator) GetProperty(name string) (Value, bool) {
 			// [[Done]] 槽置真后 return() 直接返回完成结果, 底层 return
 			// 只转发一次 (return-is-forwarded 族: 第二次调用必须保持 1)。
 			if it.ReturnHook != nil && !it.exhausted && !it.closed {
-				it.ReturnHook()
-				if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+				ev := it.ReturnHook()
+				// 关闭是否成功都要标记已关闭: 关闭抛错后再 next() 必须是
+				// 完成态、return() 不再转发 (return-is-not-forwarded-* 族)。
+				it.closed = true
+				if ev != nil {
 					return ev
 				}
 			}

@@ -342,7 +342,7 @@ func toF64E(v Value) (float64, Value) {
 	}
 	if vo, ok := v.GetProperty("valueOf"); ok && IsCallable(vo) {
 		r := CallFunction(vo, v)
-		if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+		if ev := TakeThrownValue(); ev != UndefinedSingleton {
 			return 0, ev
 		}
 		if err, isErr := r.(*Error); isErr {
@@ -355,7 +355,7 @@ func toF64E(v Value) (float64, Value) {
 	}
 	if ts, ok := v.GetProperty("toString"); ok && IsCallable(ts) {
 		r := CallFunction(ts, v)
-		if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+		if ev := TakeThrownValue(); ev != UndefinedSingleton {
 			return 0, ev
 		}
 		if err, isErr := r.(*Error); isErr {
@@ -2340,7 +2340,7 @@ func (t *TypedArray) SetElementValidated(f float64, v Value) {
 func Base64Decode(s string) ([]byte, bool) { return base64Decode(s) }
 
 // NewSyntaxError 创建 SyntaxError 值。
-func NewSyntaxError(msg string) *Error { return &Error{Name: "SyntaxError", Message: msg} }
+func NewSyntaxError(msg string) *Error { return NewErrorWithName("SyntaxError", msg) }
 
 // ===== DataView =====
 

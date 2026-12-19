@@ -26,6 +26,18 @@ func (vm *VM) consumeEvalMark(fn object.Value) {
 	if v, ok := vm.globals.Get("eval"); ok && v == fn {
 		thisVal, callerStrict := vm.callerEvalContext()
 		object.SetDirectEvalThis(thisVal, callerStrict)
+		// 命名函数表达式自引用绑定: 调用者帧闭包的 SelfSlot (非 -1) 即函数名
+		// 绑定所在槽。传给 eval 内建, 让严格直接 eval 对它的赋值抛 TypeError
+		// (此前 eval 看不到局部绑定, 按未声明赋值抛 ReferenceError)。
+		selfName, selfVal := "", object.Value(nil)
+		if frame := vm.currentFrame(); frame != nil && frame.Closure != nil &&
+			frame.Closure.Fn != nil && frame.Closure.Fn.SelfSlot >= 0 &&
+			frame.Closure.Fn.Name != "" && frame.Closure.Fn.SelfSlot < len(frame.Locals) {
+			if sv := frame.Locals[frame.Closure.Fn.SelfSlot]; sv != nil {
+				selfName, selfVal = frame.Closure.Fn.Name, sv
+			}
+		}
+		object.SetDirectEvalSelfBinding(selfName, selfVal)
 		// 直接 eval 的「调用方非简单形参列表」标志: 规范
 		// sec-evaldeclarationinstantiation 5.d.ii —— 调用方函数带非简单形参
 		// (默认值/rest/解构) 时, eval 代码 varNames 含 "arguments" 是

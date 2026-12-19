@@ -1323,16 +1323,24 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			} else if builtin, ok := fn.(*object.BuiltinFunction); ok {
 				// 仅对 RequiresNew 内建置位"经 new 调用"窗口, 供 Temporal
 				// 构造器区分 `new T(...)` 与普通调用 `T(...)` (后者须 TypeError)。
-				// 对普通内建 (Date/Map 等) 不置位, 避免影响其内部再调用。
+				// 但 pendingConstructTarget 必须保存/恢复: Promise 等构造器在
+				// new 窗口内同步执行用户 executor, 其中嵌套的 `new Error` 若
+				// 看到外层 Promise 的 pending target, Error 实例会被错误地挂上
+				// Promise.prototype (asyncTest 内 rejection/TypeError instanceof
+				// 失配)。非 RequiresNew 内建的 new 自身没有 new.target 语义,
+				// 调用期间置 nil, 结束后恢复外层窗口。
+				prevTarget := object.PendingConstructTarget()
 				if builtin.RequiresNew {
 					object.EnterConstructCall()
 					object.SetPendingConstructTarget(fn)
+				} else {
+					object.SetPendingConstructTarget(nil)
 				}
 				result := builtin.Fn(args...)
 				if builtin.RequiresNew {
 					object.LeaveConstructCall()
-					object.SetPendingConstructTarget(nil)
 				}
+				object.SetPendingConstructTarget(prevTarget)
 				if result == nil {
 					result = newObj
 				}
@@ -1347,8 +1355,9 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 					result = object.NewPrimitiveObject(prim, object.StringProto)
 				}
 				// 内建构造器返回 Error 对象时抛出异常 (如 new RegExp("[") → SyntaxError)
-				// ReturnIsValue 的构造器 (如 Error) 返回的 Error 是值，不抛出
-				if errObj, isErr := result.(*object.Error); isErr && !builtin.ReturnIsValue {
+				// ReturnIsValue 的构造器 (如 Error) 返回的 Error 是值，不抛出 ——
+				// 除非 ForceThrow 标记 (构造器内部突发错误经 throwFromCtor 上抛)。
+				if errObj, isErr := result.(*object.Error); isErr && (!builtin.ReturnIsValue || errObj.ForceThrow) {
 					// 回调桥把非 Error 抛出值包装成通用 Error 并挂在 Original 上
 					// (与 throwIfError 一致): 抛出时须还原原始值, 否则 catch 侧
 					// 拿不到用户抛出的 Test262Error/原语对象。

@@ -147,18 +147,17 @@ func shadowRealmStateOf(v object.Value) interface{} {
 	return object.LoadShadowRealmSlot(v)
 }
 
-// realmError 创建属于给定 realm 的错误: 把该 realm 的 TypeError/SyntaxError
-// 构造器写进实例自有 constructor 属性 (Error.GetProperty 优先读 Properties),
-// 使跨 realm 的 assert.throws(OtherTypeError, ...) 同一性成立。
+// realmError 创建属于给定 realm 的错误: 把实例 [[Prototype]] 指向该 realm
+// 对应构造器的 prototype (使跨 realm 的 assert.throws(OtherTypeError, ...)
+// 与 Object.getPrototypeOf 均成立)。
 func realmError(state interface{}, name, msg string) object.Value {
 	e := object.NewErrorWithName(name, msg)
 	if sr, ok := state.(*object.ShadowRealmState); ok && sr.Env != nil {
 		if env, ok := sr.Env.(*runtime.Environment); ok {
-			if ctor, found := env.Get(name); found {
-				if e.Properties == nil {
-					e.Properties = make(map[string]object.Value)
+			if ctor, found := env.Get(name); found && ctor != nil {
+				if pv, ok2 := ctor.GetProperty("prototype"); ok2 && object.IsObjectLike(pv) {
+					e.Proto = pv
 				}
-				e.Properties["constructor"] = ctor
 			}
 		}
 	}

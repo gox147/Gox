@@ -384,6 +384,71 @@ func jsValueToJSONIndent(v object.Value, currentIndent, indent string, replacerA
 			return "{\n" + strings.Join(parts, ",\n") + "\n" + currentIndent + "}", false, nil
 		}
 		return "{" + strings.Join(parts, ",") + "}", false, nil
+	case *object.Error:
+		// ES 对象模型: Error 实例按自有可枚举属性序列化 (fresh Error → "{}",
+		// 规范 JSON.stringify(new Error('msg')) === "{}"; stack 是原型访问器,
+		// 不在自有键之列)。
+		if seen[v] {
+			return "", true, nil
+		}
+		seen[v] = true
+		defer delete(seen, v)
+		childIndent := currentIndent + indent
+		var parts []string
+		keys := val.OwnKeys()
+		if len(replacerArr) > 0 {
+			want := map[string]bool{}
+			for _, k := range replacerArr {
+				want[k] = true
+			}
+			var filtered []string
+			for _, k := range keys {
+				if want[k] {
+					filtered = append(filtered, k)
+				}
+			}
+			keys = filtered
+		}
+		for _, k := range keys {
+			d, ok := val.OwnDescriptor(k)
+			if !ok || !d.Enumerable {
+				continue
+			}
+			pv := d.Value
+			if acc, isAcc := pv.(*object.Accessor); isAcc {
+				if acc.Getter == nil || !object.IsCallable(acc.Getter) {
+					pv = object.UndefinedSingleton
+				} else {
+					pv = object.CallFunction(acc.Getter, val)
+					if ev := callbackThrown(); ev != nil {
+						return "", false, ev
+					}
+				}
+			}
+			s, cyc, tv := jsValueToJSONIndent(pv, childIndent, indent, replacerArr, replacerFn, k, seen)
+			if cyc {
+				return "", true, nil
+			}
+			if tv != nil {
+				return "", false, tv
+			}
+			if s == "" {
+				continue
+			}
+			kJSON, _ := json.Marshal(k)
+			if indent != "" {
+				parts = append(parts, childIndent+string(kJSON)+": "+s)
+			} else {
+				parts = append(parts, string(kJSON)+":"+s)
+			}
+		}
+		if len(parts) == 0 {
+			return "{}", false, nil
+		}
+		if indent != "" {
+			return "{\n" + strings.Join(parts, ",\n") + "\n" + currentIndent + "}", false, nil
+		}
+		return "{" + strings.Join(parts, ",") + "}", false, nil
 	case *object.Closure, *object.BuiltinFunction, *object.CompiledFunction:
 		return "", false, nil
 	}
@@ -435,6 +500,34 @@ func jsValueToJSON(v object.Value) string {
 				continue
 			}
 			s := jsValueToJSON(propDesc.Value)
+			if s == "" {
+				continue
+			}
+			kJSON, _ := json.Marshal(k)
+			parts = append(parts, string(kJSON)+":"+s)
+		}
+		return "{" + strings.Join(parts, ",") + "}"
+	case *object.Error:
+		// 与 jsValueToJSONIndent 同口径: 仅序列化自有可枚举属性。
+		keys := val.EnumerableOwnKeys()
+		var parts []string
+		for _, k := range keys {
+			d, ok := val.OwnDescriptor(k)
+			if !ok || !d.Enumerable {
+				continue
+			}
+			pv := d.Value
+			if acc, isAcc := pv.(*object.Accessor); isAcc {
+				if acc.Getter == nil || !object.IsCallable(acc.Getter) {
+					pv = object.UndefinedSingleton
+				} else {
+					pv = object.CallFunction(acc.Getter, val)
+					if callbackThrown() != nil {
+						return ""
+					}
+				}
+			}
+			s := jsValueToJSON(pv)
 			if s == "" {
 				continue
 			}
