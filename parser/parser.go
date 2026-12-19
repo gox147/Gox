@@ -309,6 +309,14 @@ func (p *Parser) isBindingName() bool {
 	if p.awaitReservedInParams && p.curTokenIs(lexer.AWAIT) {
 		return false
 	}
+	// async 函数体 / 模块顶层 ([+Await]) 里 await 同样是保留字，不能作
+	// var/let/const/形参的绑定名。此前只靠 awaitReservedInParams 拦形参
+	// 窗口，函数体内 `var await` 被放行；普通 async 方法此前因解析早退
+	// 恰好没走到这里，私有 async 方法修通后必须补上这条，否则负向用例
+	// await-as-binding-identifier 会从「解析期 SyntaxError」掉成运行时失败。
+	if p.curTokenIs(lexer.AWAIT) && (p.allowAwait || p.module || p.moduleEE) {
+		return false
+	}
 	// yield 在 sloppy 非生成器代码里是合法绑定名 (var yield = 1 / function
 	// f(yield){} / for (var yield of xs); test262 generators 一族
 	// yield-identifier-non-strict.js)。生成器体 / 严格 / 模块里仍是保留字,
@@ -3349,6 +3357,12 @@ func (p *Parser) parseProperty() *ast.Property {
 		p.addError(fmt.Sprintf("unexpected token %s in object literal", p.curToken().Literal))
 		return nil
 	}
+	// 私有名只能出现在 class 体里；对象字面量的 PropertyDefinition 不以
+	// PrivateName 开头 (MethodDefinition 的 PrivateBoundNames 必须为空)。
+	if p.curTokenIs(lexer.PRIVATE_NAME) {
+		p.addError("SyntaxError: private names are not allowed in object literals")
+		return nil
+	}
 
 	// 生成器方法简写: *m() {} / *[expr]() {}
 	if p.curTokenIs(lexer.ASTERISK) {
@@ -3369,6 +3383,13 @@ func (p *Parser) parseProperty() *ast.Property {
 		if p.curTokenIs(lexer.ASTERISK) {
 			isGenerator = true
 			p.nextToken()
+		}
+		// `async #m(){}` / `async *#m(){}` 在对象字面量里是早错；此前靠
+		// asyncModifierAhead 不认 PRIVATE_NAME 误打误撞拦住，修通私有 async
+		// 方法后必须显式拦，否则负向用例会退化成运行时失败。
+		if p.curTokenIs(lexer.PRIVATE_NAME) {
+			p.addError("SyntaxError: private names are not allowed in object literals")
+			return nil
 		}
 	}
 
@@ -4020,14 +4041,18 @@ func isKeywordProperty(t lexer.TokenType) bool {
 	return false
 }
 
-// isPropertyNameToken 报告 token 类型能否作为 PropertyName 的首 token
-// (IdentifierName / StringLiteral / NumericLiteral)。用于 async 修饰符前瞻:
+// isPropertyNameToken 报告 token 类型能否作为 ClassElementName 的首 token
+// (PropertyName / PrivateName)。用于 async 修饰符前瞻:
 // `async async(){}` / `async 'x'(){}` 里第二个位置上的名字可以是任意
-// PropertyName, 不限于 IDENTIFIER (r81aQt)。
+// PropertyName, `async #method(){}` 的名字则是 PrivateName —— 两者都是
+// AsyncMethod 的合法 ClassElementName (r81aQt + ES2022 class-methods-private)。
+// 漏掉 PRIVATE_NAME 会让 `async #m(){}` 退化成字段 `async` 紧跟孤立私有名，
+// 报 "unexpected token PRIVATE_NAME after class field"，整族私有 async 方法全灭。
 func isPropertyNameToken(t lexer.TokenType) bool {
 	switch t {
 	case lexer.IDENTIFIER, lexer.STRING_LITERAL, lexer.INT_LITERAL,
-		lexer.FLOAT_LITERAL, lexer.BIGINT_LITERAL, lexer.ASYNC, lexer.AWAIT:
+		lexer.FLOAT_LITERAL, lexer.BIGINT_LITERAL, lexer.ASYNC, lexer.AWAIT,
+		lexer.PRIVATE_NAME:
 		return true
 	}
 	return isKeywordProperty(t)
