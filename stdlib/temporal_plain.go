@@ -615,13 +615,19 @@ func mergeDateTimeFields(dt object.ISODateTime, src object.Value, partial bool) 
 	if !ok {
 		return dt, false
 	}
-	if v, found := o.GetProperty("year"); found && v != object.UndefinedSingleton {
+	if v, found, perr := tgProp(o, "year"); perr != nil {
+		return dt, false
+	} else if found && v != object.UndefinedSingleton {
 		dt.Date.Year = int32(toFloat(v))
 	}
-	if v, found := o.GetProperty("month"); found && v != object.UndefinedSingleton {
+	if v, found, perr := tgProp(o, "month"); perr != nil {
+		return dt, false
+	} else if found && v != object.UndefinedSingleton {
 		dt.Date.Month = int32(toFloat(v))
 	}
-	if v, found := o.GetProperty("day"); found && v != object.UndefinedSingleton {
+	if v, found, perr := tgProp(o, "day"); perr != nil {
+		return dt, false
+	} else if found && v != object.UndefinedSingleton {
 		dt.Date.Day = int32(toFloat(v))
 	}
 	if merr := mergeTimeInto(&dt.Time, o); merr != nil {
@@ -641,7 +647,10 @@ func mergeTimeInto(t *object.ISOTime, o propBag) object.Value {
 	keys := []string{"hour", "microsecond", "millisecond", "minute", "nanosecond", "second"}
 	targets := []*int32{&t.Hour, &t.Microsecond, &t.Millisecond, &t.Minute, &t.Nanosecond, &t.Second}
 	for i, k := range keys {
-		v, found := o.GetProperty(k)
+		v, found, perr := tgProp(o, k)
+		if perr != nil {
+			return perr
+		}
 		if !found || v == object.UndefinedSingleton {
 			continue
 		}
@@ -662,7 +671,11 @@ func mergeTimeInto(t *object.ISOTime, o propBag) object.Value {
 // 的字段包入口; toZonedDateTime 等混合包 (timeZone+plainTime) 不得套用。
 func requireAnyTimeField(o propBag) object.Value {
 	for _, k := range []string{"hour", "microsecond", "millisecond", "minute", "nanosecond", "second"} {
-		if v, found := o.GetProperty(k); found && v != object.UndefinedSingleton {
+		v, found, perr := tgProp(o, k)
+		if perr != nil {
+			return perr
+		}
+		if found && v != object.UndefinedSingleton {
 			return nil
 		}
 	}

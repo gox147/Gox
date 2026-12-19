@@ -221,12 +221,19 @@ func setupTemporalPlainDate(temporal *object.Object, reg *object.RealmRegistry) 
 		case *object.Object, *object.Proxy:
 			bag := tzArg.(propBag)
 			// 属性包形式: { timeZone, plainTime?, hour?, minute?, ... }
-			tzv, found := bag.GetProperty("timeZone")
+			tzv, found, tzerr := tgProp(bag, "timeZone")
+			if tzerr != nil {
+				return tzerr
+			}
 			if !found || tzv == object.UndefinedSingleton {
 				return tgType("toZonedDateTime: missing timeZone property")
 			}
 			tzArg = tzv
-			if pt, found := bag.GetProperty("plainTime"); found && pt != object.UndefinedSingleton {
+			pt, foundPT, pterr := tgProp(bag, "plainTime")
+			if pterr != nil {
+				return pterr
+			}
+			if foundPT && pt != object.UndefinedSingleton {
 				ptv, perr := toPlainTimeValue(pt)
 				if perr != nil {
 					return perr
@@ -488,13 +495,19 @@ func mergeDateFields(base object.ISODate, src object.Value) (object.ISODate, boo
 	if !ok {
 		return base, false
 	}
-	if v, found := o.GetProperty("year"); found && v != object.UndefinedSingleton {
+	if v, found, perr := tgProp(o, "year"); perr != nil {
+		return base, false
+	} else if found && v != object.UndefinedSingleton {
 		base.Year = int32(toFloat(v))
 	}
-	if v, found := o.GetProperty("month"); found && v != object.UndefinedSingleton {
+	if v, found, perr := tgProp(o, "month"); perr != nil {
+		return base, false
+	} else if found && v != object.UndefinedSingleton {
 		base.Month = int32(toFloat(v))
 	}
-	if v, found := o.GetProperty("day"); found && v != object.UndefinedSingleton {
+	if v, found, perr := tgProp(o, "day"); perr != nil {
+		return base, false
+	} else if found && v != object.UndefinedSingleton {
 		base.Day = int32(toFloat(v))
 	}
 	if !object.IsValidISODate(base) {
@@ -659,7 +672,10 @@ func setupTemporalPlainTime(temporal *object.Object, reg *object.RealmRegistry) 
 		if _, ok := asPlainDate(args[0]); ok {
 			return tgType("toZonedDateTime requires an object with timeZone")
 		} else if o, ok := args[0].(*object.Object); ok {
-			tzv, found := o.GetProperty("timeZone")
+			tzv, found, tzerr := tgProp(o, "timeZone")
+			if tzerr != nil {
+				return tzerr
+			}
 			if !found {
 				return tgType("toZonedDateTime: missing timeZone")
 			}

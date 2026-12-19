@@ -858,7 +858,11 @@ func durationFromFieldsE(obj propBag) (*object.TemporalDuration, object.Value) {
 	// 规范按字母序读取字段 (days, hours, microseconds, ...)。
 	for _, k := range []string{"days", "hours", "microseconds", "milliseconds",
 		"minutes", "months", "nanoseconds", "seconds", "weeks", "years"} {
-		if v, found := obj.GetProperty(k); found && v != object.UndefinedSingleton {
+		v, found, perr := tgProp(obj, k)
+		if perr != nil {
+			return nil, perr
+		}
+		if found && v != object.UndefinedSingleton {
 			f, cerr := tgToNumber(v)
 			if cerr != nil {
 				return nil, cerr
@@ -921,6 +925,17 @@ func plainBagOf(v object.Value) (propBag, bool) {
 	return nil, false
 }
 
+// tgProp 从属性包读取字段, 并在 getter 经回调桥抛出时立即消费错误槽
+// (callbackThrown), 以第三返回值报告异常 (非 nil 即应上抛)。否则错误槽
+// 会滞留到之后任意两槽消费者, 在无关调用点被误当成新异常抛出。
+func tgProp(bag propBag, key string) (object.Value, bool, object.Value) {
+	v, found := bag.GetProperty(key)
+	if thrown := callbackThrown(); thrown != nil {
+		return nil, false, thrown
+	}
+	return v, found, nil
+}
+
 // toDurationValue 把任意值转成 Duration。
 // 支持 Duration 实例与 ISO Duration 字符串。
 func toDurationValue(v object.Value) (*object.TemporalDuration, bool) {
@@ -952,7 +967,11 @@ func durationFromFieldsObject(o object.Value) (*object.TemporalDuration, bool) {
 	fields := map[string]float64{}
 	for _, k := range []string{"years", "months", "weeks", "days",
 		"hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds"} {
-		if v, found := obj.GetProperty(k); found && v != object.UndefinedSingleton {
+		v, found, perr := tgProp(obj, k)
+		if perr != nil {
+			return nil, false
+		}
+		if found && v != object.UndefinedSingleton {
 			f := toFloat(v)
 			if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
 				return nil, false
@@ -1191,7 +1210,10 @@ func checkCalendarString(s string) object.Value {
 // 缺失/undefined → 无错; Calendar 实例 → 校验其 ID;
 // 非字符串 → TypeError; 非法/不支持 → RangeError。
 func checkCalendarProp(o propBag) object.Value {
-	v, found := o.GetProperty("calendar")
+	v, found, perr := tgProp(o, "calendar")
+	if perr != nil {
+		return perr
+	}
 	if !found || v == object.UndefinedSingleton {
 		return nil
 	}
@@ -1220,7 +1242,11 @@ func checkCalendarProp(o propBag) object.Value {
 // (它们是"类似 Temporal 对象"的标志，混进来一律 TypeError)。
 func rejectTemporalLikeObject(o propBag) object.Value {
 	for _, k := range []string{"calendar", "timeZone"} {
-		if v, found := o.GetProperty(k); found && v != object.UndefinedSingleton {
+		v, found, perr := tgProp(o, k)
+		if perr != nil {
+			return perr
+		}
+		if found && v != object.UndefinedSingleton {
 			if e, isErr := v.(*object.Error); isErr {
 				return e
 			}
@@ -1405,7 +1431,10 @@ func toIntTruncArg(v object.Value) (int32, object.Value) {
 
 // readIntField 读取整型字段: 缺失返回 ok=false; 非有限数按 spec 抛 RangeError。
 func readIntField(o propBag, key string) (int32, bool, object.Value) {
-	v, found := o.GetProperty(key)
+	v, found, perr := tgProp(o, key)
+	if perr != nil {
+		return 0, false, perr
+	}
 	if !found || v == object.UndefinedSingleton {
 		return 0, false, nil
 	}
@@ -1444,7 +1473,10 @@ func validateDateFieldsReject(r rawDateFields) object.Value {
 
 // readMonthField 读取 month (ToNumber + 整数校验)。
 func readMonthField(o propBag, r *rawDateFields) object.Value {
-	mv, hasM := o.GetProperty("month")
+	mv, hasM, perr := tgProp(o, "month")
+	if perr != nil {
+		return perr
+	}
 	if !hasM || mv == object.UndefinedSingleton {
 		return nil
 	}
@@ -1462,7 +1494,10 @@ func readMonthField(o propBag, r *rawDateFields) object.Value {
 // readMonthCodeField 读取 monthCode (仅 ToString；语法校验推迟到 regulate 阶段，
 // 保证 "缺 year TypeError" 先于 "monthCode 非法 RangeError" 等错误顺序)。
 func readMonthCodeField(o propBag, r *rawDateFields) object.Value {
-	mc, hasMC := o.GetProperty("monthCode")
+	mc, hasMC, perr := tgProp(o, "monthCode")
+	if perr != nil {
+		return perr
+	}
 	if !hasMC || mc == object.UndefinedSingleton {
 		return nil
 	}
@@ -1478,8 +1513,16 @@ func readMonthCodeField(o propBag, r *rawDateFields) object.Value {
 	}
 	if object.IsObjectLike(mc) {
 		if pb, ok := mc.(propBag); ok {
-			if tv, found := pb.GetProperty("toString"); found && object.IsCallable(tv) {
-				if pv := object.CallFunction(tv, mc); pv != nil {
+			tv, found, perr := tgProp(pb, "toString")
+			if perr != nil {
+				return perr
+			}
+			if found && object.IsCallable(tv) {
+				pv := object.CallFunction(tv, mc)
+				if thrown := callbackThrown(); thrown != nil {
+					return thrown
+				}
+				if pv != nil {
 					if sv, ok := pv.(*object.String); ok {
 						r.monthCodeStr, r.hasMonthCode = sv.Value, true
 						return nil
@@ -1644,14 +1687,22 @@ func readDateTimeFieldsCore(o propBag, skipLike bool) (rawDateTimeFields, object
 		}
 		// timeZone / offset: 规范在日期时间字段之后读取, 并对字符串做时区 ID
 		// 校验 (bare datetime、亚分钟偏移等非法串须 RangeError)。
-		if v, ok := o.GetProperty("timeZone"); ok && v != object.UndefinedSingleton {
+		tzv, okTZ, tzerr := tgProp(o, "timeZone")
+		if tzerr != nil {
+			return r, tzerr
+		}
+		if v := tzv; okTZ && v != object.UndefinedSingleton {
 			id, e := toTimeZoneIDE(v)
 			if e != nil {
 				return r, e
 			}
 			r.timeZone, r.hasTZ = id, true
 		}
-		if v, ok := o.GetProperty("offset"); ok && v != object.UndefinedSingleton {
+		offv, okOff, offerr := tgProp(o, "offset")
+		if offerr != nil {
+			return r, offerr
+		}
+		if v := offv; okOff && v != object.UndefinedSingleton {
 			s, isStr := v.(*object.String)
 			if !isStr {
 				return r, tgType("offset must be a string")
@@ -1904,7 +1955,11 @@ func toPlainTimeValue(v object.Value) (*object.TemporalPlainTime, object.Value) 
 		}
 		any := false
 		for _, k := range []string{"hour", "minute", "second", "millisecond", "microsecond", "nanosecond"} {
-			if pv, found := t.GetProperty(k); found && pv != object.UndefinedSingleton {
+			pv, found, perr := tgProp(t, k)
+			if perr != nil {
+				return nil, perr
+			}
+			if found && pv != object.UndefinedSingleton {
 				any = true
 				break
 			}
@@ -2043,10 +2098,20 @@ func toPlainMonthDayValue(v object.Value) (*object.TemporalPlainMonthDay, object
 		if ce := checkCalendarProp(t); ce != nil {
 			return nil, ce
 		}
-		mv, hasM := t.GetProperty("month")
-		dv, hasD := t.GetProperty("day")
+		mv, hasM, mgerr := tgProp(t, "month")
+		if mgerr != nil {
+			return nil, mgerr
+		}
+		dv, hasD, dgerr := tgProp(t, "day")
+		if dgerr != nil {
+			return nil, dgerr
+		}
+		mcv, okMC, mcErr := tgProp(t, "monthCode")
+		if mcErr != nil {
+			return nil, mcErr
+		}
 		m := int32(0)
-		if mc, ok := t.GetProperty("monthCode"); ok && mc != object.UndefinedSingleton {
+		if mc := mcv; okMC && mc != object.UndefinedSingleton {
 			s, ok2 := mc.(*object.String)
 			if !ok2 || len(s.Value) != 3 || s.Value[0] != 'M' {
 				return nil, tgRange("Invalid monthCode")
@@ -2113,7 +2178,9 @@ func toZonedDateTimeValue(v object.Value) (*object.TemporalZonedDateTime, object
 		default:
 			return nil, tgType("argument is not a ZonedDateTime")
 		}
-		if _, found := t.GetProperty("timeZone"); !found {
+		if _, found, perr := tgProp(t, "timeZone"); perr != nil {
+			return nil, perr
+		} else if !found {
 			return nil, tgType("argument is not a ZonedDateTime: missing timeZone")
 		}
 		raw, off, tz, rerr := readZDTFieldsRaw(t)
@@ -2339,7 +2406,10 @@ func toCalendarIDValue(v object.Value) (string, object.Value) {
 		if !ok {
 			return "", tgType("Invalid calendar value")
 		}
-		cv, _ := pb.GetProperty("calendar")
+		cv, _, perr := tgProp(pb, "calendar")
+		if perr != nil {
+			return "", perr
+		}
 		if cv == nil || cv == object.UndefinedSingleton {
 			return "", tgType("Invalid calendar value")
 		}

@@ -689,7 +689,11 @@ func readZDTFieldsPlain(o propBag) (rawDateTimeFields, object.Value) {
 		}
 	}
 	// offset: 必须存在但可为 undefined; 非字符串 → TypeError, 非法串 → RangeError。
-	if v, ok := o.GetProperty("offset"); ok && v != object.UndefinedSingleton {
+	ov, ok, offerr := tgProp(o, "offset")
+	if offerr != nil {
+		return r, offerr
+	}
+	if v := ov; ok && v != object.UndefinedSingleton {
 		if e, isErr := v.(*object.Error); isErr {
 			return r, e
 		}
@@ -954,7 +958,11 @@ func readZDTFieldsRaw(o propBag) (rawDateTimeFields, string, string, object.Valu
 	}
 	// offset (ToString + 校验)
 	off := ""
-	if ov, found := o.GetProperty("offset"); found && ov != object.UndefinedSingleton {
+	ov, found, offErr := tgProp(o, "offset")
+	if offErr != nil {
+		return r, "", "", offErr
+	}
+	if ov != nil && found && ov != object.UndefinedSingleton {
 		// 规范 (InterpretISODateTimeOffset 前的 ParseDateTimeUTCOffset):
 		// offset 必须是**字符串**; 非字符串一律 TypeError; 字符串必须符合
 		// UTCOffset 文法, 否则 RangeError。旧实现用 optionToString 把
@@ -991,7 +999,10 @@ func readZDTFieldsRaw(o propBag) (rawDateTimeFields, string, string, object.Valu
 // tzOfFieldsObject 由属性包提取 timeZone 字段。
 // 缺失时按规范使用宿主默认时区；这里退化为 UTC 以免依赖宿主环境配置。
 func tzOfFieldsObject(o propBag) (string, object.Value) {
-	v, found := o.GetProperty("timeZone")
+	v, found, perr := tgProp(o, "timeZone")
+	if perr != nil {
+		return "", perr
+	}
 	if !found || v == object.UndefinedSingleton {
 		return "UTC", nil
 	}
@@ -1000,7 +1011,10 @@ func tzOfFieldsObject(o propBag) (string, object.Value) {
 
 // offsetOfFieldsObject 由属性包提取 offset 字段 (可选)。
 func offsetOfFieldsObject(o propBag) (string, bool) {
-	v, found := o.GetProperty("offset")
+	v, found, perr := tgProp(o, "offset")
+	if perr != nil {
+		return "", false
+	}
 	if !found || v == object.UndefinedSingleton {
 		return "", false
 	}

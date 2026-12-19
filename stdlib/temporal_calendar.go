@@ -370,21 +370,33 @@ func setupTemporalCalendar(temporal *object.Object, reg *object.RealmRegistry) {
 		if !ok {
 			return tgType("monthDayFromFields: invalid fields")
 		}
-		mc, hasCode := o.GetProperty("monthCode")
+		mc, hasCode, mcerr := tgProp(o, "monthCode")
+		if mcerr != nil {
+			return mcerr
+		}
 		if hasCode && mc != object.UndefinedSingleton {
 			s, ok := mc.(*object.String)
 			if !ok || len(s.Value) != 3 || s.Value[0] != 'M' {
 				return tgRange("Invalid monthCode")
 			}
 			m := int32(s.Value[1]-'0')*10 + int32(s.Value[2]-'0')
-			dv, found := o.GetProperty("day")
+			dv, found, dgerr := tgProp(o, "day")
+			if dgerr != nil {
+				return dgerr
+			}
 			if !found {
 				return tgType("monthDayFromFields requires day")
 			}
 			return object.NewTemporalPlainMonthDay(m, int32(toFloat(dv)), 1972, object.DefaultCalendarID)
 		}
-		mv, okM := o.GetProperty("month")
-		dv, okD := o.GetProperty("day")
+		mv, okM, mverr := tgProp(o, "month")
+		if mverr != nil {
+			return mverr
+		}
+		dv, okD, dgerr := tgProp(o, "day")
+		if dgerr != nil {
+			return dgerr
+		}
 		if !okM || !okD {
 			return tgType("monthDayFromFields requires month and day")
 		}
@@ -547,7 +559,10 @@ func (r rawDateFields) regulateYM(overflow string) (int32, int32, object.Value) 
 
 // monthFromFields 读取 month / monthCode 并校验一致性，按 overflow 调节到 1..12。
 func monthFromFields(o propBag, overflow string) (int32, object.Value) {
-	mc, hasCode := o.GetProperty("monthCode")
+	mc, hasCode, mcerr := tgProp(o, "monthCode")
+	if mcerr != nil {
+		return 0, mcerr
+	}
 	code := int32(0)
 	if hasCode && mc != object.UndefinedSingleton {
 		if e, isErr := mc.(*object.Error); isErr {
@@ -563,7 +578,10 @@ func monthFromFields(o propBag, overflow string) (int32, object.Value) {
 		}
 		code = c
 	}
-	mv, hasMonth := o.GetProperty("month")
+	mv, hasMonth, mverr := tgProp(o, "month")
+	if mverr != nil {
+		return 0, mverr
+	}
 	if hasMonth && mv != object.UndefinedSingleton {
 		mf, merr2 := tgToNumber(mv)
 		if merr2 != nil {
@@ -889,7 +907,10 @@ func setupTemporalPlainYearMonth(temporal *object.Object, reg *object.RealmRegis
 			if !ok {
 				return tgType("toPlainDate requires an object")
 			}
-			dv, found := o.GetProperty("day")
+			dv, found, dgerr := tgProp(o, "day")
+			if dgerr != nil {
+				return dgerr
+			}
 			if !found || dv == object.UndefinedSingleton {
 				return tgType("day is required")
 			}
@@ -1051,7 +1072,11 @@ func yearMonthFieldsFromWith(t *object.TemporalPlainYearMonth, src object.Value)
 	// 必须出现, 否则 TypeError (argument-missing-fields 族)。
 	hasField := false
 	for _, k := range []string{"year", "month", "monthCode"} {
-		if v, found := o.GetProperty(k); found && v != object.UndefinedSingleton {
+		v, found, perr := tgProp(o, k)
+		if perr != nil {
+			return 0, 0, perr
+		}
+		if found && v != object.UndefinedSingleton {
 			hasField = true
 			break
 		}
@@ -1060,13 +1085,19 @@ func yearMonthFieldsFromWith(t *object.TemporalPlainYearMonth, src object.Value)
 		return 0, 0, tgType("no supported properties found")
 	}
 	y, m := t.Year(), t.Month()
-	if v, found := o.GetProperty("year"); found && v != object.UndefinedSingleton {
+	if v, found, perr := tgProp(o, "year"); perr != nil {
+		return 0, 0, perr
+	} else if found && v != object.UndefinedSingleton {
 		y = int32(toFloat(v))
 	}
-	if v, found := o.GetProperty("month"); found && v != object.UndefinedSingleton {
+	if v, found, perr := tgProp(o, "month"); perr != nil {
+		return 0, 0, perr
+	} else if found && v != object.UndefinedSingleton {
 		m = int32(toFloat(v))
 	}
-	if v, found := o.GetProperty("monthCode"); found && v != object.UndefinedSingleton {
+	if v, found, perr := tgProp(o, "monthCode"); perr != nil {
+		return 0, 0, perr
+	} else if found && v != object.UndefinedSingleton {
 		s, ok := v.(*object.String)
 		if !ok || len(s.Value) != 3 || s.Value[0] != 'M' {
 			return 0, 0, tgRange("Invalid monthCode")
@@ -1205,17 +1236,23 @@ func setupTemporalPlainMonthDay(temporal *object.Object, reg *object.RealmRegist
 			return e
 		}
 		m, d := t.Month(), t.Day()
-		if v, found := o.GetProperty("month"); found && v != object.UndefinedSingleton {
+		if v, found, perr := tgProp(o, "month"); perr != nil {
+			return perr
+		} else if found && v != object.UndefinedSingleton {
 			m = int32(toFloat(v))
 		}
-		if v, found := o.GetProperty("monthCode"); found && v != object.UndefinedSingleton {
+		if v, found, perr := tgProp(o, "monthCode"); perr != nil {
+			return perr
+		} else if found && v != object.UndefinedSingleton {
 			s, ok := v.(*object.String)
 			if !ok || len(s.Value) != 3 {
 				return tgRange("Invalid monthCode")
 			}
 			m = int32(s.Value[1]-'0')*10 + int32(s.Value[2]-'0')
 		}
-		if v, found := o.GetProperty("day"); found && v != object.UndefinedSingleton {
+		if v, found, perr := tgProp(o, "day"); perr != nil {
+			return perr
+		} else if found && v != object.UndefinedSingleton {
 			d = int32(toFloat(v))
 		}
 		if m < 1 || m > 12 || d < 1 || d > object.DaysInMonth(1972, m) {
@@ -1252,7 +1289,10 @@ func setupTemporalPlainMonthDay(temporal *object.Object, reg *object.RealmRegist
 			if !ok {
 				return tgType("toPlainDate requires an object")
 			}
-			yv, found := o.GetProperty("year")
+			yv, found, yerr := tgProp(o, "year")
+			if yerr != nil {
+				return yerr
+			}
 			if !found || yv == object.UndefinedSingleton {
 				return tgType("year is required")
 			}

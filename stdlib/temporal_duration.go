@@ -167,7 +167,10 @@ func setupTemporalDuration(temporal *object.Object, reg *object.RealmRegistry) {
 		vals := map[string]int64{}
 		any := false
 		for _, k := range names {
-			v, found := bag.GetProperty(k)
+			v, found, perr := tgProp(bag, k)
+			if perr != nil {
+				return perr
+			}
 			if !found || v == object.UndefinedSingleton {
 				continue
 			}
