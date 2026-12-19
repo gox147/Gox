@@ -207,6 +207,25 @@ main() {
     exit 1
   fi
 
+  # 护栏三：自最新 tag 起，发布分支上必须至少有一条"非版本号 bump"的代码提交。
+  # 2026-12-19 事故：本地 feat 提交未推送，本脚本仅通过 API 改远程 main.go 版本号
+  # 并打 tag，导致 v0.38.9 / v0.38.10 的 tag 与 Release 是空壳（不含任何实现代码）。
+  # 本护栏在改任何文件前拦截：宁可不发版，也绝不打空壳版。
+  local cmp_json code_commits
+  cmp_json=$(api "$API/repos/${REPO}/compare/${latest}...${RELEASE_BRANCH}" 2>/dev/null || true)
+  if [ -z "$cmp_json" ]; then
+    echo "::error::无法比较 ${latest}...${RELEASE_BRANCH}（GitHub API 异常），拒绝发版，请重跑。" >&2
+    exit 1
+  fi
+  code_commits=$(printf '%s' "$cmp_json" | jq -r '
+    [ .commits[]?.commit.message | split("\n")[0]
+      | select(startswith("chore(release):") | not) ] | length' 2>/dev/null || echo 0)
+  if [ "${code_commits:-0}" -lt 1 ]; then
+    echo "::error::自 ${latest} 以来 ${RELEASE_BRANCH} 上没有代码提交（只有版本号 bump）—— 拒绝发空壳版。请先推送 feat/fix 提交到 ${RELEASE_BRANCH} 再重跑。" >&2
+    exit 1
+  fi
+  echo "::notice::自 ${latest} 起 ${RELEASE_BRANCH} 上有 ${code_commits} 条代码提交，允许发版" >&2
+
   # ── ② 本仓 main.go ──
   msg="chore(release): 自动发版 v${new_ver}${NOTE:+ — ${NOTE}}"
   main_sha=$(api "$API/repos/${REPO}/contents/cmd/gox/main.go?ref=${RELEASE_BRANCH}" | jq -r '.sha')
