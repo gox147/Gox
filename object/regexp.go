@@ -344,8 +344,9 @@ func NewRegExp(pattern, flags string) (*RegExp, error) {
 		return nil, fmt.Errorf("SyntaxError: Invalid regular expression: %s: invalid flags", pattern)
 	}
 
-	// lookbehind 不可量词化早错误 (rvDg77 补充): (?<=…)? 等 .NET 会放行。
-	if err := checkLookbehindNotQuantifiable(pattern); err != nil {
+	// lookaround 不可量词化早错误 (rvDg77 补充, round4 泛化到 lookahead):
+	// (?<=…)? 等 .NET 会放行；u/v 标志下 (?=…)? 按规范也必须 SyntaxError。
+	if err := checkAssertionsNotQuantifiable(pattern, r.Unicode || r.UnicodeSets); err != nil {
 		return nil, fmt.Errorf("SyntaxError: Invalid regular expression: %s", pattern)
 	}
 

@@ -72,3 +72,69 @@ func TestScriptAliasCompletion(t *testing.T) {
 		})
 	}
 }
+
+// 持续攻坚 round4：lookahead (?=…) / (?!…) 走 regexp2 降级引擎。
+// RE2 原理性不支持 lookaround，此前 hasFallbackTrigger 把这两个引导符排除，
+// 令合法 lookahead 用例编译失败后直接 SyntaxError、从不降级。
+func TestLookaheadFallback(t *testing.T) {
+	tests := []struct {
+		pattern string
+		flags   string
+		input   string
+		want    bool
+	}{
+		{`(?=(a+))`, "", "aaa", true},
+		{`Java(?!Script)([A-Z]\w*)`, "", "JavaBanana", true},
+		{`Java(?!Script)([A-Z]\w*)`, "", "JavaScript", false},
+		{`q[ax-zb](?=\s+)`, "", "qa ", true},
+		{`q[ax-zb](?=\s+)`, "", "qax", false},
+		{`(?!a|b)|c`, "", "c", true},
+		{`(\.(?!com|org)|\/)`, "", "./x", true},
+		{`(?:(?=(abc)))a`, "", "abc", true},
+		{`[Jj]ava([Ss]cript)?(?=\:)`, "", "Java:", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.pattern+"/"+tt.input, func(t *testing.T) {
+			r, err := NewRegExp(tt.pattern, tt.flags)
+			if err != nil {
+				t.Fatalf("NewRegExp(%q,%q): %v", tt.pattern, tt.flags, err)
+			}
+			if r.Regexp2 == nil {
+				t.Fatalf("NewRegExp(%q) 未走 regexp2 降级引擎", tt.pattern)
+			}
+			m, _ := r.Regexp2.MatchString(tt.input)
+			if m != tt.want {
+				t.Errorf("/%s/%s on %q = %v, want %v", tt.pattern, tt.flags, tt.input, m, tt.want)
+			}
+		})
+	}
+}
+
+// round4：u/v 标志下 lookahead 不可量词化（QuantifiableAssertion 禁令），
+// 必须报 SyntaxError；非 u 下 Annex B 允许 (?=.)?。
+func TestLookaheadQuantifiableEarlyError(t *testing.T) {
+	invalid := []struct{ pat, flags string }{
+		{`.(?=.)?`, "u"}, {`.(?!.)?`, "u"},
+		{`.(?=.){2,3}`, "u"}, {`.(?!.){2,3}`, "u"},
+		{`(?=.)*`, "u"}, {`(?=.)+`, "u"}, {`(?=.){1,2}`, "u"},
+		{`(?=.)?`, "v"},
+	}
+	for _, tc := range invalid {
+		if _, err := NewRegExp(tc.pat, tc.flags); err == nil {
+			t.Errorf("NewRegExp(%q,%q) 应报 SyntaxError（lookahead 不可量词化），实际通过", tc.pat, tc.flags)
+		}
+	}
+	// 非 u 标志：Annex B 允许，不应被早错误拒绝
+	valid := []string{`(?=.)?`, `(?!.)*`, `a(?=b)?c`}
+	for _, pat := range valid {
+		if _, err := NewRegExp(pat, ""); err != nil {
+			t.Errorf("NewRegExp(%q,\"\") Annex B 下应允许，实际报错: %v", pat, err)
+		}
+	}
+	// lookbehind 任何标志下都不可量词化（回归保护）
+	for _, pat := range []string{`(?<=a)?`, `(?<!a){2}`} {
+		if _, err := NewRegExp(pat, ""); err == nil {
+			t.Errorf("NewRegExp(%q) lookbehind 量词化应报错", pat)
+		}
+	}
+}

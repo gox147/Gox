@@ -736,11 +736,18 @@ func hasFallbackTrigger(pattern string, r *RegExp) bool {
 		c := pattern[i]
 		if c != '\\' {
 			if c == '(' && i+1 < len(pattern) && pattern[i+1] == '?' {
-				// (?<= / (?<! / (?ims-ims:
+				// (?<= / (?<! / (?= / (?! / (?ims-ims:
 				if i+2 < len(pattern) {
 					switch {
 					case pattern[i+2] == '<' && i+3 < len(pattern) &&
 						(pattern[i+3] == '=' || pattern[i+3] == '!'):
+						return true
+					case pattern[i+2] == '=' || pattern[i+2] == '!':
+						// lookahead (?=…) / (?!…)：RE2 原理性不支持 lookaround，
+						// 一律编译失败；regexp2(.NET) 支持且语义与 JS 一致。
+						// 此前这两个引导符被排除在触发之外，导致合法 lookahead
+						// 用例在 RE2 编译失败后直接报 SyntaxError，从不降级
+						// （RegExp/prototype、buffer-boundaries、S15.10.2.8 族）。
 						return true
 					case pattern[i+2] != '<' && pattern[i+2] != '=' &&
 						pattern[i+2] != '!' && pattern[i+2] != ':' &&
@@ -795,17 +802,37 @@ func isModifierHeader(s string) bool {
 // (?<=…)? / (?<!…)* / (?<!…){2,3} 一律 SyntaxError（language/literals/regexp/
 // invalid-*-lookbehind 8 例）。.NET 对零宽断言跟量词更宽容，必须在两条引擎
 // 路径之前统一拦下。
-func checkLookbehindNotQuantifiable(pattern string) error {
+// checkAssertionsNotQuantifiable 校验 lookaround 断言不可被量词化：
+//   - lookbehind (?<=…)/(?<!…)：任何标志下都不可量词化（ES 规范 QuantifiableAssertion 禁配）。
+//   - lookahead  (?=…)/(?!…)：仅 u/v 标志下不可量词化；非 u 下 Annex B B.1.4
+//     允许 (?=.)? 这类形态。RE2 因不支持 lookaround 一律编译失败，此前"碰巧"
+//     报 SyntaxError 满足 negative 用例；lookahead 放行走 regexp2 后须由本
+//     校验显式挡住 u/v 下的量词化，否则会放过 u-invalid-*-lookahead 族。
+func checkAssertionsNotQuantifiable(pattern string, unicodeOrSets bool) error {
 	for i := 0; i < len(pattern); i++ {
-		if !strings.HasPrefix(pattern[i:], "(?<") || i+3 >= len(pattern) {
+		if pattern[i] == '\\' { // 跳过被转义的 (
+			i++
 			continue
 		}
-		if pattern[i+3] != '=' && pattern[i+3] != '!' {
+		if pattern[i] != '(' || i+2 >= len(pattern) || pattern[i+1] != '?' {
 			continue
 		}
-		// 从 lookbehind 头开始做括号配对（跳过转义与字符类）
+		var contentStart int
+		var kind string
+		switch {
+		case pattern[i+2] == '<' && i+3 < len(pattern) &&
+			(pattern[i+3] == '=' || pattern[i+3] == '!'):
+			contentStart = i + 4 // lookbehind: (?<=  / (?<!
+			kind = "lookbehind"
+		case unicodeOrSets && (pattern[i+2] == '=' || pattern[i+2] == '!'):
+			contentStart = i + 3 // lookahead: (?= / (?!，仅 u/v 标志禁量词
+			kind = "lookahead"
+		default:
+			continue
+		}
+		// 从断言头开始做括号配对（跳过转义与字符类）
 		depth := 1
-		j := i + 4
+		j := contentStart
 		for j < len(pattern) && depth > 0 {
 			c := pattern[j]
 			switch c {
@@ -835,9 +862,9 @@ func checkLookbehindNotQuantifiable(pattern string) error {
 					if j+1 < len(pattern) {
 						switch pattern[j+1] {
 						case '?', '*', '+':
-							return fmt.Errorf("lookbehind is not quantifiable")
+							return fmt.Errorf("%s is not quantifiable", kind)
 						case '{':
-							return fmt.Errorf("lookbehind is not quantifiable (range)")
+							return fmt.Errorf("%s is not quantifiable (range)", kind)
 						}
 					}
 					j = j + 1
