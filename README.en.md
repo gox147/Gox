@@ -93,7 +93,7 @@ back automatically (`docs/test262-*.json`):
 
 | Suite | Compliance | Scope |
 |---|---|---|
-| `language` | **87.5%** | Language semantics (statements / expressions / modules / functions / classes …), 20998 / 23987 |
+| `language` | **87.8%** | Language semantics (statements / expressions / modules / functions / classes …), 21060 / 23987 |
 | `built-ins` | **83.3%** | Built-in objects (`Array` / `String` / `Temporal` / `TypedArray` …), 19994 / 24008 |
 
 > The two suites have **different denominators and completely different composition**, so each

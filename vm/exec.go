@@ -1045,11 +1045,30 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 					continue
 				}
 			case *object.Closure:
-				if err := vm.callClosure(callee, args); err != nil {
-					if terr := vm.throwJSError(err); terr != nil {
-						return terr
+				// generator spread 调用: 与 OP_CALL 的 Closure 分支同辙 ——
+				// 不执行函数体, 返回 Generator 对象; 有形参前导段时先建前导帧。
+				// args 来自物化的 arguments 数组, 但生成器会长期持有, 仍拷出。
+				if callee.Fn != nil && callee.Fn.IsGenerator {
+					genArgs := make([]object.Value, len(args))
+					copy(genArgs, args)
+					args = genArgs
+					if genHasPrologue(callee.Fn) {
+						if err := vm.setupGenPrologueFrame(callee, args); err != nil {
+							if terr := vm.throwJSError(err); terr != nil {
+								return terr
+							}
+							continue
+						}
+					} else {
+						vm.stack.Push(object.NewGenerator(callee, args))
 					}
-					continue
+				} else {
+					if err := vm.callClosure(callee, args); err != nil {
+						if terr := vm.throwJSError(err); terr != nil {
+							return terr
+						}
+						continue
+					}
 				}
 			case *object.Proxy:
 				// spread 裸调用同 OP_CALL: proxy 不可调用先抛 TypeError (T5)。

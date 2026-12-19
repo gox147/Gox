@@ -596,11 +596,24 @@ func (c *Compiler) compileAsyncGeneratorSelf(name, selfName string, params []*as
 	protoIdx := c.constants.AddConstant(object.NewString("prototype"))
 	// 调用约定: fn 必须在栈顶。先压参数, 再 FUNCTION 创建 gen closure,
 	// CALL n 弹出 fn=genClosure + 参数 → 创建 Generator。
-	for _, slot := range paramSlots {
-		c.emitter.Emit(bytecode.OP_LOAD, uint16(slot)) // [param...]
+	//
+	// 无形参 async generator (如 async *method()) 被调用时可能传入多余实参,
+	// 其内层 generator 的 arguments.length 必须反映真实实参数。原实现只转发
+	// len(paramSlots)==0 个参数, 导致 arguments.length 恒为 0。此处改用
+	// 物化的 arguments 数组 + OP_CALL_SPREAD 把全部实参转发给内层 generator。
+	// 有形参时保留原路径: 形参槽已由 wrapper 前导段完成默认值/解构绑定,
+	// 若改转发原始 arguments, 内层前导段会重复求值默认值 (副作用执行两次)。
+	if len(paramSlots) == 0 {
+		c.emitter.Emit(bytecode.OP_LOAD, uint16(argumentsSlot)) // [argsArray]
+		c.emitter.Emit(bytecode.OP_FUNCTION, uint16(genIdx))    // [argsArray, genClosure]
+		c.emitter.Emit(bytecode.OP_CALL_SPREAD, 0)              // [genObj]
+	} else {
+		for _, slot := range paramSlots {
+			c.emitter.Emit(bytecode.OP_LOAD, uint16(slot)) // [param...]
+		}
+		c.emitter.Emit(bytecode.OP_FUNCTION, uint16(genIdx))      // [param..., genClosure]
+		c.emitter.Emit(bytecode.OP_CALL, uint16(len(paramSlots))) // [genObj]
 	}
-	c.emitter.Emit(bytecode.OP_FUNCTION, uint16(genIdx))      // [param..., genClosure]
-	c.emitter.Emit(bytecode.OP_CALL, uint16(len(paramSlots))) // [genObj]
 	// 把自己 (.prototype) 作为第 2 个实参传给 __async_generator:
 	// 实例的 [[Prototype]] 必须是本函数自己的 .prototype 对象 (惰性创建,
 	// [[Prototype]] = %AsyncGeneratorPrototype%), 而非直接是后者。
