@@ -169,9 +169,6 @@ func zipStepValue(r *zipIterRec) (object.Value, bool, object.Value) {
 		return nil, false, object.NewTypeError("Iterator.zip: next() returned a non-object")
 	}
 	doneV, _ := res.GetProperty("done")
-	if e, isErr := doneV.(*object.Error); isErr {
-		return nil, false, e
-	}
 	if errv := callbackThrown(); errv != nil {
 		return nil, false, errv
 	}
@@ -180,9 +177,6 @@ func zipStepValue(r *zipIterRec) (object.Value, bool, object.Value) {
 		return nil, true, nil
 	}
 	val, _ := res.GetProperty("value")
-	if e, isErr := val.(*object.Error); isErr {
-		return nil, false, e
-	}
 	if errv := callbackThrown(); errv != nil {
 		return nil, false, errv
 	}
@@ -211,9 +205,6 @@ func zipOptions(args []object.Value) (mode string, paddingOpt object.Value, errv
 		return
 	}
 	mv, _ := args[1].GetProperty("mode")
-	if e, isErr := mv.(*object.Error); isErr {
-		return "", nil, e
-	}
 	if errv := callbackThrown(); errv != nil {
 		return "", nil, errv
 	}
@@ -231,9 +222,6 @@ func zipOptions(args []object.Value) (mode string, paddingOpt object.Value, errv
 	}
 	if mode == "longest" {
 		pv, _ := args[1].GetProperty("padding")
-		if e, isErr := pv.(*object.Error); isErr {
-			return "", nil, e
-		}
 		if errv := callbackThrown(); errv != nil {
 			return "", nil, errv
 		}
@@ -279,10 +267,6 @@ func zipSetup(args []object.Value, keyed bool, keysOut *[]string) (string, []*zi
 				continue
 			}
 			val, _ := host.GetProperty(key)
-			if e, isErr := val.(*object.Error); isErr {
-				zipCloseAll(iters)
-				return "", nil, nil, e
-			}
 			if errv := callbackThrown(); errv != nil {
 				zipCloseAll(iters)
 				return "", nil, nil, errv
@@ -337,10 +321,6 @@ func zipSetup(args []object.Value, keyed bool, keysOut *[]string) (string, []*zi
 				// zipKeyed: padding 按键逐个 Get(paddingOption, key)
 				for _, key := range *keysOut {
 					pv, _ := paddingOpt.GetProperty(key)
-					if e, isErr := pv.(*object.Error); isErr {
-						zipCloseAll(append([]*zipIterRec{pIter}, iters...))
-						return "", nil, nil, e
-					}
 					if errv := callbackThrown(); errv != nil {
 						zipCloseAll(append([]*zipIterRec{pIter}, iters...))
 						return "", nil, nil, errv

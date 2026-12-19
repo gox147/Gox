@@ -361,20 +361,10 @@ func IteratorNextFrom(res Value) (func() (Value, bool), bool) {
 			if r == nil {
 				return UndefinedSingleton, true
 			}
-			if dv, dok := r.GetProperty("done"); dok {
-				if e, isErr := dv.(*Error); isErr {
-					SetCallbackErrorValue(e)
-					return UndefinedSingleton, true
-				}
-				if dv != nil && dv.IsTruthy() {
-					return UndefinedSingleton, true
-				}
+			if dv, dok := r.GetProperty("done"); dok && dv != nil && dv.IsTruthy() {
+				return UndefinedSingleton, true
 			}
 			if vv, vok := r.GetProperty("value"); vok {
-				if e, isErr := vv.(*Error); isErr {
-					SetCallbackErrorValue(e)
-					return UndefinedSingleton, true
-				}
 				if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
 					// value getter 抛错 (iter-get-iter-val-err 族): 同上,
 					// 异常完成 + 错误值留桥。

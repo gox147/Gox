@@ -340,11 +340,7 @@ func toF64E(v Value) (float64, Value) {
 	if _, ok := v.(*Symbol); ok {
 		return 0, NewTypeError("Cannot convert a Symbol value to a number")
 	}
-	vo, _ := v.GetProperty("valueOf")
-	if e, isErr := vo.(*Error); isErr {
-		return 0, e
-	}
-	if vo != nil && IsCallable(vo) {
+	if vo, ok := v.GetProperty("valueOf"); ok && IsCallable(vo) {
 		r := CallFunction(vo, v)
 		if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
 			return 0, ev
@@ -357,11 +353,7 @@ func toF64E(v Value) (float64, Value) {
 			return toF64Value(r), nil
 		}
 	}
-	ts, _ := v.GetProperty("toString")
-	if e, isErr := ts.(*Error); isErr {
-		return 0, e
-	}
-	if ts != nil && IsCallable(ts) {
+	if ts, ok := v.GetProperty("toString"); ok && IsCallable(ts) {
 		r := CallFunction(ts, v)
 		if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
 			return 0, ev
@@ -413,11 +405,7 @@ func toBigIntE(v Value) (Value, Value) {
 		return nil, NewTypeError("Cannot convert a Symbol value to a BigInt")
 	}
 	// 对象: 先 valueOf 再 toString。
-	vo, _ := v.GetProperty("valueOf")
-	if e, isErr := vo.(*Error); isErr {
-		return nil, e
-	}
-	if vo != nil && IsCallable(vo) {
+	if vo, ok := v.GetProperty("valueOf"); ok && IsCallable(vo) {
 		r := CallFunction(vo, v)
 		if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
 			return nil, ev
@@ -430,11 +418,7 @@ func toBigIntE(v Value) (Value, Value) {
 			return toBigIntE(r)
 		}
 	}
-	ts, _ := v.GetProperty("toString")
-	if e, isErr := ts.(*Error); isErr {
-		return nil, e
-	}
-	if ts != nil && IsCallable(ts) {
+	if ts, ok := v.GetProperty("toString"); ok && IsCallable(ts) {
 		r := CallFunction(ts, v)
 		if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
 			return nil, ev

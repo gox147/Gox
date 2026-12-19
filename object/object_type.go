@@ -217,15 +217,7 @@ func (o *Object) getProperty(name string, receiver Value) (Value, bool) {
 		// 访问器属性: 调用 getter (this = 初始接收者)
 		if acc, isAcc := desc.Value.(*Accessor); isAcc {
 			if acc.Getter != nil && IsCallable(acc.Getter) {
-				v := CallFunction(acc.Getter, receiver)
-				// getter 经回调桥抛出 (内建 getter 的 brand check 或 JS
-				// 闭包 getter 的 throw) 时, 桥把错误记在槽里、返回 undefined。
-				// 此路径没有 error 返回值, 必须把错误转回 Error 值供上层
-				// 传播 (Temporal 字段读取等约定返回 *Error 即异常)。
-				if ev := takeCallbackErrorAsValue(); ev != nil {
-					return ev, true
-				}
-				return v, true
+				return CallFunction(acc.Getter, receiver), true
 			}
 			return UndefinedSingleton, true
 		}

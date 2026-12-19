@@ -495,10 +495,6 @@ func promiseKeyed(this object.Value, args []object.Value, settled bool) object.V
 				continue
 			}
 			val, _ := obj.GetProperty(k)
-			if e, isErr := val.(*object.Error); isErr {
-				_ = cap.callReject(unwrapThrown(e))
-				return cap.result()
-			}
 			if thrown := callbackThrown(); thrown != nil {
 				_ = cap.callReject(unwrapThrown(thrown))
 				return cap.result()
@@ -512,10 +508,6 @@ func promiseKeyed(this object.Value, args []object.Value, settled bool) object.V
 				continue
 			}
 			val, _ := obj.GetSymbolProperty(sym)
-			if e, isErr := val.(*object.Error); isErr {
-				_ = cap.callReject(unwrapThrown(e))
-				return cap.result()
-			}
 			if thrown := callbackThrown(); thrown != nil {
 				_ = cap.callReject(unwrapThrown(thrown))
 				return cap.result()
@@ -537,10 +529,6 @@ func promiseKeyed(this object.Value, args []object.Value, settled bool) object.V
 		if hasStore && hasGet {
 			for _, k := range store.EnumerableOwnKeys() {
 				val, _ := getter.GetProperty(k)
-				if e, isErr := val.(*object.Error); isErr {
-					_ = cap.callReject(unwrapThrown(e))
-					return cap.result()
-				}
 				if thrown := callbackThrown(); thrown != nil {
 					_ = cap.callReject(unwrapThrown(thrown))
 					return cap.result()
@@ -682,9 +670,6 @@ func getPromiseResolve(ctor object.Value) (object.Value, object.Value) {
 		return nil, object.NewTypeError("Promise: this is not an object")
 	}
 	fn, _ := getter.GetProperty("resolve")
-	if e, isErr := fn.(*object.Error); isErr {
-		return nil, e
-	}
 	if cbErr := object.TakeCallbackError(); cbErr != nil {
 		// 规范 GetPromiseResolve: Get 异常原样传播 —— 抛出值身份必须保留
 		// (Test262Error 实例等非 Error 包装值同样原样上抛,
@@ -714,9 +699,6 @@ func promiseAttach(nextPromise, onF, onR object.Value) object.Value {
 		or, orOk := onR.(*object.BuiltinFunction)
 		if ofOk && orOk && currentPromiseProtoThen() != nil {
 			tv, _ := p.GetProperty("then")
-			if e, isErr := tv.(*object.Error); isErr && e != nil {
-				return e
-			}
 			if cbErr := object.TakeCallbackError(); cbErr != nil {
 				if thrown := object.TakeCallbackErrorValue(); thrown != object.UndefinedSingleton {
 					if e, isErr := thrown.(*object.Error); isErr && e != nil {
@@ -767,9 +749,6 @@ func promiseAttach(nextPromise, onF, onR object.Value) object.Value {
 		return object.NewTypeError("Promise: resolution is not an object")
 	}
 	thenFn, _ := getter.GetProperty("then")
-	if e, isErr := thenFn.(*object.Error); isErr && e != nil {
-		return e
-	}
 	if cbErr := object.TakeCallbackError(); cbErr != nil {
 		if thrown := object.TakeCallbackErrorValue(); thrown != object.UndefinedSingleton {
 			if e, isErr := thrown.(*object.Error); isErr && e != nil {
@@ -1173,9 +1152,6 @@ func setupPromiseProto(reg *object.RealmRegistry) *object.Object {
 		// 步骤 3: C = SpeciesConstructor(promise, %Promise%)
 		C := currentPromiseCtor()
 		ctorVal, _ := promise.GetProperty("constructor")
-		if e, isErr := ctorVal.(*object.Error); isErr && e != nil {
-			return e
-		}
 		if cbErr := object.TakeCallbackError(); cbErr != nil {
 			if thrown := object.TakeCallbackErrorValue(); thrown != object.UndefinedSingleton {
 				if e, isErr := thrown.(*object.Error); isErr && e != nil {
@@ -1304,9 +1280,6 @@ func setupPromiseProto(reg *object.RealmRegistry) *object.Object {
 			return thisTypeError("Promise", "finally", this)
 		}
 		thenVal, _ := getter.GetProperty("then")
-		if e, isErr := thenVal.(*object.Error); isErr {
-			return e
-		}
 		if cbErr := object.TakeCallbackError(); cbErr != nil {
 			// then getter 抛错 → 原样透传 (this-value-then-poisoned)
 			if thrown := object.TakeCallbackErrorValue(); thrown != object.UndefinedSingleton {

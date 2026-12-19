@@ -65,9 +65,6 @@ func CloseIterator(iter Value) Value {
 		return nil
 	}
 	ret, found := iter.GetProperty("return")
-	if e, isErr := ret.(*Error); isErr {
-		return e
-	}
 	if !found || !IsCallable(ret) {
 		if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
 			return ev
@@ -108,9 +105,6 @@ func newIteratorDriver(this Value) (*iteratorDriver, Value) {
 		return nil, NewTypeError("Iterator method: receiver must be an Object")
 	}
 	nextFn, found := this.GetProperty("next")
-	if e, isErr := nextFn.(*Error); isErr {
-		return nil, e
-	}
 	if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
 		return nil, ev
 	}
@@ -137,9 +131,6 @@ func (d *iteratorDriver) step() (Value, bool, Value) {
 	}
 	done := false
 	if dv, found := obj.GetProperty("done"); found {
-		if e, isErr := dv.(*Error); isErr {
-			return UndefinedSingleton, true, e
-		}
 		if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
 			return UndefinedSingleton, true, ev
 		}
@@ -155,9 +146,6 @@ func (d *iteratorDriver) step() (Value, bool, Value) {
 	// next-method-returns-throwing-value-done 族)。
 	if !done {
 		if vv, found := obj.GetProperty("value"); found {
-			if e, isErr := vv.(*Error); isErr {
-				return UndefinedSingleton, true, e
-			}
 			if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
 				return UndefinedSingleton, true, ev
 			}

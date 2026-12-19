@@ -1481,9 +1481,6 @@ func arraySpeciesCreate(l *arrayLike, length int64) (object.Value, object.Value)
 		return mk(), nil
 	}
 	c, _ := l.obj.GetProperty("constructor")
-	if e, isErr := c.(*object.Error); isErr {
-		return nil, e
-	}
 	if t := callbackThrown(); t != nil {
 		return nil, t
 	}
@@ -1995,9 +1992,6 @@ func (l *arrayLike) has(i int64) bool {
 		return l.arr.Has(arrayIndexKey(i))
 	}
 	v, ok := l.obj.GetProperty(arrayIndexKey(i))
-	if e, isErr := v.(*object.Error); isErr && l.err == nil {
-		l.err = e
-	}
 	if t := callbackThrown(); t != nil && l.err == nil {
 		l.err = t
 	}
@@ -2008,9 +2002,6 @@ func (l *arrayLike) has(i int64) bool {
 // getter 抛出的异常记入 l.err（首个），调用方须在每次 get 后检查并中止。
 func (l *arrayLike) get(i int64) object.Value {
 	v, ok := l.obj.GetProperty(arrayIndexKey(i))
-	if e, isErr := v.(*object.Error); isErr && l.err == nil {
-		l.err = e
-	}
 	if t := callbackThrown(); t != nil && l.err == nil {
 		l.err = t
 	}
@@ -2465,10 +2456,6 @@ func setupArrayGlobal() *object.BuiltinFunction {
 			}
 			var n int64
 			lv, hasLen := src.GetProperty("length")
-			if e, isErr := lv.(*object.Error); isErr {
-				result.Reject(e)
-				return result
-			}
 			if thrown := callbackThrown(); thrown != nil {
 				result.Reject(thrown)
 				return result
@@ -2495,10 +2482,6 @@ func setupArrayGlobal() *object.BuiltinFunction {
 			items = make([]object.Value, 0, n)
 			for i := int64(0); i < n; i++ {
 				v, _ := src.GetProperty(strconv.Itoa(int(i)))
-				if e, isErr := v.(*object.Error); isErr {
-					result.Reject(e)
-					return result
-				}
 				if thrown := callbackThrown(); thrown != nil {
 					result.Reject(thrown)
 					return result

@@ -297,15 +297,6 @@ func (p *Promise) Resolve(val Value) {
 	// allSettled 族) 对自定义 thenable 的观察全部失真。
 	if isThenableValue(val) {
 		thenV, _ := val.(interface{ GetProperty(string) (Value, bool) }).GetProperty("then")
-		if e, isErr := thenV.(*Error); isErr {
-			reason := Value(e)
-			if e.Original != nil {
-				reason = e.Original
-			}
-			p.mu.Unlock()
-			p.Reject(reason)
-			return
-		}
 		if cbErr := TakeCallbackError(); cbErr != nil {
 			p.mu.Unlock()
 			if v := TakeCallbackErrorValue(); v != nil {
@@ -363,10 +354,6 @@ func isThenableValue(val Value) bool {
 		return false
 	}
 	thenV, found := g.GetProperty("then")
-	if _, isErr := thenV.(*Error); isErr {
-		// getter 抛错也算 thenable (读取失败 → reject 路径), 由调用方处理
-		return true
-	}
 	if cbErr := TakeCallbackError(); cbErr != nil {
 		// getter 抛错也算 thenable (读取失败 → reject 路径), 由调用方处理
 		return true
