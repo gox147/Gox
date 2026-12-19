@@ -571,9 +571,16 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		}
 		// Reflect.construct 是规范意义上的 [[Construct]], 对 RequiresNew 内建
 		// (Temporal 构造器) 须视为"经 new 调用" —— 否则 tgCtorGuard 会误判。
+		// 同时把 new.target 写入构造窗口: 内建构造器 (DisposableStack 等) 依
+		// OrdinaryCreateFromConstructor(new.target, ...) 取新实例原型, 此前
+		// 只 EnterConstructCall 未置 target, 导致自定义 newTarget 的原型路径
+		// 一律回落到内建默认原型。保存旧值并在调用后恢复, 避免污染外层构造。
+		prevTarget := object.PendingConstructTarget()
 		object.EnterConstructCall()
+		object.SetPendingConstructTarget(newTarget)
 		result := object.CallFunction(callTarget, obj, ctorArgs...)
 		object.LeaveConstructCall()
+		object.SetPendingConstructTarget(prevTarget)
 		// 与 r6OWbQ 同口径: 优先回传**原始抛出值** (保住错误类型与 catch 侧
 		// === 语义), 并**同时消费值槽** —— 过去只消费错误槽, 残留的原值会
 		// 污染之后任意一次桥错误的抛出值 (rr1O8P)。

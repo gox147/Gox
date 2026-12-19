@@ -112,6 +112,10 @@ func setupGlobals(reg *object.RealmRegistry) *runtime.Environment {
 	// ===== Symbol =====
 	setupSymbolFunction(env, reg)
 
+	// ===== DisposableStack / AsyncDisposableStack (ES2023/24 显式资源管理) =====
+	// 依赖 Symbol.dispose / Symbol.asyncDispose 与 SuppressedError (均在上方注册)。
+	setupDisposables(env)
+
 	// ===== BigInt (Temporal 的前置依赖) =====
 	setupBigInt(env, reg)
 

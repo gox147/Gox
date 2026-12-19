@@ -81,6 +81,10 @@ type Object struct {
 	// 派生实例本身是普通 *Object, super() 返回的 Temporal 内建实例存于此,
 	// 供 asDuration/asInstant 等品牌检查读取 (规范内建方法忽略子类构造)。
 	temporalSlot Value
+	// disposableSlot 寄存派生类 (extends DisposableStack / AsyncDisposableStack)
+	// 实例的内部槽: 派生实例本身是普通 *Object, super() 返回的 DisposableStack
+	// 内建实例存于此, 供 move() 等品牌检查读取 (规范内建方法忽略子类构造)。
+	disposableSlot Value
 }
 
 func (o *Object) Type() ObjectType { return OBJECT_OBJ }
@@ -191,6 +195,13 @@ func (o *Object) GetProperty(name string) (Value, bool) {
 	// 沿原型链查找时保留原始接收者作为访问器 this (receiver)。
 	// 例如: 实例 c 上访问 proto 的 getter 时, this 必须是 c 而非 proto。
 	return o.getProperty(name, o)
+}
+
+// GetPropertyWithReceiver 以显式 receiver 沿原型链查找属性。
+// 供带内部槽的内建实例 (如 DisposableStack) 委托原型查找用: 它们自身不是
+// *Object, 但原型的 getter (如 disposed) 必须以该实例为 this 调用, 而非原型。
+func (o *Object) GetPropertyWithReceiver(name string, receiver Value) (Value, bool) {
+	return o.getProperty(name, receiver)
 }
 
 // getProperty 沿原型链查找属性。receiver 始终是属性访问的初始接收者,

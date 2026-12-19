@@ -48,6 +48,13 @@ func MatchBuiltinType(left, right Value) bool {
 			return e.Name == "SuppressedError"
 		}
 		return false
+	case "DisposableStack", "AsyncDisposableStack":
+		// explicit resource management 两个栈类型。精确按 async 品牌位匹配,
+		// 保证同步栈 instanceof AsyncDisposableStack 为 false。
+		if d, ok := left.(*DisposableStack); ok {
+			return (ctorName == "AsyncDisposableStack") == d.Async
+		}
+		return false
 	case "String":
 		return lt == STRING_OBJ
 	case "Number":

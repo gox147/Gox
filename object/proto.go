@@ -22,6 +22,11 @@ func ProtoOf(v Value) Value {
 		return t.GetProto()
 	case *Set:
 		return t.GetProto()
+	// DisposableStack / AsyncDisposableStack 实例的原型在类型注册表里
+	// (见 object.SetDisposableStackProto), 实现了 GetProto()。缺此分支时
+	// instanceof 与 move() 返回的新栈退化成名称匹配, 恒 false。
+	case *DisposableStack:
+		return t.GetProto()
 	// TypedArray 实例的原型在类型注册表里 (或派生类实例的 ProtoOverride),
 	// 见 object.SetTypedArrayProto / TypedArray.GetProto。缺此分支 instanceof
 	// 会退化成名称匹配, `x instanceof Uint8Array` 对派生类实例失准。

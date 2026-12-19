@@ -237,6 +237,29 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 				if f := vm.currentFrame(); f != nil {
 					f.This = re
 				}
+			} else if d, isDStack := result.(*object.DisposableStack); isDStack {
+				// class D extends DisposableStack/AsyncDisposableStack: super(...)
+				// 返回内建 DisposableStack 实例。规范要求派生实例仍是普通对象,
+				// 内部槽寄存于派生类 this (原型为 D.prototype), 使继承来的
+				// move()/dispose() 等内建方法可用 (asX 品牌检查读寄存槽)。
+				// 保留派生类 this, 把内建实例写进它的 disposableSlot。
+				target := thisVal
+				if f := vm.currentFrame(); f != nil {
+					target = f.This
+				}
+				if target != nil && object.StoreDisposableSlot(target, d) {
+					if nt, ok := vm.pendingNewTarget.(*object.Closure); ok {
+						if pv, found := nt.GetProperty("prototype"); found && pv != nil {
+							if o, ok := target.(*object.Object); ok {
+								o.Proto = pv
+							}
+						}
+					}
+					if f := vm.currentFrame(); f != nil {
+						f.This = target
+					}
+					result = target
+				}
 			} else if object.IsTemporalExotic(result) {
 				// class D extends Temporal.X: super(...) 返回 Temporal 内建实例。
 				// 规范里派生实例仍是普通带内部槽的对象, 其内部槽寄存在派生类
