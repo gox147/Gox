@@ -48,9 +48,12 @@ fi
 API="https://api.github.com"
 H_AUTH="Authorization: Bearer $TOKEN"
 H_ACCEPT="Accept: application/vnd.github+json"
-api() { curl -sf -H "$H_AUTH" -H "$H_ACCEPT" "$@"; }
+# 仓库于 2026 年从 14752222/Gox 改名为 gox147/Gox —— GitHub API 对旧路径返回
+# 301 Moved Permanently。curl 默认不跟随重定向, 于是 -sf 把 301 的 JSON 错误体
+# 当成成功返回, jq 解析不到 tag, 发版被"解析失败"护栏拒绝。加 -L 跟随重定向。
+api() { curl -sfL -H "$H_AUTH" -H "$H_ACCEPT" "$@"; }
 # api_code：不抛错版本，只回 HTTP 状态码 —— 给 tag_exists 判 404 用
-api_code() { curl -s -o /dev/null -w '%{http_code}' -H "$H_AUTH" -H "$H_ACCEPT" "$@"; }
+api_code() { curl -sL -o /dev/null -w '%{http_code}' -H "$H_AUTH" -H "$H_ACCEPT" "$@"; }
 
 NOTE=""
 while [ $# -gt 0 ]; do
