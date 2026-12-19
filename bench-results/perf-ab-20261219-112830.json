@@ -1,0 +1,72 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-19T11:28:30Z",
+  "label": "round10: Atomics 全局注册后启动成本",
+  "bench": "SetupGlobals",
+  "benchtime": "50x",
+  "runs": 8,
+  "base": {
+    "rev": "origin/main",
+    "commit": "a092802",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "91bd76e",
+    "dirty": true
+  },
+  "ns_per_op": {
+    "base_median": 170439.5,
+    "candidate_median": 170087.0,
+    "gain_pct": 0.2068182551579886
+  },
+  "b_per_op": {
+    "base_median": 234854.0,
+    "candidate_median": 239162.5
+  },
+  "allocs_per_op": {
+    "base_median": 1672.0,
+    "candidate_median": 1706.0
+  },
+  "rounds_candidate_faster": 5,
+  "rounds_counted": 8,
+  "outlier": "keep",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      182088.0,
+      160226.0,
+      175391.0,
+      180038.0,
+      168120.0,
+      159163.0,
+      172759.0,
+      161205.0
+    ],
+    "candidate": [
+      179963.0,
+      172445.0,
+      164389.0,
+      167748.0,
+      170165.0,
+      152776.0,
+      170009.0,
+      176454.0
+    ]
+  }
+}

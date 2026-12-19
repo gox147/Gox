@@ -1,0 +1,66 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-19T11:29:46Z",
+  "label": "round10: A/A 噪声底 | A/A 对照 (两侧同 rev=HEAD)",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 6,
+  "base": {
+    "rev": "HEAD",
+    "commit": "91bd76e",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "91bd76e",
+    "dirty": false
+  },
+  "ns_per_op": {
+    "base_median": 138647440.0,
+    "candidate_median": 132146690.0,
+    "gain_pct": 4.688690970421091
+  },
+  "b_per_op": {
+    "base_median": 10727127.5,
+    "candidate_median": 10727108.0
+  },
+  "allocs_per_op": {
+    "base_median": 402840.0,
+    "candidate_median": 402840.0
+  },
+  "rounds_candidate_faster": 6,
+  "rounds_counted": 6,
+  "outlier": "keep",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "threshold_pct": 0.0,
+  "verdict": "pass",
+  "samples": {
+    "base": [
+      139212914.0,
+      140610888.0,
+      139871750.0,
+      137706032.0,
+      138066075.0,
+      138081966.0
+    ],
+    "candidate": [
+      133286298.0,
+      132250867.0,
+      135838906.0,
+      131746961.0,
+      131462334.0,
+      132042513.0
+    ]
+  }
+}

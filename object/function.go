@@ -553,6 +553,7 @@ var nonConstructableBuiltins = map[string]bool{
 	"localeCompare": true, "log": true, "log10": true, "log1p": true,
 	"log2": true, "max": true, "min": true, "move": true, "next": true,
 	"notify": true, "now": true, "of": true, "or": true, "ownKeys": true,
+	"wait": true, "waitAsync": true,
 	"parse": true, "parseFloat": true, "parseInt": true, "pause": true,
 	"plainDateTimeISO": true, "pow": true, "preventExtensions": true,
 	"race": true, "random": true, "raw": true, "rawJSON": true,

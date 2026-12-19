@@ -70,6 +70,9 @@ type ArrayBuffer struct {
 	// sliceToImmutable 的结果): 分离操作 (transfer 系列) 与一切写入
 	// (TypedArray 元素写 / DataView set / resize) 必须抛 TypeError。
 	Immutable bool
+	// Shared 标记该 buffer 由 SharedArrayBuffer 构造 (Gox 单线程下与
+	// ArrayBuffer 同构, 但规范 Wait/Notify 要求 SharedArrayBuffer)。
+	Shared bool
 }
 
 func (b *ArrayBuffer) Type() ObjectType { return OBJECT_OBJ }
@@ -170,6 +173,13 @@ func (b *ArrayBuffer) GetProperty(name string) (Value, bool) {
 
 func NewArrayBuffer(n int) *ArrayBuffer {
 	return &ArrayBuffer{Data: make([]byte, n), MaxByteLength: -1}
+}
+
+// NewSharedArrayBuffer 创建 SharedArrayBuffer 的后备 buffer。Gox 单线程下
+// 与 ArrayBuffer 同构, 仅以 Shared 标记区分, 供 Atomics.wait/notify 的
+// ValidateSharedIntegerTypedArray 校验。
+func NewSharedArrayBuffer(n int) *ArrayBuffer {
+	return &ArrayBuffer{Data: make([]byte, n), MaxByteLength: -1, Shared: true}
 }
 
 // NewResizableArrayBuffer 创建 resizable ArrayBuffer (初始 n 字节, 上限 max 字节)。

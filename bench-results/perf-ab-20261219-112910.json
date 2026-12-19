@@ -1,0 +1,72 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-19T11:29:10Z",
+  "label": "round10: Atomics 簇改动后算力无回归",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 8,
+  "base": {
+    "rev": "origin/main",
+    "commit": "a092802",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "91bd76e",
+    "dirty": true
+  },
+  "ns_per_op": {
+    "base_median": 133051607.0,
+    "candidate_median": 140932977.5,
+    "gain_pct": -5.923544012512378
+  },
+  "b_per_op": {
+    "base_median": 10727106.0,
+    "candidate_median": 10731414.0
+  },
+  "allocs_per_op": {
+    "base_median": 402840.0,
+    "candidate_median": 402874.0
+  },
+  "rounds_candidate_faster": 0,
+  "rounds_counted": 8,
+  "outlier": "keep",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      134142541.0,
+      132942984.0,
+      135308042.0,
+      132458330.0,
+      131767599.0,
+      133160230.0,
+      133569691.0,
+      131993583.0
+    ],
+    "candidate": [
+      143052676.0,
+      141325652.0,
+      144250688.0,
+      139289036.0,
+      140402347.0,
+      139930998.0,
+      142519124.0,
+      140540303.0
+    ]
+  }
+}

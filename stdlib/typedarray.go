@@ -246,7 +246,7 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 			}
 			n = int(f)
 		}
-		return object.NewArrayBuffer(n)
+		return object.NewSharedArrayBuffer(n)
 	})
 	setCtorPrototype(sabFn, abProto)
 	env.Declare("SharedArrayBuffer", sabFn, false)

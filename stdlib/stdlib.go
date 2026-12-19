@@ -159,6 +159,9 @@ func setupGlobals(reg *object.RealmRegistry) *runtime.Environment {
 	// ===== TypedArray / ArrayBuffer / DataView =====
 	setupTypedArrays(env, reg)
 
+	// ===== Atomics (同步整数原子方法; 依赖 TypedArray 家族) =====
+	setupAtomics(env, reg)
+
 	// ===== 全局函数 =====
 	setupGlobalFunctions(env, reg)
 
