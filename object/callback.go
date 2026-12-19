@@ -181,6 +181,31 @@ func TakeThrownValue() Value {
 	return w
 }
 
+// takeCallbackErrorAsValue 把最近一次 CallFunction 的错误槽还原为可传播的
+// 错误值 (无错误返回 nil): 抛出 *Error 原样返回; 其他抛出值包一层 Error 并
+// 将原始值挂 Original (VM 抛出时还原)。调用即清空双槽。
+//
+// 用于 Go 侧 GetProperty 的访问器调用: 该路径没有 error 返回值, stdlib 的
+// 属性读取 (如 Temporal 字段 getter 的 brand check) 约定以「返回 *Error 值」
+// 作为异常传递 —— 把桥上报的异常转回 Error 值, 既保持既有约定, 又不会把
+// 错误留在槽里泄漏到后续不相干调用。
+func takeCallbackErrorAsValue() Value {
+	err := TakeCallbackError()
+	if err == nil {
+		return nil
+	}
+	v := TakeCallbackErrorValue()
+	if e, isErr := v.(*Error); isErr {
+		return e
+	}
+	if v == nil || v == UndefinedSingleton {
+		return NewErrorWithName("Error", err.Error())
+	}
+	w := NewErrorWithName("Error", err.Error())
+	w.Original = v
+	return w
+}
+
 // TakeCallbackErrorValue 取出并清除原始抛出值。
 // 返回 undefined 表示没有记录。
 func TakeCallbackErrorValue() Value {

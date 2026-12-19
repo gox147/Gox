@@ -123,13 +123,13 @@ func setupSymbolFunction(env *runtime.Environment, reg *object.RealmRegistry) {
 	// Symbol.prototype.toString / valueOf (ES2024 20.4.3.3 / 20.4.3.4)。
 	// toString 同时是 Symbol 原始值经隐式装箱取到的方法。
 	symbolProto.SetBuiltinProperty("toString", object.NewBuiltinMethod("toString", func(this object.Value, args ...object.Value) object.Value {
-		if sym, ok := this.(*object.Symbol); ok {
+		if sym, ok := thisSymbolValue(this); ok {
 			return object.NewString(sym.Inspect())
 		}
 		return object.NewTypeError("Symbol.prototype.toString requires that 'this' be a Symbol")
 	}))
 	symbolProto.SetBuiltinProperty("valueOf", object.NewBuiltinMethod("valueOf", func(this object.Value, args ...object.Value) object.Value {
-		if sym, ok := this.(*object.Symbol); ok {
+		if sym, ok := thisSymbolValue(this); ok {
 			return sym
 		}
 		return object.NewTypeError("Symbol.prototype.valueOf requires that 'this' be a Symbol")
@@ -139,4 +139,18 @@ func setupSymbolFunction(env *runtime.Environment, reg *object.RealmRegistry) {
 	setRealmSymbolProto(reg, symbolProto)
 
 	env.Declare("Symbol", symbolFn, false)
+}
+
+// thisSymbolValue 实现规范 thisSymbolValue(value): 接受 Symbol 原始值或
+// Symbol 包装对象 (Object(Symbol())), 其余返回 false。
+func thisSymbolValue(v object.Value) (*object.Symbol, bool) {
+	if s, ok := v.(*object.Symbol); ok {
+		return s, true
+	}
+	if w, ok := v.(*object.PrimitiveObject); ok {
+		if s, ok := w.Primitive.(*object.Symbol); ok {
+			return s, true
+		}
+	}
+	return nil, false
 }

@@ -83,6 +83,10 @@ type Error struct {
 	// 非 Error 值 (Test262Error 实例、字符串等) 经内建方法中转时,
 	// instanceof / catch 语义必须看到原始值。
 	Original Value
+	// ForceThrow 标记: 即便返回该 Error 的内建函数带 ReturnIsValue
+	// (返回值按普通值处理, 如 Function.prototype.apply), 这个 Error 仍是
+	// 抛出信号 —— 供 apply 把「取实参时桥上报的异常」上抛给 VM。
+	ForceThrow bool
 }
 
 func (e *Error) Type() ObjectType { return ERROR_OBJ }

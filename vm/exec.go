@@ -840,7 +840,7 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				if result == nil {
 					result = object.UndefinedSingleton
 				}
-				if thrown, err := vm.throwIfError(result, false); thrown {
+				if thrown, err := vm.throwIfError(result, callee.ReturnIsValue); thrown {
 					if err != nil {
 						return err
 					}
@@ -1031,7 +1031,7 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				if result == nil {
 					result = object.UndefinedSingleton
 				}
-				if thrown, err := vm.throwIfError(result, false); thrown {
+				if thrown, err := vm.throwIfError(result, callee.ReturnIsValue); thrown {
 					if err != nil {
 						return err
 					}
@@ -1349,8 +1349,15 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				// 内建构造器返回 Error 对象时抛出异常 (如 new RegExp("[") → SyntaxError)
 				// ReturnIsValue 的构造器 (如 Error) 返回的 Error 是值，不抛出
 				if errObj, isErr := result.(*object.Error); isErr && !builtin.ReturnIsValue {
-					if !vm.handleThrow(errObj) {
-						return &ThrowError{Value: errObj}
+					// 回调桥把非 Error 抛出值包装成通用 Error 并挂在 Original 上
+					// (与 throwIfError 一致): 抛出时须还原原始值, 否则 catch 侧
+					// 拿不到用户抛出的 Test262Error/原语对象。
+					var thrownVal object.Value = errObj
+					if errObj.Original != nil {
+						thrownVal = errObj.Original
+					}
+					if !vm.handleThrow(thrownVal) {
+						return &ThrowError{Value: thrownVal}
 					}
 					continue
 				}

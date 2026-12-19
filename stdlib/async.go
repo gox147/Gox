@@ -688,6 +688,9 @@ func agFinish(g *object.AsyncGenerator, req *object.AsyncGenRequest) {
 func agPromiseResolve(x object.Value) (object.Value, bool, object.Value) {
 	if p, ok := x.(*object.Promise); ok {
 		ctor, _ := p.GetProperty("constructor")
+		if e, isErr := ctor.(*object.Error); isErr {
+			return nil, false, e
+		}
 		// getter 抛错: 取走原始抛出值 (与 CallPromiseHandler / agAwait 同款
 		// 错误桥纪律 —— 保真 throw x 的 x 本身, 而不是 Go 错误字符串)。
 		if cbErr := object.TakeCallbackError(); cbErr != nil {

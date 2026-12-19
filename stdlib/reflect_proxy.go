@@ -461,7 +461,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 	}))
 
 	// Reflect.apply(fn, thisArg, argsArray) — 以 thisArg 调用 fn
-	reflectObj.SetBuiltinProperty("apply", object.NewBuiltin("apply", func(args ...object.Value) object.Value {
+	reflApply := object.NewBuiltin("apply", func(args ...object.Value) object.Value {
 		if len(args) < 1 {
 			return object.UndefinedSingleton
 		}
@@ -477,7 +477,10 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			}
 		}
 		return object.CallFunction(fn, thisArg, callArgs...)
-	}))
+	})
+	// 目标可合法返回 Error 对象 (如 Reflect.apply(Error, undefined, ['x']))
+	reflApply.ReturnIsValue = true
+	reflectObj.SetBuiltinProperty("apply", reflApply)
 
 	// Reflect.construct(target, argsArray[, newTarget]) — 以构造方式调用
 	reflectObj.SetBuiltinProperty("construct", object.NewBuiltin("construct", func(args ...object.Value) object.Value {

@@ -143,7 +143,11 @@ func ordinaryToPrimitiveString(obj *object.Object) (object.Value, object.Value) 
 		return r, nil
 	}
 	for _, name := range []string{"toString", "valueOf"} {
-		if m, ok := obj.GetProperty(name); ok && object.IsCallable(m) {
+		m, _ := obj.GetProperty(name)
+		if e, isErr := m.(*object.Error); isErr {
+			return nil, e
+		}
+		if m != nil && object.IsCallable(m) {
 			r := object.CallFunction(m, obj)
 			if thr := callbackThrown(); thr != nil {
 				return nil, thr

@@ -34,7 +34,7 @@ import (
 func funcProtoLookup(_ Value, name string) (Value, bool) {
 	switch name {
 	case "call":
-		return NewBuiltinMethod("call", func(this Value, args ...Value) Value {
+		m := NewBuiltinMethod("call", func(this Value, args ...Value) Value {
 			thisArg := args0OrUndefined(args)
 			var rest []Value
 			if len(args) > 1 {
@@ -43,9 +43,11 @@ func funcProtoLookup(_ Value, name string) (Value, bool) {
 				rest = []Value{}
 			}
 			return CallFunction(this, thisArg, rest...)
-		}), true
+		})
+		m.ReturnIsValue = true
+		return m, true
 	case "apply":
-		return NewBuiltinMethod("apply", func(this Value, args ...Value) Value {
+		m := NewBuiltinMethod("apply", func(this Value, args ...Value) Value {
 			thisArg := args0OrUndefined(args)
 			callArgs := []Value{}
 			if len(args) > 1 {
@@ -60,15 +62,22 @@ func funcProtoLookup(_ Value, name string) (Value, bool) {
 						// (get-length-abrupt): 必须原样重抛。若只返回空列表继续
 						// 执行, 回调桥值槽里的原始抛出值会滞留, 泄漏到后续任意
 						// 两槽消费者 (rFXXbq: 同分片跨用例污染根因)。
+						// apply 带 ReturnIsValue (目标可合法返回 Error 值),
+						// 故给 Error 打 ForceThrow 标记: 它是抛出信号而非返回值。
+						if e, ok := thrown.(*Error); ok {
+							e.ForceThrow = true
+						}
 						return thrown
 					}
 					callArgs = ca
 				}
 			}
 			return CallFunction(this, thisArg, callArgs...)
-		}), true
+		})
+		m.ReturnIsValue = true
+		return m, true
 	case "bind":
-		return NewBuiltinMethod("bind", func(this Value, args ...Value) Value {
+		m := NewBuiltinMethod("bind", func(this Value, args ...Value) Value {
 			thisArg := args0OrUndefined(args)
 			var pre []Value
 			if len(args) > 1 {
@@ -105,7 +114,9 @@ func funcProtoLookup(_ Value, name string) (Value, bool) {
 				}
 			}
 			return bound
-		}), true
+		})
+		m.ReturnIsValue = true
+		return m, true
 	case "toString":
 		return NewBuiltinMethod("toString", func(this Value, args ...Value) Value {
 			// 规范 Function.prototype.toString (rFXXbq batch24):
@@ -199,6 +210,9 @@ func arrayLikeArgs(v Value) ([]Value, Value) {
 	if ev := rethrowFromBridge(); ev != nil {
 		return nil, ev
 	}
+	if e, isErr := lv.(*Error); isErr {
+		return nil, e
+	}
 	if !ok {
 		return []Value{}, nil
 	}
@@ -213,6 +227,9 @@ func arrayLikeArgs(v Value) ([]Value, Value) {
 	args := make([]Value, length)
 	for i := 0; i < length; i++ {
 		if ev, found := v.GetProperty(strconv.Itoa(i)); found {
+			if e, isErr := ev.(*Error); isErr {
+				return nil, e
+			}
 			args[i] = ev
 		} else {
 			args[i] = UndefinedSingleton
@@ -229,20 +246,7 @@ func arrayLikeArgs(v Value) ([]Value, Value) {
 // 非 Error 值包一层 Error 并经 Original 字段透传原始值。取错时两槽同取,
 // 避免值槽滞留陈旧错误 (rZNsX9 同款约定)。
 func rethrowFromBridge() Value {
-	err := TakeCallbackError()
-	if err == nil {
-		return nil
-	}
-	v := TakeCallbackErrorValue()
-	if v != nil && v != UndefinedSingleton {
-		if _, isErr := v.(*Error); isErr {
-			return v
-		}
-		w := NewErrorWithName("Error", err.Error())
-		w.Original = v
-		return w
-	}
-	return NewErrorWithName("Error", err.Error())
+	return takeCallbackErrorAsValue()
 }
 
 // ===== 函数对象 [[Prototype]] 注册表 =====

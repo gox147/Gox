@@ -21,6 +21,9 @@ import (
 type Date struct {
 	// ms 是 JS 的 time value (epoch 毫秒)。NaN 表示 Invalid Date。
 	ms float64
+	// proto 是实例级原型覆盖 (Reflect.construct / 子类 newTarget 指定的
+	// prototype); nil 时回退到 realm 的 %Date.prototype%。
+	proto Value
 }
 
 // msPerDay 是一天的毫秒数 (规范 TimeValue 换算基准)。
@@ -98,8 +101,8 @@ func (d *Date) ToString() string {
 	t := d.goTime().Local()
 	zoneName, offset := t.Zone()
 	suffix := formatZoneSuffix(zoneName, offset)
-	return fmt.Sprintf("%s %s %02d %d %02d:%02d:%02d %s",
-		weekdayAbbrev(t.Weekday()), monthAbbrev(t.Month()), t.Day(), t.Year(),
+	return fmt.Sprintf("%s %s %02d %s %02d:%02d:%02d %s",
+		weekdayAbbrev(t.Weekday()), monthAbbrev(t.Month()), t.Day(), formatDateYear(t.Year()),
 		t.Hour(), t.Minute(), t.Second(), suffix)
 }
 
@@ -109,8 +112,8 @@ func (d *Date) ToUTCString() string {
 		return "Invalid Date"
 	}
 	t := d.goTime()
-	return fmt.Sprintf("%s, %02d %s %04d %02d:%02d:%02d GMT",
-		weekdayAbbrev(t.Weekday()), t.Day(), monthAbbrev(t.Month()), t.Year(),
+	return fmt.Sprintf("%s, %02d %s %s %02d:%02d:%02d GMT",
+		weekdayAbbrev(t.Weekday()), t.Day(), monthAbbrev(t.Month()), formatDateYear(t.Year()),
 		t.Hour(), t.Minute(), t.Second())
 }
 
@@ -120,8 +123,8 @@ func (d *Date) ToDateString() string {
 		return "Invalid Date"
 	}
 	t := d.goTime().Local()
-	return fmt.Sprintf("%s %s %02d %d",
-		weekdayAbbrev(t.Weekday()), monthAbbrev(t.Month()), t.Day(), t.Year())
+	return fmt.Sprintf("%s %s %02d %s",
+		weekdayAbbrev(t.Weekday()), monthAbbrev(t.Month()), t.Day(), formatDateYear(t.Year()))
 }
 
 // ToTimeString 返回仅时间的本地串 (toTimeString)，含时区后缀。
@@ -150,6 +153,15 @@ func formatZoneSuffix(name string, offsetSec int) string {
 		return base + " (" + name + ")"
 	}
 	return base
+}
+
+// formatDateYear 按规范 DateString 格式化年份: 至少四位数字, 负年份前置
+// 负号 (year -1 -> "-0001")。此前用 %d 直接打, 四位补零与负年份都缺失。
+func formatDateYear(y int) string {
+	if y < 0 {
+		return fmt.Sprintf("-%04d", -y)
+	}
+	return fmt.Sprintf("%04d", y)
 }
 
 // weekdayAbbrev 返回星期缩写。
@@ -215,8 +227,8 @@ func (d *Date) IsTruthy() bool { return true }
 // 由原形按 MG 的 getter 调用协议以本实例作 this 取值。这里不做任何名字特判,
 // 纯粹沿链转发 (与 RegExp 处理成员的手法同构)。
 func (d *Date) GetProperty(name string) (Value, bool) {
-	if DateProto != nil {
-		return DateProto.GetProperty(name)
+	if p := d.GetProto(); p != nil {
+		return p.GetProperty(name)
 	}
 	return nil, false
 }
@@ -259,9 +271,17 @@ func extractMillis(ms float64) int {
 	return int(m)
 }
 
-// GetProto 返回本实例的原型 (%Date.prototype%)。
-// 供 instanceof 的原型链遍历 (vm.protoOf) 使用。
-func (d *Date) GetProto() Value { return DateProto }
+// GetProto 返回本实例的原型 (缺省 %Date.prototype%)。
+// 供 instanceof 的原型链遍历与属性查找使用。
+func (d *Date) GetProto() Value {
+	if d.proto != nil {
+		return d.proto
+	}
+	return GetDateProto()
+}
+
+// SetProto 设置实例原型 (Reflect.construct 的 newTarget.prototype 路径)。
+func (d *Date) SetProto(p Value) { d.proto = p }
 
 // SetProperty: Date 的内部状态不可从 JS 层写入, 且实例自有属性集合为空 ——
 // 赋值静默失败 (与 Temporal 类型的不可变性同一约定)。
@@ -297,6 +317,11 @@ func ParseDateString(s string) (float64, bool) {
 	if s == "" {
 		return math.NaN(), false
 	}
+	// toString 的时区形态 "GMT+0800 (CST)" 末尾带括号时区名; Go 的布局
+	// 无法直接匹配, 解析前剥掉括号注释 (规范允许尾部注释)。
+	if i := strings.LastIndex(s, " ("); i > 0 && strings.HasSuffix(s, ")") {
+		s = strings.TrimSpace(s[:i])
+	}
 	if ms, ok := parseISO(s); ok {
 		return ms, true
 	}
@@ -304,6 +329,8 @@ func ParseDateString(s string) (float64, bool) {
 	// 保证 Date 序列化后能被再解析回来)。
 	layouts := []string{
 		"Mon Jan 02 2006 15:04:05 MST",
+		"Mon Jan 02 2006 15:04:05 GMT-0700",
+		"Mon Jan 02 2006 15:04:05 -0700",
 		"Mon Jan 02 2006 15:04:05",
 		"2006-01-02 15:04:05",
 		"2006-01-02",
@@ -337,14 +364,27 @@ func parseISO(s string) (float64, bool) {
 		return 0, false
 	}
 	negYear := false
+	hasSign := false
 	if s[0] == '+' {
 		s = s[1:]
+		hasSign = true
 	} else if s[0] == '-' {
 		negYear = true
+		hasSign = true
 		s = s[1:]
 	}
-	year, rest, ok := fixedDigits(s, 4)
+	yearDigits := 4
+	if hasSign {
+		// ECMA-262 Date Time String Format: 带年份符号时必须是 6 位扩展年份
+		// (e.g. -000001 / +275760)。
+		yearDigits = 6
+	}
+	year, rest, ok := fixedDigits(s, yearDigits)
 	if !ok {
+		return 0, false
+	}
+	// 扩展年份 -000000 表示负零, 规范视为非法 (年份 0 必须以 + 前缀).
+	if negYear && year == 0 {
 		return 0, false
 	}
 	if len(rest) > 0 && rest[0] == '-' {
@@ -368,7 +408,10 @@ func parseISO(s string) (float64, bool) {
 	}
 
 	hour, min, sec, ms := 0, 0, 0, 0
+	hasTime := false
+	hasZone := false
 	if rest != "" && (rest[0] == 'T' || rest[0] == 't' || rest[0] == ' ') {
+		hasTime = true
 		hms := rest[1:]
 		if h, r2, ok2 := fixedDigits(hms, 2); ok2 {
 			hour = h
@@ -404,8 +447,12 @@ func parseISO(s string) (float64, bool) {
 		offsetMin := 0
 		switch {
 		case hms == "" || hms == "Z" || hms == "z":
-			// UTC
+			// "" = 无时区 (本地时间); Z = UTC
+			if hms != "" {
+				hasZone = true
+			}
 		default:
+			hasZone = true
 			sign := 1
 			switch hms[0] {
 			case '+':
@@ -438,12 +485,12 @@ func parseISO(s string) (float64, bool) {
 		if hour < 0 || hour > 24 || min < 0 || min > 59 || sec < 0 || sec > 60 {
 			return 0, false
 		}
-		return buildEpoch(year, negYear, month, day, hour, min, sec, ms, offsetMin)
+		return buildEpoch(year, negYear, month, day, hour, min, sec, ms, offsetMin, hasTime && !hasZone)
 	}
 	if rest != "" {
 		return 0, false
 	}
-	return buildEpoch(year, negYear, month, day, 0, 0, 0, 0, 0)
+	return buildEpoch(year, negYear, month, day, 0, 0, 0, 0, 0, false)
 }
 
 // trimColon 去掉时区里 HH 与 mm 之间的可选冒号。
@@ -456,12 +503,20 @@ func trimColon(s string) string {
 
 // buildEpoch 由各分量算出 epoch 毫秒。offsetMin 是所要表达的本地时区相对
 // UTC 的偏移 (分钟);先构造出该墙钟时刻对应的 UTC 时间再减去偏移。
-func buildEpoch(year int, negYear bool, month, day, hour, min, sec, ms, offsetMin int) (float64, bool) {
+func buildEpoch(year int, negYear bool, month, day, hour, min, sec, ms, offsetMin int, local bool) (float64, bool) {
 	y := year
 	if negYear {
 		y = -year
 	}
-	t := time.Date(y, time.Month(month), day, hour, min, sec, ms*int(time.Millisecond), time.UTC)
+	loc := time.UTC
+	if local {
+		// 带时间但无时区的字符串按宿主本地时间解释 (规范 Date.parse)。
+		loc = time.Local
+	}
+	t := time.Date(y, time.Month(month), day, hour, min, sec, ms*int(time.Millisecond), loc)
+	if local {
+		return float64(t.UnixMilli()), true
+	}
 	ms64 := float64(t.UnixMilli()) - float64(offsetMin)*60000
 	return ms64, true
 }
@@ -501,5 +556,7 @@ func TimeClip(ms float64) float64 {
 	if ms > maxTimeValue || ms < -maxTimeValue {
 		return math.NaN()
 	}
-	return ms
+	// 规范 TimeClip 第 3 步: ToIntegerOrInfinity —— 小数毫秒向零截断
+	// (new Date(6.54321).valueOf() === 6, S9.4_A3_T1 族)。
+	return math.Trunc(ms)
 }

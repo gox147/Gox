@@ -177,6 +177,11 @@ func wrapForRealm(target object.Value, targetState, intoState interface{}) objec
 	// CopyNameAndLength: length。
 	length := 0.0
 	if lv, found := target.GetProperty("length"); found && lv != nil {
+		if _, isErr := lv.(*object.Error); isErr {
+			object.TakeCallbackError()
+			object.TakeCallbackErrorValue()
+			return realmError(intoState, "TypeError", "ShadowRealm: reading function length threw")
+		}
 		if object.TakeCallbackError() != nil {
 			object.TakeCallbackErrorValue() // 双槽成对消费, 否则残留值污染同分片后续用例
 			return realmError(intoState, "TypeError", "ShadowRealm: reading function length threw")
@@ -196,6 +201,11 @@ func wrapForRealm(target object.Value, targetState, intoState interface{}) objec
 	// CopyNameAndLength: name (非 String 归空串)。
 	name := ""
 	if nv, found := target.GetProperty("name"); found && nv != nil {
+		if _, isErr := nv.(*object.Error); isErr {
+			object.TakeCallbackError()
+			object.TakeCallbackErrorValue()
+			return realmError(intoState, "TypeError", "ShadowRealm: reading function name threw")
+		}
 		if object.TakeCallbackError() != nil {
 			object.TakeCallbackErrorValue() // 双槽成对消费
 			return realmError(intoState, "TypeError", "ShadowRealm: reading function name threw")

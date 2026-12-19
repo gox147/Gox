@@ -313,7 +313,7 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 		if result == nil {
 			result = object.UndefinedSingleton
 		}
-		if thrown, err := vm.throwIfError(result, false); thrown {
+		if thrown, err := vm.throwIfError(result, callee.ReturnIsValue); thrown {
 			return err
 		}
 		vm.stack.Push(result)

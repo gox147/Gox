@@ -384,6 +384,9 @@ func getEnumOption(opts object.Value, key, def string, allowed ...string) (strin
 	if v == nil {
 		return def, nil
 	}
+	if e, isErr := v.(*object.Error); isErr {
+		return "", e
+	}
 	s, ok := optionToString(v)
 	if !ok {
 		return "", tgType("Cannot convert option " + key + " to string")
@@ -980,6 +983,9 @@ func toTimeZoneID(v object.Value) (string, bool) {
 // toTimeZoneIDE 同 toTimeZoneID，但按规范区分错误类型:
 // 字符串非法 → RangeError；非字符串非时区值 (null/数字等) → TypeError。
 func toTimeZoneIDE(v object.Value) (string, object.Value) {
+	if e, isErr := v.(*object.Error); isErr {
+		return "", e
+	}
 	if tz, ok := asTimeZone(v); ok {
 		return tz.ID(), nil
 	}
@@ -1298,7 +1304,11 @@ func tgToNumber(v object.Value) (float64, object.Value) {
 	if g, ok := v.(interface {
 		GetProperty(string) (object.Value, bool)
 	}); ok {
-		if vf, found := g.GetProperty("valueOf"); found && object.IsCallable(vf) {
+		vf, _ := g.GetProperty("valueOf")
+		if e, isErr := vf.(*object.Error); isErr {
+			return 0, e
+		}
+		if vf != nil && object.IsCallable(vf) {
 			r := object.CallFunction(vf, v)
 			if cbErr := object.TakeCallbackError(); cbErr != nil {
 				if thrown := object.TakeCallbackErrorValue(); thrown != nil {
@@ -1313,7 +1323,11 @@ func tgToNumber(v object.Value) (float64, object.Value) {
 				return toFloat(r), nil
 			}
 		}
-		if tf, found := g.GetProperty("toString"); found && object.IsCallable(tf) {
+		tf, _ := g.GetProperty("toString")
+		if e, isErr := tf.(*object.Error); isErr {
+			return 0, e
+		}
+		if tf != nil && object.IsCallable(tf) {
 			r := object.CallFunction(tf, v)
 			if cbErr := object.TakeCallbackError(); cbErr != nil {
 				if thrown := object.TakeCallbackErrorValue(); thrown != nil {
@@ -1853,6 +1867,9 @@ func toPlainDateValue(v object.Value) (*object.TemporalPlainDate, object.Value) 
 
 // toPlainTimeValue 实现 ToTemporalTime。
 func toPlainTimeValue(v object.Value) (*object.TemporalPlainTime, object.Value) {
+	if e, isErr := v.(*object.Error); isErr {
+		return nil, e
+	}
 	switch t := v.(type) {
 	case *object.TemporalPlainTime:
 		return t, nil
@@ -1905,6 +1922,9 @@ func toPlainTimeValue(v object.Value) (*object.TemporalPlainTime, object.Value) 
 		any := false
 		for _, k := range []string{"hour", "minute", "second", "millisecond", "microsecond", "nanosecond"} {
 			if pv, found := t.GetProperty(k); found && pv != object.UndefinedSingleton {
+				if e, isErr := pv.(*object.Error); isErr {
+					return nil, e
+				}
 				any = true
 				break
 			}
@@ -2621,6 +2641,9 @@ func parseToStringSettings(opts object.Value, hasTime bool, zoned ...bool) (*toS
 		timeZoneName: "auto", offsetName: "auto", mode: "trunc",
 	}
 	if cn := optValue(opts, "calendarName"); cn != nil {
+		if e, isErr := cn.(*object.Error); isErr {
+			return nil, e
+		}
 		str, ok := optionToString(cn)
 		if !ok {
 			return nil, tgType("Cannot convert calendarName to string")
@@ -2635,6 +2658,9 @@ func parseToStringSettings(opts object.Value, hasTime bool, zoned ...bool) (*toS
 	if hasTime {
 		// fractionalSecondDigits 总是读取并校验；smallestUnit 存在时结果被忽略。
 		if fv := optValue(opts, "fractionalSecondDigits"); fv != nil {
+			if e, isErr := fv.(*object.Error); isErr {
+				return nil, e
+			}
 			if n, ok := fv.(*object.Number); ok {
 				// 按 floor 取整 (2.5→2、-0.6→-1 越界)。
 				f := math.Floor(n.Value)
@@ -2657,6 +2683,9 @@ func parseToStringSettings(opts object.Value, hasTime bool, zoned ...bool) (*toS
 	}
 	if isZoned {
 		if v := optValue(opts, "offset"); v != nil {
+			if e, isErr := v.(*object.Error); isErr {
+				return nil, e
+			}
 			str, ok := optionToString(v)
 			if !ok {
 				return nil, tgType("Cannot convert offset to string")

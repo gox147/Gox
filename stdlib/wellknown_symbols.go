@@ -164,7 +164,7 @@ func setupSymbolToPrimitiveMember(reg *object.RealmRegistry) {
 		// 会静默返回那个普通对象 —— test262
 		// Symbol/prototype/Symbol.toPrimitive/this-val-obj-non-symbol-wrapper.js
 		// 正是断言它必须抛。
-		if s, ok := this.(*object.Symbol); ok {
+		if s, ok := thisSymbolValue(this); ok {
 			return s
 		}
 		return thisTypeError("Symbol", "[Symbol.toPrimitive]", this)

@@ -123,7 +123,7 @@ func (e *YieldSignal) Error() string {
 
 func (vm *VM) throwIfError(result object.Value, returnsRaw bool) (thrown bool, err error) {
 	errObj, isErr := result.(*object.Error)
-	if !isErr || returnsRaw {
+	if !isErr || (returnsRaw && !errObj.ForceThrow) {
 		return false, nil
 	}
 	// 内建方法把回调桥抛出的**非 Error 值** (如 Test262Error 实例) 包装成

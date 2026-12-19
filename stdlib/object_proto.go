@@ -377,6 +377,13 @@ func protoObjectOf(v object.Value) *object.Object {
 		return asObj(object.GetBigIntProto())
 	case *object.Symbol:
 		return asObj(object.GetSymbolProto())
+	case *object.Date:
+		return asObj(object.GetDateProto())
+	case *object.PrimitiveObject:
+		if o := asObj(t.Proto); o != nil {
+			return o
+		}
+		return nil
 	case *object.Generator:
 		return asObj(object.GetGeneratorPrototype())
 	case *object.AsyncGenerator:
@@ -406,6 +413,21 @@ func builtinTagFor(v object.Value) string {
 		return "Array"
 	case *object.Error:
 		return "Error"
+	case *object.PrimitiveObject:
+		// Object(true) / new Number(1) / Object("") 等包装对象按内部槽类型
+		// 打标签 (Boolean/Number/String); Symbol 包装按规范回落 Object
+		// (其 "Symbol" 标签来自 Symbol.prototype[@@toStringTag])。
+		switch t.Primitive.(type) {
+		case *object.Boolean:
+			return "Boolean"
+		case *object.Number:
+			return "Number"
+		case *object.String:
+			return "String"
+		}
+		return "Object"
+	case *object.Date:
+		return "Date"
 	case *object.Boolean:
 		return "Boolean"
 	case *object.Number:
@@ -611,20 +633,14 @@ func isPrototypeOfImpl(proto object.Value, v object.Value) bool {
 
 // valueProtoOf 返回值的原型对象 (仅覆盖有原型字段的类型)。
 func valueProtoOf(v object.Value) (object.Value, bool) {
-	switch t := v.(type) {
-	case *object.Object:
-		if t.Proto == nil || t.Proto == object.NullSingleton {
-			return nil, false
-		}
-		return t.Proto, true
-	case *object.Array:
-		p := t.GetProto()
-		if p == nil || p == object.NullSingleton {
-			return nil, false
-		}
-		return p, true
+	// 统一走 object.ProtoOf, 覆盖 Date/RegExp/Map/Set/TypedArray/包装对象
+	// 等全部内建实例类型 (此前只认 Object/Array, 导致
+	// Date.prototype.isPrototypeOf(new Date()) 返回 false)。
+	p := object.ProtoOf(v)
+	if p == nil || p == object.NullSingleton {
+		return nil, false
 	}
-	return nil, false
+	return p, true
 }
 
 // propertyKeyString 把属性键转成普通属性名字符串。

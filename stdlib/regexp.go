@@ -157,6 +157,9 @@ func regExpBuiltinExec(re *object.RegExp, input string) object.Value {
 		// builtin-y-coerce-lastindex-err 族) 与 Infinity 的 ToLength 截断
 		// (failure-lastindex-set 族) 都落在这里; getter 抛错原样传播。
 		lv, _ := re.GetProperty("lastIndex")
+		if e, isErr := lv.(*object.Error); isErr {
+			return e
+		}
 		if cb := object.TakeCallbackError(); cb != nil {
 			object.SetCallbackError(cb)
 			return object.UndefinedSingleton
@@ -329,7 +332,11 @@ func regExpExec(re *object.RegExp, input string) object.Value {
 	// 模式 (named-groups groups-object-subclass 族专测)。
 	// 判"是内建 exec"用指针比对 RegExp.prototype.exec —— 用户覆写原型
 	// 方法时指针不同, 按规范应走 CallFunction。
-	if exec, ok := re.GetProperty("exec"); ok && exec != nil && object.IsCallable(exec) && !isBuiltinRegExpExec(exec) {
+	exec, _ := re.GetProperty("exec")
+	if e, isErr := exec.(*object.Error); isErr {
+		return e
+	}
+	if exec != nil && object.IsCallable(exec) && !isBuiltinRegExpExec(exec) {
 		pending := object.TakeCallbackError()
 		res := object.CallFunction(exec, re, object.NewString(input))
 		thrown := object.TakeCallbackError()
@@ -417,7 +424,11 @@ func regExpSetLastIndexStrict(rx object.Value, n int) bool {
 // 则调用; 否则 rx 必须是带内部槽的 *RegExp 才能走内建 exec, 否则按规范抛
 // TypeError。
 func regExpExecGeneric(rx object.Value, input string) object.Value {
-	if exec, ok := rx.GetProperty("exec"); ok && exec != nil && object.IsCallable(exec) {
+	exec, _ := rx.GetProperty("exec")
+	if e, isErr := exec.(*object.Error); isErr {
+		return e
+	}
+	if exec != nil && object.IsCallable(exec) {
 		if re, isRe := rx.(*object.RegExp); isRe && isBuiltinRegExpExec(exec) {
 			return regExpBuiltinExec(re, input)
 		}
