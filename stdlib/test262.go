@@ -16,8 +16,11 @@ import (
 //   - detachArrayBuffer(ab): ArrayBuffer.prototype 没有标准方法能分离缓冲区
 //     (ES2024 起只能由宿主分离)，故必须由宿主提供。这是 133 条 detached-buffer
 //     用例的唯一依赖。
+//   - createRealm(): 语言层无"创建新全局域"的表达式; 宿主提供独立 realm 装配
+//     (SetupGlobalsRealm), 返回 { global }。ShadowRealm 的跨 realm 与 test262
+//     宿主约定用例依赖它。
 //
-// 未实现的成员 (createRealm / evalScript / gc / agent 等) 一律不声明 ——
+// 未实现的成员 (evalScript / gc / agent 等) 一律不声明 ——
 // 声明了却抛 "未实现" 只会把 runner 侧的覆盖短板伪装成引擎缺陷。
 func SetupTest262Globals(env *runtime.Environment) {
 	dollar := object.NewObject()
@@ -31,6 +34,17 @@ func SetupTest262Globals(env *runtime.Environment) {
 		}
 		buf.DetachNow()
 		return object.UndefinedSingleton
+	}))
+	dollar.SetBuiltinProperty("createRealm", object.NewBuiltin("createRealm", func(args ...object.Value) object.Value {
+		// 建域会注册该 realm 的一套 NativeError 构造器 (object 包全局表);
+		// 留快照并恢复, 保持调用 realm 的 err.constructor 同一性。
+		errCtorSnap := object.SnapshotErrorConstructors()
+		newEnv, _ := SetupGlobalsRealm()
+		object.RestoreErrorConstructors(errCtorSnap)
+		g, _ := newEnv.Get("globalThis")
+		holder := object.NewObject()
+		holder.SetBuiltinProperty("global", g)
+		return holder
 	}))
 	env.Declare("$262", dollar, false)
 }

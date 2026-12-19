@@ -196,6 +196,11 @@ func setupGlobals(reg *object.RealmRegistry) *runtime.Environment {
 	// ===== eval / AggregateError / Function.prototype =====
 	setupEvalAndMisc(env, reg)
 
+	// ===== ShadowRealm (ES2025): 构造器 / 原型 / evaluate / importValue =====
+	// 依赖 Function.prototype (FuncPrototype) 与 SetupGlobalsRealm 的独立建域，
+	// 放在 eval 之后、length 统一写入之前。
+	setupShadowRealm(env, reg)
+
 	// ===== 响应式 (Dart GetX 风格 obs/computed/ever/once) =====
 	setupObs(env)
 

@@ -21,6 +21,29 @@ func RegisterErrorConstructor(name string, ctor Value) {
 	errorCtors[name] = ctor
 }
 
+// SnapshotErrorConstructors 返回当前错误构造器注册表的副本。
+// 用于创建独立 realm 前留快照 —— 建域会注册该 realm 的一套 NativeError
+// 构造器, 若不留快照恢复, 主 realm 后续创建的 *Error.constructor 会指向
+// 新 realm 的构造器, 令本 realm 的 assert.throws(TypeError) 身份比较失配。
+func SnapshotErrorConstructors() map[string]Value {
+	errorCtorMu.RLock()
+	defer errorCtorMu.RUnlock()
+	out := make(map[string]Value, len(errorCtors))
+	for k, v := range errorCtors {
+		out[k] = v
+	}
+	return out
+}
+
+// RestoreErrorConstructors 把错误构造器注册表恢复到快照状态。
+func RestoreErrorConstructors(snap map[string]Value) {
+	errorCtorMu.Lock()
+	defer errorCtorMu.Unlock()
+	for k, v := range snap {
+		errorCtors[k] = v
+	}
+}
+
 // ErrorProtoOf 按错误实例的 Name 解析对应 NativeError 的 %X.prototype%
 // (B1 rwjnvX: 此前 *Error 在原型链上恒挂 %Error.prototype%, 只靠
 // constructor/name 属性伪装出 instanceof —— Object.getPrototypeOf(reason)

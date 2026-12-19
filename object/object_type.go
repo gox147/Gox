@@ -85,6 +85,11 @@ type Object struct {
 	// 实例的内部槽: 派生实例本身是普通 *Object, super() 返回的 DisposableStack
 	// 内建实例存于此, 供 move() 等品牌检查读取 (规范内建方法忽略子类构造)。
 	disposableSlot Value
+	// shadowRealmSlot 寄存 ShadowRealm 实例的执行上下文 (env/registry)。
+	// 具体类型是 stdlib 包内的 *shadowRealmState, 以 interface{} 承载避免
+	// object→runtime / object→stdlib 的循环依赖; 品牌检查即"该槽非 nil"。
+	// 派生类 (extends ShadowRealm) 实例同样靠此槽被内建方法认出。
+	shadowRealmSlot interface{}
 }
 
 func (o *Object) Type() ObjectType { return OBJECT_OBJ }

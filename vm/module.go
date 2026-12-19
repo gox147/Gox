@@ -848,6 +848,9 @@ func (vm *VM) SetModuleBase(path string) {
 	vm.moduleBase = path
 }
 
+// ModuleBase 返回当前模块基准路径 (供 ShadowRealm.importValue 桥继承调用方基准)。
+func (vm *VM) ModuleBase() string { return vm.moduleBase }
+
 // ===== 辅助方法 =====
 
 // globalThisValue 返回全局对象绑定 (globals 里由 stdlib 装配); 未装配 (裸 VM)
