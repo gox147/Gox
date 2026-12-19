@@ -1,0 +1,236 @@
+{
+  "generated_at": "2026-12-19T12:35:09Z",
+  "benchmark": "memdrift",
+  "command": "go test ./tools/memdrift/ -run TestRSSDrift -v",
+  "platform": {
+    "cpus": 5,
+    "go": "go1.26.2",
+    "gogc": "",
+    "os": "linux/amd64"
+  },
+  "params": {
+    "elapsed_s": 130.048555213,
+    "frames_per_cycle": 6,
+    "iters": 7500,
+    "ms_per_cycle": 17,
+    "rendered_frames": 45000,
+    "rows": 200,
+    "sample_every": 250,
+    "updates_per_frame": 4,
+    "warmup": 2250
+  },
+  "steady": {
+    "alloc_mb_per_s": 199.64,
+    "first_cycle": 2500,
+    "heap_first_kb": 5133.89,
+    "heap_growth_kb": 9.15,
+    "heap_last_kb": 5143.04,
+    "heap_slope_kb_per_min": 4.22,
+    "last_cycle": 7500,
+    "rss_first_kb": 33604,
+    "rss_growth_kb": -1900,
+    "rss_last_kb": 31704,
+    "rss_slope_kb_per_min": -1143.58
+  },
+  "verdict": {
+    "heap_ok": true,
+    "max_heap_growth_kb": 2048,
+    "max_rss_growth_kb": 16384,
+    "pass": true,
+    "rss_ok": true
+  },
+  "metric_defs": {
+    "*_slope_kb_per_min": "稳态段对 (cycle, 值) 做最小二乘，再按每轮耗时换算成每分钟",
+    "heap_growth_kb": "稳态段末次采样的 HeapAlloc 减首次；每次采样前强制 runtime.GC，只算 GC 后活对象",
+    "rss_growth_kb": "同上，取 /proc/self/status 的 VmRSS（进程实际占用，含未归还 OS 的堆页）",
+    "steady": "预热段（默认前 30% 轮次）之后；启动期一次性增长不计入"
+  },
+  "samples": [
+    {
+      "cycle": 0,
+      "rss_kb": 21272,
+      "heap_alloc_kb": 2982.0078125,
+      "total_alloc_kb": 3924.734375
+    },
+    {
+      "cycle": 250,
+      "rss_kb": 34656,
+      "heap_alloc_kb": 5117.3046875,
+      "total_alloc_kb": 889777.3125
+    },
+    {
+      "cycle": 500,
+      "rss_kb": 34164,
+      "heap_alloc_kb": 5125.4765625,
+      "total_alloc_kb": 1775655.1171875
+    },
+    {
+      "cycle": 750,
+      "rss_kb": 30616,
+      "heap_alloc_kb": 5127.8828125,
+      "total_alloc_kb": 2661541.359375
+    },
+    {
+      "cycle": 1000,
+      "rss_kb": 34528,
+      "heap_alloc_kb": 5132.484375,
+      "total_alloc_kb": 3547424.6015625
+    },
+    {
+      "cycle": 1250,
+      "rss_kb": 30944,
+      "heap_alloc_kb": 5134.7265625,
+      "total_alloc_kb": 4433658.0625
+    },
+    {
+      "cycle": 1500,
+      "rss_kb": 30948,
+      "heap_alloc_kb": 5130.1328125,
+      "total_alloc_kb": 5319893.4453125
+    },
+    {
+      "cycle": 1750,
+      "rss_kb": 33732,
+      "heap_alloc_kb": 5131.8984375,
+      "total_alloc_kb": 6206127.078125
+    },
+    {
+      "cycle": 2000,
+      "rss_kb": 34012,
+      "heap_alloc_kb": 5134.9609375,
+      "total_alloc_kb": 7092363.8515625
+    },
+    {
+      "cycle": 2250,
+      "rss_kb": 34680,
+      "heap_alloc_kb": 5137.6171875,
+      "total_alloc_kb": 7978598.2421875
+    },
+    {
+      "cycle": 2500,
+      "rss_kb": 33604,
+      "heap_alloc_kb": 5133.890625,
+      "total_alloc_kb": 8864836.2578125
+    },
+    {
+      "cycle": 2750,
+      "rss_kb": 32452,
+      "heap_alloc_kb": 5136.5,
+      "total_alloc_kb": 9751075.9140625
+    },
+    {
+      "cycle": 3000,
+      "rss_kb": 35572,
+      "heap_alloc_kb": 5138.9296875,
+      "total_alloc_kb": 10637312.5703125
+    },
+    {
+      "cycle": 3250,
+      "rss_kb": 34648,
+      "heap_alloc_kb": 5134.78125,
+      "total_alloc_kb": 11523551.640625
+    },
+    {
+      "cycle": 3500,
+      "rss_kb": 33148,
+      "heap_alloc_kb": 5136.1953125,
+      "total_alloc_kb": 12409785.7890625
+    },
+    {
+      "cycle": 3750,
+      "rss_kb": 31444,
+      "heap_alloc_kb": 5138.3671875,
+      "total_alloc_kb": 13296017.0234375
+    },
+    {
+      "cycle": 4000,
+      "rss_kb": 33424,
+      "heap_alloc_kb": 5140.453125,
+      "total_alloc_kb": 14182249.7890625
+    },
+    {
+      "cycle": 4250,
+      "rss_kb": 33272,
+      "heap_alloc_kb": 5134.9453125,
+      "total_alloc_kb": 15068485.4765625
+    },
+    {
+      "cycle": 4500,
+      "rss_kb": 33316,
+      "heap_alloc_kb": 5136.8125,
+      "total_alloc_kb": 15954722.4765625
+    },
+    {
+      "cycle": 4750,
+      "rss_kb": 35148,
+      "heap_alloc_kb": 5137.5703125,
+      "total_alloc_kb": 16840957.75
+    },
+    {
+      "cycle": 5000,
+      "rss_kb": 34432,
+      "heap_alloc_kb": 5139.3125,
+      "total_alloc_kb": 17727188.8515625
+    },
+    {
+      "cycle": 5250,
+      "rss_kb": 33920,
+      "heap_alloc_kb": 5139.8671875,
+      "total_alloc_kb": 18613423.2421875
+    },
+    {
+      "cycle": 5500,
+      "rss_kb": 31828,
+      "heap_alloc_kb": 5134.6015625,
+      "total_alloc_kb": 19499659.2578125
+    },
+    {
+      "cycle": 5750,
+      "rss_kb": 31660,
+      "heap_alloc_kb": 5137,
+      "total_alloc_kb": 20385900.1875
+    },
+    {
+      "cycle": 6000,
+      "rss_kb": 31612,
+      "heap_alloc_kb": 5138.0078125,
+      "total_alloc_kb": 21272136.515625
+    },
+    {
+      "cycle": 6250,
+      "rss_kb": 31788,
+      "heap_alloc_kb": 5138.9765625,
+      "total_alloc_kb": 22158376.0703125
+    },
+    {
+      "cycle": 6500,
+      "rss_kb": 33800,
+      "heap_alloc_kb": 5140.1953125,
+      "total_alloc_kb": 23044610.25
+    },
+    {
+      "cycle": 6750,
+      "rss_kb": 31856,
+      "heap_alloc_kb": 5140.8359375,
+      "total_alloc_kb": 23930844.125
+    },
+    {
+      "cycle": 7000,
+      "rss_kb": 34224,
+      "heap_alloc_kb": 5141.9296875,
+      "total_alloc_kb": 24817079.765625
+    },
+    {
+      "cycle": 7250,
+      "rss_kb": 32048,
+      "heap_alloc_kb": 5142.6953125,
+      "total_alloc_kb": 25703313.046875
+    },
+    {
+      "cycle": 7500,
+      "rss_kb": 31704,
+      "heap_alloc_kb": 5143.0390625,
+      "total_alloc_kb": 26589547.8125
+    }
+  ]
+}
