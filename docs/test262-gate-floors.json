@@ -3,24 +3,24 @@
   "拍板口径": "2026-11-04：暂缓冲 95%；目标 language 85% / built-ins 50% / 全量 80%",
   "floors": {
     "language": {
-      "floor_pct": 88.644,
-      "set_at": "2026-12-19T19:51:25Z",
-      "commit": "15f6d65faab41cb129ec16790a2d573095d4ecf3",
-      "basis": "批末抬升：本批实际 88.9440% - 容差 0.3pp",
+      "floor_pct": 88.7357,
+      "set_at": "2026-12-19T21:29:08Z",
+      "commit": "37966947457cde208136f5f9467602a6b00ce7f0",
+      "basis": "批末抬升：本批实际 89.0357% - 容差 0.3pp",
       "total": 23987
     },
     "built-ins": {
-      "floor_pct": 86.9501,
-      "set_at": "2026-12-19T19:51:25Z",
-      "commit": "15f6d65faab41cb129ec16790a2d573095d4ecf3",
-      "basis": "批末抬升：本批实际 87.2501% - 容差 0.3pp",
+      "floor_pct": 87.2708,
+      "set_at": "2026-12-19T21:29:08Z",
+      "commit": "37966947457cde208136f5f9467602a6b00ce7f0",
+      "basis": "批末抬升：本批实际 87.5708% - 容差 0.3pp",
       "total": 24008
     },
     "all": {
-      "floor_pct": 87.7967,
-      "set_at": "2026-12-19T19:51:25Z",
-      "commit": "15f6d65faab41cb129ec16790a2d573095d4ecf3",
-      "basis": "批末抬升：本批实际 88.0967% - 容差 0.3pp",
+      "floor_pct": 88.0029,
+      "set_at": "2026-12-19T21:29:08Z",
+      "commit": "37966947457cde208136f5f9467602a6b00ce7f0",
+      "basis": "批末抬升：本批实际 88.3029% - 容差 0.3pp",
       "total": 47995
     }
   },
@@ -618,6 +618,33 @@
       "total": 47995,
       "suite": "all",
       "prev_floor_pct": 87.5467
+    },
+    {
+      "floor_pct": 87.2708,
+      "set_at": "2026-12-19T21:29:08Z",
+      "commit": "37966947457cde208136f5f9467602a6b00ce7f0",
+      "basis": "批末抬升：本批实际 87.5708% - 容差 0.3pp",
+      "total": 24008,
+      "suite": "built-ins",
+      "prev_floor_pct": 86.9501
+    },
+    {
+      "floor_pct": 88.7357,
+      "set_at": "2026-12-19T21:29:08Z",
+      "commit": "37966947457cde208136f5f9467602a6b00ce7f0",
+      "basis": "批末抬升：本批实际 89.0357% - 容差 0.3pp",
+      "total": 23987,
+      "suite": "language",
+      "prev_floor_pct": 88.644
+    },
+    {
+      "floor_pct": 88.0029,
+      "set_at": "2026-12-19T21:29:08Z",
+      "commit": "37966947457cde208136f5f9467602a6b00ce7f0",
+      "basis": "批末抬升：本批实际 88.3029% - 容差 0.3pp",
+      "total": 47995,
+      "suite": "all",
+      "prev_floor_pct": 87.7967
     }
   ]
 }
