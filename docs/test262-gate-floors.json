@@ -3,10 +3,10 @@
   "拍板口径": "2026-11-04：暂缓冲 95%；目标 language 85% / built-ins 50% / 全量 80%",
   "floors": {
     "language": {
-      "floor_pct": 87.4976,
-      "set_at": "2026-12-19T07:16:47Z",
+      "floor_pct": 88.4564,
+      "set_at": "2026-12-19T08:47:25Z",
       "commit": "",
-      "basis": "批末抬升：本批实际 87.7976% - 容差 0.3pp",
+      "basis": "批末抬升：本批实际 88.7564% - 容差 0.3pp",
       "total": 23987
     },
     "built-ins": {
@@ -17,10 +17,10 @@
       "total": 24008
     },
     "all": {
-      "floor_pct": 85.2318,
-      "set_at": "2026-12-19T07:16:47Z",
+      "floor_pct": 85.709,
+      "set_at": "2026-12-19T08:47:47Z",
       "commit": "",
-      "basis": "批末抬升：本批实际 85.5318% - 容差 0.3pp",
+      "basis": "批末抬升：本批实际 86.0090% - 容差 0.3pp",
       "total": 47995
     }
   },
@@ -411,6 +411,42 @@
       "total": 47995,
       "suite": "all",
       "prev_floor_pct": 85.1089
+    },
+    {
+      "floor_pct": 88.0062,
+      "set_at": "2026-12-19T08:19:37Z",
+      "commit": "",
+      "basis": "批末抬升：本批实际 88.3062% - 容差 0.3pp",
+      "total": 23987,
+      "suite": "language",
+      "prev_floor_pct": 87.4976
+    },
+    {
+      "floor_pct": 85.4839,
+      "set_at": "2026-12-19T08:19:37Z",
+      "commit": "",
+      "basis": "批末抬升：本批实际 85.7839% - 容差 0.3pp",
+      "total": 47995,
+      "suite": "all",
+      "prev_floor_pct": 85.2318
+    },
+    {
+      "floor_pct": 88.4564,
+      "set_at": "2026-12-19T08:47:25Z",
+      "commit": "",
+      "basis": "批末抬升：本批实际 88.7564% - 容差 0.3pp",
+      "total": 23987,
+      "suite": "language",
+      "prev_floor_pct": 88.0062
+    },
+    {
+      "floor_pct": 85.709,
+      "set_at": "2026-12-19T08:47:47Z",
+      "commit": "",
+      "basis": "批末抬升：本批实际 86.0090% - 容差 0.3pp",
+      "total": 47995,
+      "suite": "all",
+      "prev_floor_pct": 85.4839
     }
   ]
 }

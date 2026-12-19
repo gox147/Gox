@@ -309,6 +309,14 @@ func (p *Parser) isBindingName() bool {
 	if p.awaitReservedInParams && p.curTokenIs(lexer.AWAIT) {
 		return false
 	}
+	// async 函数体 / 模块顶层 ([+Await]) 里 await 同样是保留字，不能作
+	// var/let/const/形参的绑定名。此前只靠 awaitReservedInParams 拦形参
+	// 窗口，函数体内 `var await` 被放行；普通 async 方法此前因解析早退
+	// 恰好没走到这里，私有 async 方法修通后必须补上这条，否则负向用例
+	// await-as-binding-identifier 会从「解析期 SyntaxError」掉成运行时失败。
+	if p.curTokenIs(lexer.AWAIT) && (p.allowAwait || p.module || p.moduleEE) {
+		return false
+	}
 	// yield 在 sloppy 非生成器代码里是合法绑定名 (var yield = 1 / function
 	// f(yield){} / for (var yield of xs); test262 generators 一族
 	// yield-identifier-non-strict.js)。生成器体 / 严格 / 模块里仍是保留字,
@@ -3349,6 +3357,12 @@ func (p *Parser) parseProperty() *ast.Property {
 		p.addError(fmt.Sprintf("unexpected token %s in object literal", p.curToken().Literal))
 		return nil
 	}
+	// 私有名只能出现在 class 体里；对象字面量的 PropertyDefinition 不以
+	// PrivateName 开头 (MethodDefinition 的 PrivateBoundNames 必须为空)。
+	if p.curTokenIs(lexer.PRIVATE_NAME) {
+		p.addError("SyntaxError: private names are not allowed in object literals")
+		return nil
+	}
 
 	// 生成器方法简写: *m() {} / *[expr]() {}
 	if p.curTokenIs(lexer.ASTERISK) {
@@ -3369,6 +3383,13 @@ func (p *Parser) parseProperty() *ast.Property {
 		if p.curTokenIs(lexer.ASTERISK) {
 			isGenerator = true
 			p.nextToken()
+		}
+		// `async #m(){}` / `async *#m(){}` 在对象字面量里是早错；此前靠
+		// asyncModifierAhead 不认 PRIVATE_NAME 误打误撞拦住，修通私有 async
+		// 方法后必须显式拦，否则负向用例会退化成运行时失败。
+		if p.curTokenIs(lexer.PRIVATE_NAME) {
+			p.addError("SyntaxError: private names are not allowed in object literals")
+			return nil
 		}
 	}
 
@@ -4020,17 +4041,58 @@ func isKeywordProperty(t lexer.TokenType) bool {
 	return false
 }
 
-// isPropertyNameToken 报告 token 类型能否作为 PropertyName 的首 token
-// (IdentifierName / StringLiteral / NumericLiteral)。用于 async 修饰符前瞻:
+// isPropertyNameToken 报告 token 类型能否作为 ClassElementName 的首 token
+// (PropertyName / PrivateName)。用于 async 修饰符前瞻:
 // `async async(){}` / `async 'x'(){}` 里第二个位置上的名字可以是任意
-// PropertyName, 不限于 IDENTIFIER (r81aQt)。
+// PropertyName, `async #method(){}` 的名字则是 PrivateName —— 两者都是
+// AsyncMethod 的合法 ClassElementName (r81aQt + ES2022 class-methods-private)。
+// 漏掉 PRIVATE_NAME 会让 `async #m(){}` 退化成字段 `async` 紧跟孤立私有名，
+// 报 "unexpected token PRIVATE_NAME after class field"，整族私有 async 方法全灭。
 func isPropertyNameToken(t lexer.TokenType) bool {
 	switch t {
 	case lexer.IDENTIFIER, lexer.STRING_LITERAL, lexer.INT_LITERAL,
-		lexer.FLOAT_LITERAL, lexer.BIGINT_LITERAL, lexer.ASYNC, lexer.AWAIT:
+		lexer.FLOAT_LITERAL, lexer.BIGINT_LITERAL, lexer.ASYNC, lexer.AWAIT,
+		lexer.PRIVATE_NAME:
 		return true
 	}
 	return isKeywordProperty(t)
+}
+
+// literalPropertyName 把当前 token 作为字面量 PropertyName (StringLiteral /
+// NumericLiteral) 还原成规范的键名字符串, 供 class 成员名与编译器属性键共用。
+//
+// 为什么必须规范化: 编译器直接用 member.Name 当属性键 (object.NewString),
+// 而 test262 用 C.prototype['2'] / ['1e-7'] 这类**规范**键名取值 —— 若把源码
+// 字面量文本原样当键 (`0b10` / `1E+9` / `.1`), getter/setter/方法/字段会挂在
+// 错误键下, 断言全灭。ECMAScript 的 PropertyName 语义是 ToPropertyKey:
+// 字符串字面量取已解码值 (词法阶段已解析转义), 数值字面量取 Number::toString
+// (0b10→"2", 1E+9→"1000000000", .1→"0.1", 0.0000001→"1e-7")。
+//
+// ok=false 表示该 token 不是可还原的字面量 PropertyName (调用方走原标识符路径)。
+func (p *Parser) literalPropertyName() (string, bool) {
+	t := p.curToken()
+	switch t.Type {
+	case lexer.STRING_LITERAL:
+		// 词法阶段 Literal 已解码转义 (含 \u / \x / 续行), 直接作键。
+		return t.Literal, true
+	case lexer.INT_LITERAL:
+		f, err := parseNumericLiteralFloat(t.Literal)
+		if err != nil {
+			return "", false
+		}
+		return object.NumberToString(f), true
+	case lexer.FLOAT_LITERAL:
+		f, err := strconv.ParseFloat(t.Literal, 64)
+		if err != nil {
+			var ne *strconv.NumError
+			if !errors.As(err, &ne) || ne.Err != strconv.ErrRange {
+				return "", false
+			}
+			// 溢出求值为 ±Inf, 下溢为 0; ParseFloat 已返回对应极值。
+		}
+		return object.NumberToString(f), true
+	}
+	return "", false
 }
 
 // asyncModifierAhead 报告 curToken 处的 `async` 是否构成 async 方法/生成器的
@@ -4955,11 +5017,19 @@ func (p *Parser) parseClassMemberInner() *ast.ClassMethod {
 		p.nextToken() // cur = #name
 		return p.parsePrivateAccessor(member)
 	}
+	// get/set 的字面量属性名: get 'x'() / set 0b10(v) / get .1() —— 规范
+	// LiteralPropertyName 含 StringLiteral / NumericLiteral, 此前只认 IDENTIFIER
+	// 与关键字, 导致整族 accessor-name literal-* 用例在 "after class field"
+	// 处解析失败。isPropertyNameToken 覆盖字面量且含 PRIVATE_NAME, 但私有
+	// 访问器已在上面单独分发, 这里只到字面量/标识符/关键字。
+	peekIsAccessorName := (p.peekTokenIs(lexer.IDENTIFIER) ||
+		p.peekTokenIs(lexer.STRING_LITERAL) ||
+		p.peekTokenIs(lexer.INT_LITERAL) ||
+		p.peekTokenIs(lexer.FLOAT_LITERAL) ||
+		isKeywordProperty(p.peekToken().Type)) && p.peek2TokenIs(lexer.LPAREN)
 	if p.curTokenIs(lexer.IDENTIFIER) && !p.curToken().IdentHasEscape &&
 		(p.curToken().Literal == "get" || p.curToken().Literal == "set") &&
-		((p.peekTokenIs(lexer.IDENTIFIER) && p.peek2TokenIs(lexer.LPAREN)) ||
-			(isKeywordProperty(p.peekToken().Type) && p.peek2TokenIs(lexer.LPAREN)) ||
-			p.peekTokenIs(lexer.LBRACKET)) {
+		(peekIsAccessorName || p.peekTokenIs(lexer.LBRACKET)) {
 		isGet := p.curToken().Literal == "get"
 		if isGet {
 			member.IsGetter = true
@@ -4980,6 +5050,10 @@ func (p *Parser) parseClassMemberInner() *ast.ClassMethod {
 			}
 			p.nextToken() // consume ]
 			p.nextToken() // cur = (
+		} else if name, ok := p.literalPropertyName(); ok {
+			// 字符串/数值字面量名: 取规范键名 (见 literalPropertyName 注释)。
+			member.Name = name
+			p.nextToken()
 		} else {
 			member.Name = p.curToken().Literal
 			p.nextToken()
@@ -5022,7 +5096,16 @@ func (p *Parser) parseClassMemberInner() *ast.ClassMethod {
 	// IsConstructor=true + Body=nil 进 Methods, 编译器读 Body.Statements
 	// 直接 panic (2026-10-05 由 test262 fields-literal-name-propname-
 	// constructor 2 例 crashed 抓出)。
-	if p.curTokenIs(lexer.IDENTIFIER) && p.curToken().Literal == "constructor" &&
+	// PropName 也可以是字符串字面量 `'constructor'` / `"constructor"` —— 其
+	// 规范键名同样是 "constructor", 必须一并拦, 否则字面量名放行后负向用例
+	// fields-string-name-propname-constructor 会从 parse 早错退化成运行时通过。
+	fieldNameIsCtor := p.curTokenIs(lexer.IDENTIFIER) && p.curToken().Literal == "constructor"
+	if p.curTokenIs(lexer.STRING_LITERAL) {
+		if name, ok := p.literalPropertyName(); ok && name == "constructor" {
+			fieldNameIsCtor = true
+		}
+	}
+	if fieldNameIsCtor &&
 		(p.peekTokenIs(lexer.SEMICOLON) || p.peekTokenIs(lexer.RBRACE) || p.peekTokenIs(lexer.ASSIGN) || p.peekTokenIs(lexer.COMMA)) {
 		p.addError("SyntaxError: class field must not be named 'constructor'")
 		return nil
@@ -5036,11 +5119,21 @@ func (p *Parser) parseClassMemberInner() *ast.ClassMethod {
 	// Iterator/prototype 一族大量出现 `return(){}` 方法 —— 保留字在
 	// PropertyName 位置合法, class 体此前只认 IDENTIFIER 导致整族
 	// parser 报错; 对象字面量路径早有 isKeywordProperty, 这里对齐)。
+	// 字面量成员名: 'a' / "b" / 0b10 / 1.5 —— LiteralPropertyName 的
+	// StringLiteral / NumericLiteral 形态。此前只认标识符/关键字, 导致
+	// class C { 'a'; "b" = 42; 'c'(){} } 整族在 class body 处解析失败。
+	// 与 get/set 分支一致, 用 literalPropertyName 取规范键名。
 	if member.ComputedKey != nil || p.curTokenIs(lexer.IDENTIFIER) ||
 		p.curTokenIs(lexer.ASYNC) || p.curTokenIs(lexer.AWAIT) ||
+		p.curTokenIs(lexer.STRING_LITERAL) || p.curTokenIs(lexer.INT_LITERAL) ||
+		p.curTokenIs(lexer.FLOAT_LITERAL) ||
 		isKeywordProperty(p.curToken().Type) {
 		if member.ComputedKey == nil {
-			member.Name = p.curToken().Literal
+			if name, ok := p.literalPropertyName(); ok {
+				member.Name = name
+			} else {
+				member.Name = p.curToken().Literal
+			}
 			p.nextToken()
 		}
 		if p.curTokenIs(lexer.LPAREN) {
