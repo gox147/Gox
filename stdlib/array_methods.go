@@ -2271,7 +2271,12 @@ func setupArrayGlobal() *object.BuiltinFunction {
 		if len(args) == 1 {
 			if n, ok := args[0].(*object.Number); ok {
 				l := n.Value
-				if math.IsNaN(l) || l != math.Trunc(l) || l < 0 || l > 4294967295 {
+				// 密实表示无法物化超过 MaxDenseArrayElements 的长度 (无稀疏数组)。
+				// 此前只挡了 > 2^32-1，Array(2^32-1) 仍会 make 约 4G 个指针 → OOM，
+				// 崩溃分片触发 1648 用例孤儿重派，污染整个跑批的确定性。按实现限制
+				// 快失败抛 RangeError (与 Array.prototype.length setter 同一策略)。
+				if math.IsNaN(l) || l != math.Trunc(l) || l < 0 ||
+					l > 4294967295 || l > object.MaxDenseArrayElements {
 					return object.NewRangeError("Invalid array length")
 				}
 				return object.NewArray(make([]object.Value, int(l)))
@@ -2412,20 +2417,89 @@ func setupArrayGlobal() *object.BuiltinFunction {
 		if len(args) > 0 {
 			src = args[0]
 		}
+		var items []object.Value
 		next, ok := object.Iterate(src)
 		if !ok {
-			result.Reject(object.NewErrorWithName("TypeError", "Array.fromAsync: argument is not iterable"))
-			return result
-		}
-
-		// 同步抽取全部元素 (同步迭代器)
-		var items []object.Value
-		for {
-			item, done := next()
-			if done {
-				break
+			// 规范 sec-array.fromasync：无 @@iterator 时回退到 array-like 路径
+			// (LengthOfArrayLike：读 length + 逐索引属性，洞按 undefined)。
+			// 此前一律 reject "not iterable"，令 asyncitems-arraylike-* /
+			// non-iterable-input 等整族失败 —— 34 例同签名，单一根因。
+			// null/undefined 无法 ToObject，仍按 TypeError 拒绝。
+			if src == nil || isUndefinedValue(src) || isNullValue(src) {
+				result.Reject(object.NewErrorWithName("TypeError", "Array.fromAsync: argument is not iterable"))
+				return result
 			}
-			items = append(items, item)
+			// GetMethod 语义: 符号属性存在、值非 undefined/null 却不可调用时
+			// 抛 TypeError。object.Iterate 遇这种值返回 !ok，若直接走 array-like
+			// 回退会把 TypeError 吞掉 —— asyncitems-{async}iterator-not-callable
+			// 两例因此退潮。这里先补齐守卫 (只读数据属性, accessor 交给 Iterate)。
+			for _, key := range []string{"Symbol.asyncIterator", "Symbol.iterator"} {
+				sym := object.GetGlobalSymbol(key)
+				if sym == nil {
+					continue
+				}
+				desc, found := object.LookupSymbolPropertyDescriptorChain(src, sym)
+				if !found || desc.Value == nil {
+					continue
+				}
+				if _, isAcc := desc.Value.(*object.Accessor); isAcc {
+					continue // accessor 由 Iterate 的 GetProperty 路径处理
+				}
+				if isUndefinedValue(desc.Value) || isNullValue(desc.Value) {
+					continue
+				}
+				if !object.IsCallable(desc.Value) {
+					result.Reject(object.NewTypeError(
+						"Array.fromAsync: %s is not a function", key))
+					return result
+				}
+			}
+			var n int64
+			lv, hasLen := src.GetProperty("length")
+			if thrown := callbackThrown(); thrown != nil {
+				result.Reject(thrown)
+				return result
+			}
+			if hasLen && lv != nil {
+				if _, isSym := lv.(*object.Symbol); isSym {
+					result.Reject(object.NewTypeError("Cannot convert a Symbol value to a number"))
+					return result
+				}
+				if isObjectValue(lv) {
+					f, nerr := toNumberViaPrimitive(lv)
+					if nerr != nil {
+						result.Reject(nerr)
+						return result
+					}
+					n = toLength(object.NewNumber(f))
+				} else {
+					n = toLength(lv)
+				}
+			}
+			if n > object.MaxDenseArrayElements {
+				n = object.MaxDenseArrayElements
+			}
+			items = make([]object.Value, 0, n)
+			for i := int64(0); i < n; i++ {
+				v, _ := src.GetProperty(strconv.Itoa(int(i)))
+				if thrown := callbackThrown(); thrown != nil {
+					result.Reject(thrown)
+					return result
+				}
+				if v == nil {
+					v = object.UndefinedSingleton
+				}
+				items = append(items, v)
+			}
+		} else {
+			// 同步抽取全部元素 (同步迭代器)
+			for {
+				item, done := next()
+				if done {
+					break
+				}
+				items = append(items, item)
+			}
 		}
 
 		elements := make([]object.Value, 0, len(items))

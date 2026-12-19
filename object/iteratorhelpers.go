@@ -424,7 +424,14 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 			}
 			size := int(n)
 			allowPartial := undersized == "allow-partial"
-			buf := make([]Value, 0, size)
+			// 预分配有界：buf 通过 append 增长，初始容量无需等于 size。
+			// 对巨大 size（如 2^32-1）直接 make 会一次性申请数十 GB → OOM
+			// (test262 有 chunks/windows 传超大整数的用例)。限小初值语义不变。
+			prealloc := size
+			if prealloc > 64 {
+				prealloc = 64
+			}
+			buf := make([]Value, 0, prealloc)
 			var it *JSIterator
 			it = &JSIterator{Name: "Iterator " + name, NextFn: func() (Value, bool) {
 				for {
