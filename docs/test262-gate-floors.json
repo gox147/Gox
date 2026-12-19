@@ -10,17 +10,17 @@
       "total": 23987
     },
     "built-ins": {
-      "floor_pct": 82.9806,
-      "set_at": "2026-12-19T06:43:58Z",
-      "commit": "",
-      "basis": "批末抬升：本批实际 83.2806% - 容差 0.3pp",
+      "floor_pct": 84.0469,
+      "set_at": "2026-12-19T11:31:18Z",
+      "commit": "0fc8575057ff16be5e3d0586854fba86cd11bfd1",
+      "basis": "批末抬升：本批实际 84.3469% - 容差 0.3pp",
       "total": 24008
     },
     "all": {
-      "floor_pct": 85.7673,
-      "set_at": "2026-12-19T09:28:10Z",
-      "commit": "",
-      "basis": "批末抬升：本批实际 86.0673% - 容差 0.3pp",
+      "floor_pct": 86.3007,
+      "set_at": "2026-12-19T11:31:18Z",
+      "commit": "0fc8575057ff16be5e3d0586854fba86cd11bfd1",
+      "basis": "批末抬升：本批实际 86.6007% - 容差 0.3pp",
       "total": 47995
     }
   },
@@ -465,6 +465,24 @@
       "total": 47995,
       "suite": "all",
       "prev_floor_pct": 85.709
+    },
+    {
+      "floor_pct": 84.0469,
+      "set_at": "2026-12-19T11:31:18Z",
+      "commit": "0fc8575057ff16be5e3d0586854fba86cd11bfd1",
+      "basis": "批末抬升：本批实际 84.3469% - 容差 0.3pp",
+      "total": 24008,
+      "suite": "built-ins",
+      "prev_floor_pct": 82.9806
+    },
+    {
+      "floor_pct": 86.3007,
+      "set_at": "2026-12-19T11:31:18Z",
+      "commit": "0fc8575057ff16be5e3d0586854fba86cd11bfd1",
+      "basis": "批末抬升：本批实际 86.6007% - 容差 0.3pp",
+      "total": 47995,
+      "suite": "all",
+      "prev_floor_pct": 85.7673
     }
   ]
 }
