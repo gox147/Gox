@@ -1,0 +1,66 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-19T08:46:11Z",
+  "label": "round8 AA control | A/A 对照 (两侧同 rev=HEAD)",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 6,
+  "base": {
+    "rev": "HEAD",
+    "commit": "9fa611e",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "9fa611e",
+    "dirty": false
+  },
+  "ns_per_op": {
+    "base_median": 176426662.5,
+    "candidate_median": 130955296.0,
+    "gain_pct": 25.77352303538588
+  },
+  "b_per_op": {
+    "base_median": 10726608.5,
+    "candidate_median": 10726608.5
+  },
+  "allocs_per_op": {
+    "base_median": 402839.0,
+    "candidate_median": 402839.5
+  },
+  "rounds_candidate_faster": 6,
+  "rounds_counted": 6,
+  "outlier": "keep",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "threshold_pct": 0.0,
+  "verdict": "pass",
+  "samples": {
+    "base": [
+      178118038.0,
+      174286218.0,
+      174362865.0,
+      178857444.0,
+      174890351.0,
+      177962974.0
+    ],
+    "candidate": [
+      130482668.0,
+      130161622.0,
+      131056642.0,
+      130853950.0,
+      132595277.0,
+      131298915.0
+    ]
+  }
+}
