@@ -885,6 +885,9 @@ func setupArrayProto() *object.Object {
 		if errVal != nil {
 			return errVal
 		}
+		if errVal := arrayCreateLengthGuard(l.n); errVal != nil {
+			return errVal
+		}
 		cp := make([]object.Value, l.n)
 		for i := int64(0); i < l.n; i++ {
 			if l.has(i) {
@@ -900,6 +903,9 @@ func setupArrayProto() *object.Object {
 	p.SetBuiltinProperty("toReversed", object.NewBuiltinMethod("toReversed", func(this object.Value, args ...object.Value) object.Value {
 		l, errVal := asArrayLike("toReversed", this)
 		if errVal != nil {
+			return errVal
+		}
+		if errVal := arrayCreateLengthGuard(l.n); errVal != nil {
 			return errVal
 		}
 		cp := make([]object.Value, l.n)
@@ -922,6 +928,18 @@ func setupArrayProto() *object.Object {
 		if len(args) >= 2 {
 			items = args[2:]
 		}
+		// 步骤 12: newLen > 2^53-1 ⇒ TypeError。
+		// 步骤 13: ArraySpeciesCreate(O, newLen) 内部 ArrayCreate ⇒
+		// newLen > 2^32-1 (或超 Gox 密实上限) ⇒ RangeError。
+		// 两处校验都必须在读任何索引属性之前, 否则 length-exceeding-*
+		// 用例装在索引上的抛错 getter 会误报。
+		newLen := l.n + int64(len(items)) - int64(count)
+		if newLen > maxArrayLikeLen {
+			return object.NewTypeError("Invalid array length")
+		}
+		if errVal := arrayCreateLengthGuard(newLen); errVal != nil {
+			return errVal
+		}
 		cp := make([]object.Value, 0, int(l.n)+len(items))
 		for i := 0; i < start; i++ {
 			cp = append(cp, l.get(int64(i)))
@@ -937,6 +955,9 @@ func setupArrayProto() *object.Object {
 	p.SetBuiltinProperty("with", object.NewBuiltinMethod("with", func(this object.Value, args ...object.Value) object.Value {
 		l, errVal := asArrayLike("with", this)
 		if errVal != nil {
+			return errVal
+		}
+		if errVal := arrayCreateLengthGuard(l.n); errVal != nil {
 			return errVal
 		}
 		if len(args) == 0 {
@@ -975,6 +996,12 @@ func setupArrayProto() *object.Object {
 			j := n - 1 - i
 			loHas, hiHas := l.has(i), l.has(j)
 			lo, hi := l.get(i), l.get(j)
+			// getter 抛错 (StopReverse 等) 经回调桥记入 l.err, 必须立即中止,
+			// 否则 2^53 长度的接收者会空转数十亿次触发执行超时
+			// (length-exceeding-integer-limit-with-object/proxy 族)。
+			if l.err != nil {
+				return l.err
+			}
 			if hiHas {
 				l.set(i, hi)
 			} else if o, ok := l.obj.(*object.Object); ok && l.arr == nil {
@@ -1904,6 +1931,22 @@ func toLength(v object.Value) int64 {
 		return 9007199254740991
 	}
 	return int64(n)
+}
+
+// arrayCreateLengthGuard 落实 ArrayCreate (sec-array-create) 的长度校验:
+//   - 规范: length > 2^32-1 ⇒ RangeError (length-exceeding-array-length-limit 族)
+//   - 实现: Gox 数组用 Elements 密实表示, 无稀疏数组, 超过
+//     MaxDenseArrayElements 无法物化, 同样如实报 RangeError 快失败,
+//     避免 make 亿级切片吃爆内存挂死 (与 arraySpeciesCreate 同口径)。
+//
+// 返回非 nil 时调用方必须立即返回该错误值, 且不得读取任何索引属性 ——
+// test262 的 length-exceeding-array-length-limit 用例在索引 0 / 2^32-1 /
+// 2^32 上装了会抛 Test262Error 的 getter, 提前读任一个都会误报。
+func arrayCreateLengthGuard(n int64) object.Value {
+	if n > 4294967295 || n > object.MaxDenseArrayElements {
+		return object.NewRangeError("Invalid array length")
+	}
+	return nil
 }
 
 // arrayLike 是 Array.prototype 泛型算法的接收者视图。
