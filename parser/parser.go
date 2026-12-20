@@ -332,7 +332,7 @@ func (p *Parser) isBindingName() bool {
 		return false
 	}
 	return p.curTokenIs(lexer.IDENTIFIER) || p.curTokenIs(lexer.AWAIT) ||
-		p.curTokenIs(lexer.ASYNC)
+		p.curTokenIs(lexer.ASYNC) || p.curTokenIs(lexer.OF)
 }
 
 // peekStartsAwaitOperand 报告 await 之后的 token 是否「必为操作数」——
@@ -379,6 +379,10 @@ func New(l *lexer.Lexer) *Parser {
 	// 注册前缀解析函数
 	p.prefixParseFns = make(map[lexer.TokenType]prefixParseFn)
 	p.registerPrefix(lexer.IDENTIFIER, p.parseIdentifier)
+	// of 是上下文关键字 (for...of 的分隔符), 在标识符/表达式位置仍是合法
+	// Identifier (`var of = TypedArray.of; of();`)。lexer 把它标成 OF 以利于
+	// for 头部解析, 这里在通用标识符路径放行, 与 isBindingName 同口径。
+	p.registerPrefix(lexer.OF, p.parseIdentifier)
 	p.registerPrefix(lexer.INT_LITERAL, p.parseIntegerLiteral)
 	p.registerPrefix(lexer.FLOAT_LITERAL, p.parseFloatLiteral)
 	p.registerPrefix(lexer.BIGINT_LITERAL, p.parseBigIntLiteral)
@@ -1315,7 +1319,7 @@ func (p *Parser) forBindingKeyword() lexer.TokenType {
 	// 绑定名可以是标识符, 也可以是上下文关键字 (yield 在 sloppy 非生成器代码里
 	// 是合法绑定名: `for (var yield of xs)`; async 同理)。这三种 token 之后
 	// peek2 若是 of/in 即对应形态。
-	if peek.Type == lexer.IDENTIFIER ||
+	if peek.Type == lexer.IDENTIFIER || peek.Type == lexer.OF ||
 		(peek.Type == lexer.YIELD && p.yieldIsIdentifier()) {
 		if p.peek2TokenIs(lexer.OF) {
 			return lexer.OF

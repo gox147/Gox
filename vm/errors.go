@@ -185,6 +185,23 @@ func (vm *VM) throwNamedError(name, format string, a ...any) error {
 	return nil
 }
 
+// throwValue 把内建/对象层返回的异常值 (通常为 *object.Error, 可能带
+// Original 原始抛值) 转入 JS 抛出流程。返回值遵循 setIndex 通道约定:
+// nil 表示未被接住 (调用方继续返回), errHandledThrow 表示已被 try/catch
+// 接住 (调用方须直接停止当前指令并 continue)。
+func (vm *VM) throwValue(val object.Value) error {
+	if val == nil {
+		return nil
+	}
+	if e, ok := val.(*object.Error); ok && e.Original != nil {
+		val = e.Original
+	}
+	if !vm.handleThrow(val) {
+		return &ThrowError{Value: val}
+	}
+	return errHandledThrow
+}
+
 // rethrowBridgeError 把回调桥 (object.CallFunction) 报告的错误转回 JS
 // 抛出流程。桥另一侧的异常此前以裸 Go error 直接 return，导致
 // getter/Proxy/数组方法回调里的任何异常都逃出 try/catch。

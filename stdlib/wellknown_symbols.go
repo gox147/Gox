@@ -142,6 +142,14 @@ func applyTASpeciesAccessors(env *runtime.Environment) {
 		}
 		object.SetWellKnownSymbolAccessor(v, sym, getter)
 	}
+	// 规范 23.2.2.4: %TypedArray%[@@species] 访问器同样存在 (getter 返回 this)。
+	// 缺它会让 TypedArray/Symbol.species/* 四条退潮, 也会让
+	// `Object.getOwnPropertyDescriptor(TypedArray, Symbol.species)` 为 undefined。
+	if !env.IsLazyName("TypedArray") {
+		if v, ok := env.Get("TypedArray"); ok && v != nil {
+			object.SetWellKnownSymbolAccessor(v, sym, getter)
+		}
+	}
 }
 
 // setupSymbolToPrimitiveMember 装配 %Symbol.prototype%[@@toPrimitive]。

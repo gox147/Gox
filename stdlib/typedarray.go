@@ -307,48 +307,15 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 		// 的 OwnDescriptor 优先读 PropDescs, 用 DefineOwn 写常量描述符即可,
 		// GetProperty 同样优先读 PropDescs, 取值语义不变。
 		ctor.DefineOwn("BYTES_PER_ELEMENT", object.BuiltinConstProperty(object.NewInt(int64(kind.ElemSize))))
-		// 静态方法
-		ctor.SetProperty("of", object.NewBuiltin("of", func(args ...object.Value) object.Value {
-			ta := object.NewTypedArray(kind, len(args))
-			for i, v := range args {
-				ta.SetElement(i, v)
-			}
-			return ta
-		}))
-		ctor.SetProperty("from", object.NewBuiltin("from", func(args ...object.Value) object.Value {
-			if len(args) == 0 {
-				return object.NewTypeError("%s.from: source is required", kind.Name)
-			}
-			next, ok := object.Iterate(args[0])
-			if !ok {
-				return object.NewTypeError("%s.from: source is not iterable", kind.Name)
-			}
-			var elements []object.Value
-			for {
-				v, done := next()
-				if done {
-					break
-				}
-				elements = append(elements, v)
-			}
-			// mapFn 处理
-			if len(args) > 1 && object.IsCallable(args[1]) {
-				thisArg := object.Value(object.UndefinedSingleton)
-				if len(args) > 2 {
-					thisArg = args[2]
-				}
-				mapped := make([]object.Value, len(elements))
-				for i, v := range elements {
-					mapped[i] = object.CallFunction(args[1], thisArg, v, object.NewInt(int64(i)))
-				}
-				elements = mapped
-			}
-			ta := object.NewTypedArray(kind, len(elements))
-			for i, v := range elements {
-				ta.SetElement(i, v)
-			}
-			return ta
-		}))
+		// 构造契约: 仅经 new 调用 (IsConstructCall); 构造器自行按规范顺序
+		// 解析 new.target.prototype (errorNewTargetProto), 故标记
+		// ResolvesNewTargetProto 让 Reflect.construct 不抢先读 prototype
+		// (参数转换 TypeError 必须早于 proto getter 异常)。
+		ctor.RequiresNew = true
+		ctor.ResolvesNewTargetProto = true
+		// 静态 from/of 是 %TypedArray% 的自有方法 (规范 23.2.2.1/2),
+		// 在下方 taFn 上装配, 具体构造器经 [[Prototype]] 继承 ——
+		// TA.from === TypedArray.from 且 TA.hasOwnProperty("from") === false。
 		// prototype 对象: 规范形态 —— 共享方法全部只在 %TypedArray%.prototype
 		// (经下方 po.Proto = taProto 沿链可达), 具体原型只挂 constructor 与
 		// BYTES_PER_ELEMENT。此前自挂一份方法副本导致
@@ -464,18 +431,128 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 		})
 	}
 	for _, prop := range []string{"buffer", "byteLength", "byteOffset", "length"} {
-		taProto.DefineAccessor(prop, taAcc(prop), nil)
+		taProto.DefineBuiltinAccessor(prop, taAcc(prop), nil)
 	}
 	// %TypedArray%.prototype.constructor 回引 (规范 22.2.3.2):
 	// TypedArray/prototype/constructor.js 断言 === TypedArray (B8 rm4Zcc)。
 	taProto.SetBuiltinProperty("constructor", taFn)
 	setCtorPrototype(taFn, taProto)
+	// %TypedArray%.from (规范 23.2.2.1) / %TypedArray%.of (23.2.2.2):
+	// 用 BuiltinMethod 以便拿到 this (= C 构造器); BuiltinMethod 天然无
+	// [[Construct]] (not-a-constructor 族)。两方法为 taFn 自有属性
+	// {writable:true, enumerable:false, configurable:true}, 具体构造器经
+	// [[Prototype]] 继承 (TA.from === TypedArray.from)。
+	fromFn := object.NewBuiltinMethod("from", func(this object.Value, args ...object.Value) object.Value {
+		if !object.IsConstructor(this) {
+			return object.NewTypeError("TypedArray.from: this is not a constructor")
+		}
+		source := argOrV(args, 0)
+		mapping := false
+		var mapfn object.Value = object.UndefinedSingleton
+		var thisArg object.Value = object.UndefinedSingleton
+		if len(args) > 1 && !isUndefinedValue(args[1]) {
+			if !object.IsCallable(args[1]) {
+				return object.NewTypeError("TypedArray.from: mapfn is not a function")
+			}
+			mapping = true
+			mapfn = args[1]
+			if len(args) > 2 {
+				thisArg = args[2]
+			}
+		}
+		if source == nil || isUndefinedValue(source) || isNullValue(source) {
+			return object.NewTypeError("TypedArray.from: source cannot be null or undefined")
+		}
+		method, merr := getTypedArrayIteratorMethod(source)
+		if merr != nil {
+			return throwFromCtor(merr)
+		}
+		var values []object.Value
+		var arrayLike object.Value
+		var length int64
+		if method != nil {
+			var ierr object.Value
+			values, ierr = typedArrayIterableToList(source, method)
+			if ierr != nil {
+				return throwFromCtor(ierr)
+			}
+			length = int64(len(values))
+		} else {
+			arrayLike = toObjectValue(source)
+			lenVal, lerr := errorGetProperty(arrayLike, "length")
+			if lerr != nil {
+				return throwFromCtor(lerr)
+			}
+			lf, cerr := object.ToIntegerOrInfinity(lenVal)
+			if cerr != nil {
+				return throwFromCtor(cerr)
+			}
+			if lf > 0 {
+				if math.IsInf(lf, 1) || lf > 9007199254740991 {
+					lf = 9007199254740991
+				}
+				length = int64(lf)
+			}
+		}
+		targetVal, terr := typedArrayCreateFromConstructor(this, length)
+		if terr != nil {
+			return throwFromCtor(terr)
+		}
+		target, _ := targetVal.(*object.TypedArray)
+		for k := int64(0); k < length; k++ {
+			var kValue object.Value
+			if method != nil {
+				kValue = values[k]
+			} else {
+				var kerr object.Value
+				kValue, kerr = errorGetProperty(arrayLike, fmt.Sprintf("%d", k))
+				if kerr != nil {
+					return throwFromCtor(kerr)
+				}
+			}
+			if mapping {
+				kValue = object.CallFunction(mapfn, thisArg, kValue, object.NewInt(k))
+				if thr := callbackThrown(); thr != nil {
+					return throwFromCtor(thr)
+				}
+			}
+			if errv := target.SetElementAt(float64(k), kValue); errv != nil {
+				return throwFromCtor(errv)
+			}
+		}
+		return target
+	})
+	fromFn.SetFunctionLength(1)
+	taFn.SetProperty("from", fromFn)
+	ofFn := object.NewBuiltinMethod("of", func(this object.Value, args ...object.Value) object.Value {
+		if !object.IsConstructor(this) {
+			return object.NewTypeError("TypedArray.of: this is not a constructor")
+		}
+		targetVal, terr := typedArrayCreateFromConstructor(this, int64(len(args)))
+		if terr != nil {
+			return throwFromCtor(terr)
+		}
+		target, _ := targetVal.(*object.TypedArray)
+		for k, v := range args {
+			if errv := target.SetElementAt(float64(k), v); errv != nil {
+				return throwFromCtor(errv)
+			}
+		}
+		return target
+	})
+	ofFn.SetFunctionLength(0)
+	taFn.SetProperty("of", ofFn)
 	env.Declare("TypedArray", taFn, false)
 	setRealmTypedArrayCtorProto(reg, taFn)
 
-	// 各具体构造器的 prototype 链到 %TypedArray%.prototype。
+	// 各具体构造器的 prototype 链到 %TypedArray%.prototype;
+	// 构造器函数对象自身 [[Prototype]] 链到 %TypedArray% (规范 23.2.5:
+	// 静态 from/of/species 经原型链继承)。
 	for _, kind := range object.TAKindList() {
 		if ctor, ok := env.Get(kind.Name); ok {
+			if bf, isBF := ctor.(*object.BuiltinFunction); isBF {
+				bf.FuncPrototype = taFn
+			}
 			if pv, ok2 := ctor.GetProperty("prototype"); ok2 {
 				if po, ok3 := pv.(*object.Object); ok3 {
 					po.Proto = taProto
@@ -658,6 +735,19 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 		if perr != nil {
 			return throwFromCtor(perr)
 		}
+		// OrdinaryCreateFromConstructor 会运行用户 getter, 期间可能分离
+		// buffer 或把 resizable buffer 缩小 —— 规范在读取原型之后必须
+		// 重新校验分离状态与 [offset, offset+viewByteLength] 边界。
+		if ab.Detach {
+			return object.NewTypeError("DataView: buffer is detached")
+		}
+		bufLen := len(ab.Data)
+		if offset > bufLen {
+			return object.NewRangeError("DataView: start offset %d is outside the bounds of the buffer", offset)
+		}
+		if length >= 0 && offset+length > bufLen {
+			return object.NewRangeError("DataView: byte length %d is outside the bounds of the buffer", length)
+		}
 		dv := object.NewDataViewFull(ab, offset, length)
 		if proto != nil {
 			dv.SetProto(proto)
@@ -665,6 +755,9 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 		return dv
 	})
 	dvFn.RequiresNew = true
+	// 构造体内部按规范顺序 (参数校验之后) 才解析 new.target.prototype,
+	// 让 Reflect.construct 不抢先读 prototype。
+	dvFn.ResolvesNewTargetProto = true
 	dvProto := object.NewObject()
 	for _, name := range object.DataViewMethodNames() {
 		dvProto.SetBuiltinProperty(name, object.DataViewMethod(name))
@@ -939,77 +1032,287 @@ func arrayBufferSlice(this object.Value, args []object.Value, shared, immutable 
 	return nb
 }
 
-// constructTypedArray 实现 new XxxArray(...) 的分支逻辑。
-func constructTypedArray(kind object.TAKind, args []object.Value) object.Value {
-	if len(args) == 0 || args[0] == object.UndefinedSingleton {
-		return object.NewTypedArray(kind, 0)
+// typedArrayNewTargetProto 解析 new.target.prototype (GetPrototypeFromConstructor),
+// 默认原型取当前 realm 该类型的 %TypedArray.prototype%。
+func typedArrayNewTargetProto(kind object.TAKind) (object.Value, object.Value) {
+	var defaultProto object.Value
+	if p, ok := object.GetTypedArrayProto(kind.Name); ok {
+		defaultProto = p
 	}
-	switch src := args[0].(type) {
-	case *object.Number:
-		// new Uint8Array(n)
-		n := src.Value
-		if n < 0 || n != float64(int(n)) {
-			return object.NewRangeError("%s: invalid length", kind.Name)
+	return errorNewTargetProto(object.PendingConstructTarget(), kind.Name, defaultProto)
+}
+
+// constructTypedArray 实现 %TypedArray% 构造器 (规范 23.2.5.1 / 各重载):
+//   - 仅经 new 调用 (RequiresNew 构造窗口), 否则 TypeError;
+//   - 非对象首参: 先 ToIndex (错误早于 newTarget.prototype 解析);
+//   - 对象首参: 先 AllocateTypedArray (解析 newTarget.prototype), 再按
+//     ArrayBuffer / TypedArray / 可迭代 / array-like 分派;
+//   - 元素写入按规范 Set 语义传播 ToNumber/ToBigInt 异常。
+func constructTypedArray(kind object.TAKind, args []object.Value) object.Value {
+	if !object.IsConstructCall() {
+		return object.NewTypeError("%s constructor requires 'new'", kind.Name)
+	}
+	maxElems := int64(object.MaxArrayBufferAllocBytes) / int64(kind.ElemSize)
+	// alloc 以已解析的原型创建长度为 n 的独立 TypedArray。
+	alloc := func(n int64, proto object.Value) object.Value {
+		if n < 0 || n > maxElems {
+			return object.NewRangeError("%s: allocation size exceeds implementation limit", kind.Name)
 		}
-		return object.NewTypedArray(kind, int(n))
-	case *object.TypedArray:
-		ta := object.NewTypedArray(kind, src.ArrLength())
-		for i := 0; i < src.ArrLength(); i++ {
-			ta.SetElement(i, src.GetElement(i))
+		ta := object.NewTypedArray(kind, int(n))
+		if proto != nil {
+			ta.ProtoOverride = proto
 		}
 		return ta
-	case *object.ArrayBuffer:
-		// new Uint8Array(buffer[, byteOffset[, length]])
-		// length 省略时为 length-tracking 视图 (ES2024: 跟随 buffer 当前
-		// 字节长, resizable buffer resize 后视图长度随之变化)。
-		off := 0
-		if len(args) > 1 {
-			off = int(toFloat(args[1]))
+	}
+	if len(args) == 0 {
+		proto, perr := typedArrayNewTargetProto(kind)
+		if perr != nil {
+			return throwFromCtor(perr)
 		}
-		if off < 0 || off > len(src.Data) || off%kind.ElemSize != 0 {
-			return object.NewRangeError("%s: view extends beyond buffer bounds", kind.Name)
+		return alloc(0, proto)
+	}
+	first := args[0]
+	if first == nil {
+		first = object.UndefinedSingleton
+	}
+	if !isObjectLikeValue(first) {
+		// 非对象首参: ToIndex(length); 参数错误必须先于 prototype 读取。
+		n, errv := object.ToIndexValue(first)
+		if errv != nil {
+			return throwFromCtor(errv)
+		}
+		proto, perr := typedArrayNewTargetProto(kind)
+		if perr != nil {
+			return throwFromCtor(perr)
+		}
+		return alloc(n, proto)
+	}
+	proto, perr := typedArrayNewTargetProto(kind)
+	if perr != nil {
+		return throwFromCtor(perr)
+	}
+	switch src := first.(type) {
+	case *object.ArrayBuffer:
+		// new TA(buffer[, byteOffset[, length]])
+		var off int64
+		if len(args) > 1 {
+			var errv object.Value
+			off, errv = object.ToIndexValue(args[1])
+			if errv != nil {
+				return throwFromCtor(errv)
+			}
+		}
+		if off%int64(kind.ElemSize) != 0 {
+			return object.NewRangeError("%s: start offset is not a multiple of element size", kind.Name)
+		}
+		if src.Detach {
+			return object.NewTypeError("%s: buffer is detached", kind.Name)
+		}
+		bufBytes := int64(len(src.Data))
+		if off > bufBytes {
+			return object.NewRangeError("%s: start offset is outside the bounds of the buffer", kind.Name)
 		}
 		if len(args) > 2 && !isUndefinedValue(args[2]) {
-			length := int(toFloat(args[2]))
-			if length < 0 || off+length*kind.ElemSize > len(src.Data) {
-				return object.NewRangeError("%s: view extends beyond buffer bounds", kind.Name)
+			ln, errv := object.ToIndexValue(args[2])
+			if errv != nil {
+				return throwFromCtor(errv)
 			}
-			return object.NewTypedArrayView(kind, src, off, length)
-		}
-		return object.NewTypedArrayView(kind, src, off, -1)
-	}
-	// 可迭代: Array / Set / string 等
-	if next, ok := object.Iterate(args[0]); ok {
-		var elements []object.Value
-		for {
-			v, done := next()
-			if done {
-				break
+			if src.Detach {
+				return object.NewTypeError("%s: buffer is detached", kind.Name)
 			}
-			elements = append(elements, v)
-		}
-		ta := object.NewTypedArray(kind, len(elements))
-		for i, v := range elements {
-			ta.SetElement(i, v)
-		}
-		return ta
-	}
-	// array-like: { length: n, 0: v0, ... } (无 Symbol.iterator)
-	if lv, ok := args[0].GetProperty("length"); ok {
-		n := int(toFloat(lv))
-		if n >= 0 {
-			ta := object.NewTypedArray(kind, n)
-			for i := 0; i < n; i++ {
-				v, _ := args[0].GetProperty(fmt.Sprintf("%d", i))
-				if v == nil {
-					v = object.UndefinedSingleton
-				}
-				ta.SetElement(i, v)
+			if ln > bufBytes || off+ln*int64(kind.ElemSize) > bufBytes {
+				return object.NewRangeError("%s: byte length is outside the bounds of the buffer", kind.Name)
+			}
+			ta := object.NewTypedArrayView(kind, src, int(off), int(ln))
+			if proto != nil {
+				ta.ProtoOverride = proto
 			}
 			return ta
 		}
+		// 固定长度 ArrayBuffer 的剩余字节必须是元素大小的整数倍; resizable
+		// (length-tracking) 视图允许当前字节长不对齐, 元素映射在越界时按
+		// IsValidIntegerIndex 动态裁决。
+		if src.MaxByteLength < 0 && (bufBytes-off)%int64(kind.ElemSize) != 0 {
+			return object.NewRangeError("%s: byte length is not a multiple of element size", kind.Name)
+		}
+		ta := object.NewTypedArrayView(kind, src, int(off), -1)
+		if proto != nil {
+			ta.ProtoOverride = proto
+		}
+		return ta
+	case *object.TypedArray:
+		if src.Kind.BigInt != kind.BigInt {
+			return object.NewTypeError("%s: source typed array has incompatible content type", kind.Name)
+		}
+		if src.OutOfBounds() {
+			return object.NewTypeError("%s: source typed array is out of bounds", kind.Name)
+		}
+		n := int64(src.ArrLength())
+		ta := alloc(n, proto)
+		taObj, ok := ta.(*object.TypedArray)
+		if !ok {
+			return ta
+		}
+		for i := int64(0); i < n; i++ {
+			if errv := taObj.SetElementAt(float64(i), src.GetElement(int(i))); errv != nil {
+				return throwFromCtor(errv)
+			}
+		}
+		return taObj
 	}
-	return object.NewTypeError("%s: invalid argument", kind.Name)
+	// 其余对象: @@iterator 迭代优先, 否则 array-like。
+	method, merr := getTypedArrayIteratorMethod(first)
+	if merr != nil {
+		return throwFromCtor(merr)
+	}
+	if method != nil {
+		values, ierr := typedArrayIterableToList(first, method)
+		if ierr != nil {
+			return throwFromCtor(ierr)
+		}
+		ta := alloc(int64(len(values)), proto)
+		taObj, ok := ta.(*object.TypedArray)
+		if !ok {
+			return ta
+		}
+		for i, v := range values {
+			if errv := taObj.SetElementAt(float64(i), v); errv != nil {
+				return throwFromCtor(errv)
+			}
+		}
+		return taObj
+	}
+	lenVal, lerr := errorGetProperty(first, "length")
+	if lerr != nil {
+		return throwFromCtor(lerr)
+	}
+	lf, cerr := object.ToIntegerOrInfinity(lenVal)
+	if cerr != nil {
+		return throwFromCtor(cerr)
+	}
+	length := int64(0)
+	if lf > 0 {
+		if math.IsInf(lf, 1) || lf > 9007199254740991 {
+			lf = 9007199254740991
+		}
+		length = int64(lf)
+	}
+	ta := alloc(length, proto)
+	taObj, ok := ta.(*object.TypedArray)
+	if !ok {
+		return ta
+	}
+	for k := int64(0); k < length; k++ {
+		kv, kerr := errorGetProperty(first, fmt.Sprintf("%d", k))
+		if kerr != nil {
+			return throwFromCtor(kerr)
+		}
+		if errv := taObj.SetElementAt(float64(k), kv); errv != nil {
+			return throwFromCtor(errv)
+		}
+	}
+	return taObj
+}
+
+// getTypedArrayIteratorMethod 实现 GetMethod(source, @@iterator):
+// null/undefined 抛 TypeError; 原始值经 ToObject 包装后沿原型链查找
+// (String 的 @@iterator 才能被看到); 未定义/为 null 返回 (nil, nil)。
+func getTypedArrayIteratorMethod(source object.Value) (object.Value, object.Value) {
+	sym := object.GetGlobalSymbol("Symbol.iterator")
+	if sym == nil {
+		return nil, nil
+	}
+	wrapped := source
+	if !isObjectLikeValue(source) {
+		wrapped = toObjectValue(source)
+	}
+	m, errv := getMethodViaSymbol(wrapped, sym)
+	if errv != nil || m != nil {
+		return m, errv
+	}
+	// symbolGetViaChain 只覆盖 *Object/RegExp/SymbolPropertyStore 与带
+	// GetProto 的链; Generator 的 @@iterator 由 GetProperty 的字符串名
+	// 兜底提供 (对象.ToString(sym) = "Symbol(Symbol.iterator)")。普通对象
+	// 沿链查找已在上面处理, 这里只补这类特殊实例的 GetProperty 兜底。
+	if v, ok := wrapped.GetProperty(object.ToString(sym)); ok {
+		if isUndefinedValue(v) || isNullValue(v) {
+			return nil, nil
+		}
+		if !object.IsCallable(v) {
+			return nil, object.NewTypeError("%s is not a function", sym.Inspect())
+		}
+		return v, nil
+	}
+	return nil, nil
+}
+
+// typedArrayIterableToList 迭代器协议收集全部元素 (IteratorToList 语义):
+// 迭代器结果必须为对象; next/done/value 读取异常与 next 调用异常原样传播。
+func typedArrayIterableToList(source, method object.Value) ([]object.Value, object.Value) {
+	iter := object.CallFunction(method, source)
+	if thr := callbackThrown(); thr != nil {
+		return nil, thr
+	}
+	if !isObjectLikeValue(iter) {
+		return nil, object.NewTypeError("TypedArray: iterator is not an object")
+	}
+	nextFn, nerr := errorGetProperty(iter, "next")
+	if nerr != nil {
+		return nil, nerr
+	}
+	if !object.IsCallable(nextFn) {
+		return nil, object.NewTypeError("TypedArray: iterator next is not a function")
+	}
+	var values []object.Value
+	for {
+		res := object.CallFunction(nextFn, iter)
+		if thr := callbackThrown(); thr != nil {
+			return nil, thr
+		}
+		if !isObjectLikeValue(res) {
+			return nil, object.NewTypeError("TypedArray: iterator result is not an object")
+		}
+		doneV, derr := errorGetProperty(res, "done")
+		if derr != nil {
+			return nil, derr
+		}
+		if object.IsTruthyValue(doneV) {
+			break
+		}
+		valV, verr := errorGetProperty(res, "value")
+		if verr != nil {
+			return nil, verr
+		}
+		values = append(values, valV)
+	}
+	return values, nil
+}
+
+// typedArrayCreateFromConstructor 实现 TypedArrayCreateFromConstructor:
+// IsConstructor(C) → Construct(C, « length ») → 结果须为 TypedArray、
+// 不越界、长度不小于 length、且 (写模式) 底层 buffer 非 immutable。
+func typedArrayCreateFromConstructor(c object.Value, length int64) (object.Value, object.Value) {
+	if !object.IsConstructor(c) {
+		return nil, object.NewTypeError("TypedArray: constructor is not a constructor")
+	}
+	newVal := object.ConstructFunction(c, object.NewInt(length))
+	if thr := callbackThrown(); thr != nil {
+		return nil, thr
+	}
+	ta, ok := newVal.(*object.TypedArray)
+	if !ok {
+		return nil, object.NewTypeError("TypedArray: constructor did not return a TypedArray")
+	}
+	if ta.OutOfBounds() {
+		return nil, object.NewTypeError("TypedArray: constructor returned an out-of-bounds TypedArray")
+	}
+	if int64(ta.ArrLength()) < length {
+		return nil, object.NewTypeError("TypedArray: constructor returned a too-small TypedArray")
+	}
+	if ta.Buffer != nil && ta.Buffer.Immutable {
+		return nil, object.NewTypeError("TypedArray: constructor returned a TypedArray with an immutable buffer")
+	}
+	return ta, nil
 }
 
 // ===== ES2026 Uint8Array hex/base64 家族的解码实现 (T3 rewZ3Q) =====

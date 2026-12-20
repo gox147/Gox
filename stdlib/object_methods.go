@@ -3275,7 +3275,11 @@ func defineOneProperty(target object.Value, store object.OwnPropertyStore, key s
 	// 继续走下方普通流程。
 	if ta, ok := store.(*object.TypedArray); ok {
 		if f, isCanonical := object.CanonicalNumericIndexString(key); isCanonical {
-			if !ta.DefineOwnIndexed(f, taDescFromParsed(parsed)) {
+			okSet, errV := ta.DefineOwnIndexedE(f, taDescFromParsed(parsed))
+			if errV != nil {
+				return errV
+			}
+			if !okSet {
 				return object.NewTypeError("Cannot define property %s: invalid descriptor for typed array element", key)
 			}
 			return nil

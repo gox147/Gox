@@ -1610,11 +1610,19 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			// TypedArray: [[Set]] 语义 (SetOwn), 失败在严格模式抛 TypeError。
 			// 此前走 SetProperty 静默吞结果。
 			if ta, isTA := obj.(*object.TypedArray); isTA {
-				if !ta.SetOwn(propName, val) && vm.currentFrameIsStrict() {
+				okSet, errV := ta.SetOwnE(propName, val)
+				if errV != nil {
+					if err := vm.throwValue(errV); err != nil {
+						return err
+					}
+					continue
+				}
+				if !okSet && vm.currentFrameIsStrict() {
 					if err := vm.throwNamedError("TypeError",
 						"Cannot assign to read only property '%s' of object", propName); err != nil {
 						return err
 					}
+					continue
 				}
 				if err := vm.checkCallbackErr(); err != nil {
 					if terr := vm.rethrowBridgeError(err); terr != nil {

@@ -298,44 +298,19 @@ func toBigIntE(v Value) (Value, Value) {
 			return nil, NewSyntaxError(fmt.Sprintf("Cannot convert %s to a BigInt", t.Inspect()))
 		}
 		return NewBigInt(bi), nil
+	case *Symbol:
+		return nil, NewTypeError("Cannot convert a Symbol value to a BigInt")
 	}
 	if v == nil || v == UndefinedSingleton || v == NullSingleton {
 		return nil, NewTypeError("Cannot convert %s to a BigInt", v.Inspect())
 	}
-	if _, ok := v.(*Symbol); ok {
-		return nil, NewTypeError("Cannot convert a Symbol value to a BigInt")
+	// 对象: ToPrimitive(v, number) (@@toPrimitive 优先, 其次 valueOf → toString),
+	// 结果必须是原始值且能按 ToBigInt 转换; 回调桥异常原样传播。
+	prim, errv := toPrimitiveNumber(v)
+	if errv != nil {
+		return nil, errv
 	}
-	// 对象: 先 valueOf 再 toString。
-	if vo, ok := v.GetProperty("valueOf"); ok && IsCallable(vo) {
-		r := CallFunction(vo, v)
-		if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
-			return nil, ev
-		}
-		if err, isErr := r.(*Error); isErr {
-			return nil, err
-		}
-		switch r.(type) {
-		case *BigInt, *Number, *Boolean, *String:
-			return toBigIntE(r)
-		}
-	}
-	if ts, ok := v.GetProperty("toString"); ok && IsCallable(ts) {
-		r := CallFunction(ts, v)
-		if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
-			return nil, ev
-		}
-		if err, isErr := r.(*Error); isErr {
-			return nil, err
-		}
-		if s, isStr := r.(*String); isStr {
-			bi, ok := ParseBigIntString(s.Value)
-			if !ok {
-				return nil, NewSyntaxError(fmt.Sprintf("Cannot convert %s to a BigInt", s.Inspect()))
-			}
-			return NewBigInt(bi), nil
-		}
-	}
-	return nil, NewTypeError("Cannot convert %s to a BigInt", v.Inspect())
+	return toBigIntE(prim)
 }
 
 type TypedArray struct {
@@ -451,28 +426,42 @@ func (t *TypedArray) SetProperty(name string, val Value) {
 //     返回 false / 可扩展时新建 (internals/Set key-is-not-canonical-index /
 //     key-is-not-numeric-index 家族)。
 func (t *TypedArray) SetOwn(name string, val Value) bool {
+	ok, errv := t.SetOwnE(name, val)
+	if errv != nil {
+		panic(errv)
+	}
+	return ok
+}
+
+// SetOwnE 是 SetOwn 的显式错误版本: 第二个返回值为非 nil 表示元素转换
+// / 访问器 setter 抛出的异常值, 调用方必须立即作为 JS 异常传播。VM 与
+// Reflect.set 走本方法 (此前 SetOwn 直接 panic, 逃出 VM 成为 "VM panic")。
+func (t *TypedArray) SetOwnE(name string, val Value) (bool, Value) {
 	if f, ok := canonicalNumericIndex(name); ok {
-		if t.isValidIntegerIndex(f) {
-			if err := t.setElementE(int(f), val); err != nil {
-				panic(err) // BigInt 转换错误经 panic 桥抛出 (与 setElement 一致)
-			}
+		// ES2026 immutable ArrayBuffer: 规范 [[Set]] 对规范数值索引键在
+		// 转换值之前直接返回 false (不调用 valueOf/toString)。
+		if t.Buffer != nil && t.Buffer.Immutable {
+			return false, nil
 		}
-		return true
+		if errv := t.SetElementAt(f, val); errv != nil {
+			return false, errv
+		}
+		return true, nil
 	}
 	if t.PropDescs != nil {
 		if d, ok := t.PropDescs[name]; ok && !d.Deleted {
 			if acc, isAcc := d.Value.(*Accessor); isAcc {
 				if acc.Setter == nil {
-					return false
+					return false, nil
 				}
 				CallFunction(acc.Setter, t, val)
-				if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
-					panic(ev)
+				if ev := TakeThrownValue(); ev != UndefinedSingleton {
+					return false, ev
 				}
-				return true
+				return true, nil
 			}
 			if !d.Writable {
-				return false
+				return false, nil
 			}
 			d.Value = val
 			t.PropDescs[name] = d
@@ -481,15 +470,15 @@ func (t *TypedArray) SetOwn(name string, val Value) bool {
 					t.Props[name] = val
 				}
 			}
-			return true
+			return true, nil
 		}
 	}
 	if _, ok := t.Props[name]; ok {
 		t.Props[name] = val
-		return true
+		return true, nil
 	}
 	if !t.IsExtensible() {
-		return false
+		return false, nil
 	}
 	if t.Props == nil {
 		t.Props = make(map[string]Value)
@@ -498,7 +487,7 @@ func (t *TypedArray) SetOwn(name string, val Value) bool {
 		t.propOrder = append(t.propOrder, name)
 	}
 	t.Props[name] = val
-	return true
+	return true, nil
 }
 
 // DeleteOwn 实现 Integer-Indexed exotic [[Delete]] (10.7.8.6):
@@ -691,43 +680,63 @@ func (t *TypedArray) setElement(i int, val Value) {
 // setElementE 是 setElement 的显式错误版本。写入 BigInt 视图且值无法转为
 // BigInt 时返回该 *Error (调用方须立即透传), 成功返回 nil。
 func (t *TypedArray) setElementE(i int, val Value) (err Value) {
-	if i < 0 || i >= t.arrLength() {
+	return t.SetElementAt(float64(i), val)
+}
+
+// SetElementAt 实现 IntegerIndexedElementSet 的完整规范顺序:
+//   - 先按内容类型做 ? ToBigInt(value) / ? ToNumber(value) (用户 valueOf/
+//     @@toPrimitive 可抛错, 也可能在转换期间 resize/detach buffer);
+//   - 转换成功后再校验 IsValidIntegerIndex (越界/分离/-0/非整数静默忽略);
+//   - immutable buffer 抛 TypeError。
+//
+// 返回 nil 表示成功 (含"转换成功但越界不写")。
+func (t *TypedArray) SetElementAt(f float64, val Value) Value {
+	if t.Kind.BigInt {
+		bv, convErr := toBigIntE(val)
+		if convErr != nil {
+			return convErr
+		}
+		if !t.isValidIntegerIndex(f) {
+			return nil
+		}
+		if t.Buffer != nil && t.Buffer.Immutable {
+			return NewTypeError("Cannot write to an immutable ArrayBuffer")
+		}
+		bi, _ := bv.(*BigInt)
+		if bi == nil {
+			return NewTypeError("Cannot convert value to a BigInt")
+		}
+		b := t.bytes()
+		off := int(f) * t.Kind.ElemSize
+		binary.LittleEndian.PutUint64(b[off:], bigIntToBits(bi, t.Kind.Signed))
 		return nil
 	}
-	// ES2026 immutable ArrayBuffer: 任何元素写入都抛 TypeError。
+	num, convErr := toNumberFull(val)
+	if convErr != nil {
+		return convErr
+	}
+	if !t.isValidIntegerIndex(f) {
+		return nil
+	}
 	if t.Buffer != nil && t.Buffer.Immutable {
 		return NewTypeError("Cannot write to an immutable ArrayBuffer")
 	}
 	b := t.bytes()
 	w := t.Kind.ElemSize
-	off := i * w
-	// BigInt 视图: 转换可能抛错, 单独走一层 recover。
-	if t.Kind.BigInt && w == 8 {
-		defer func() {
-			if r := recover(); r != nil {
-				if e, ok := r.(*Error); ok {
-					err = e
-					return
-				}
-				panic(r)
-			}
-		}()
-		binary.LittleEndian.PutUint64(b[off:], bigIntElementBits(val, t.Kind.Signed))
-		return nil
-	}
+	off := int(f) * w
 	switch {
 	case t.Kind.Float && w == 4:
-		binary.LittleEndian.PutUint32(b[off:], math.Float32bits(float32(toNumberValue(val))))
+		binary.LittleEndian.PutUint32(b[off:], math.Float32bits(float32(num)))
 	case t.Kind.Float && w == 8:
-		binary.LittleEndian.PutUint64(b[off:], math.Float64bits(toNumberValue(val)))
+		binary.LittleEndian.PutUint64(b[off:], math.Float64bits(num))
 	case w == 1:
-		b[off] = clampInt8(toNumberValue(val), t.Kind.Signed, t.Kind.Clamped)
+		b[off] = clampInt8(num, t.Kind.Signed, t.Kind.Clamped)
 	case w == 2:
-		binary.LittleEndian.PutUint16(b[off:], uint16(clampInt(toNumberValue(val), 16, t.Kind.Signed)))
+		binary.LittleEndian.PutUint16(b[off:], uint16(clampInt(num, 16, t.Kind.Signed)))
 	case w == 4:
-		binary.LittleEndian.PutUint32(b[off:], uint32(clampInt(toNumberValue(val), 32, t.Kind.Signed)))
+		binary.LittleEndian.PutUint32(b[off:], uint32(clampInt(num, 32, t.Kind.Signed)))
 	case w == 8:
-		binary.LittleEndian.PutUint64(b[off:], uint64(int64(toNumberValue(val))))
+		binary.LittleEndian.PutUint64(b[off:], uint64(int64(num)))
 	}
 	return nil
 }
@@ -742,29 +751,15 @@ func (t *TypedArray) setElementE(i int, val Value) (err Value) {
 // 出错时调用方需感知 (set 系列要能中止并抛错), 故这里 panic 一个
 // *Error 由 setElementE 捕获; 无错路径零开销。
 func bigIntElementBits(v Value, signed bool) uint64 {
-	switch t := v.(type) {
-	case *BigInt:
-		return bigIntToBits(t, signed)
-	case *Number:
-		if math.IsNaN(t.Value) || math.IsInf(t.Value, 0) || t.Value != math.Trunc(t.Value) {
-			panic(NewRangeError("Cannot convert %v to a BigInt", t.Value))
-		}
-		return bigIntToBits(bigIntFromFloat(t.Value), signed)
-	case *String:
-		// 规范 ToBigInt(String) = StringToBigInt: 解析失败抛 SyntaxError。
-		bi, ok := ParseBigIntString(t.Value)
-		if !ok {
-			panic(NewSyntaxError(fmt.Sprintf("Cannot convert %s to a BigInt", t.Inspect())))
-		}
-		return bigIntToBits(NewBigInt(bi), signed)
-	case *Boolean:
-		if t.Value {
-			return 1
-		}
-		return 0
-	default:
-		panic(NewTypeError("Cannot convert %s to a BigInt", v.Inspect()))
+	bv, errv := toBigIntE(v)
+	if errv != nil {
+		panic(errv)
 	}
+	bi, _ := bv.(*BigInt)
+	if bi == nil {
+		panic(NewTypeError("Cannot convert value to a BigInt"))
+	}
+	return bigIntToBits(bi, signed)
 }
 
 // bigIntToBits 把 BigInt 回绕到 64 位。
@@ -2226,15 +2221,11 @@ func (t *TypedArray) GetElement(i int) Value    { return t.getElement(i) }
 func (t *TypedArray) SetElement(i int, v Value) { t.setElement(i, v) }
 
 // SetElementValidated 按规范 [[Set]] 数字键语义写元素: f 是 CanonicalNumeric
-// IndexString(number) 的结果本身; IsValidIntegerIndex → IntegerIndexedElement
-// Set, 否则静默忽略 (恒返回 true 的 [[Set]])。此前 vm 层 int(f) 截断导致
-// x[1.5]=v 写元素 1、x[-0]=v 写元素 0 (internals/Set 族)。
-func (t *TypedArray) SetElementValidated(f float64, v Value) {
-	if t.isValidIntegerIndex(f) {
-		if err := t.setElementE(int(f), v); err != nil {
-			panic(err)
-		}
-	}
+// IndexString(number) 的结果本身; 先做 ToNumber/ToBigInt 转换 (用户回调
+// 可抛错), 再校验 IsValidIntegerIndex (无效索引静默忽略, [[Set]] 返回 true)。
+// 返回非 nil 表示转换/写入抛出的异常值, VM 须立即转入抛出流程。
+func (t *TypedArray) SetElementValidated(f float64, v Value) Value {
+	return t.SetElementAt(f, v)
 }
 
 // Base64Decode 导出 base64 解码 (Uint8Array.fromBase64 用)。
@@ -2767,13 +2758,22 @@ func (t *TypedArray) OwnDescriptor(name string) (PropertyDescriptor, bool) {
 //     GetProperty 调用), 数据属性同时落 Props 以支持不经描述符通道的读取。
 func (t *TypedArray) DefineOwn(name string, desc PropertyDescriptor) bool {
 	if f, ok := canonicalNumericIndex(name); ok {
-		return t.DefineOwnIndexed(f, TypedArrayDesc{
+		okSet, errv := t.DefineOwnIndexedE(f, TypedArrayDesc{
 			IsAccessor:  func() bool { _, isAcc := desc.Value.(*Accessor); return isAcc }(),
 			HasWritable: true, Writable: desc.Writable,
 			HasEnumerable: true, Enumerable: desc.Enumerable,
 			HasConfigurable: true, Configurable: desc.Configurable,
 			HasValue: true, Value: desc.Value,
 		})
+		if errv != nil {
+			panic(errv)
+		}
+		return okSet
+	}
+	if !t.IsExtensible() {
+		if _, exists := t.OwnDescriptor(name); !exists {
+			return false
+		}
 	}
 	if t.PropDescs == nil {
 		t.PropDescs = make(map[string]PropertyDescriptor)
@@ -2813,27 +2813,38 @@ type TypedArrayDesc struct {
 //   - 显式收窄 writable/enumerable/configurable → false;
 //   - 数据描述符 (含 {value: v} 部分形态) → 转换写元素, true。
 func (t *TypedArray) DefineOwnIndexed(f float64, d TypedArrayDesc) bool {
+	ok, errv := t.DefineOwnIndexedE(f, d)
+	if errv != nil {
+		panic(errv)
+	}
+	return ok
+}
+
+// DefineOwnIndexedE 是 DefineOwnIndexed 的显式错误版本: 非 nil 错误值
+// 表示写入元素时的转换异常 (ToNumber/ToBigInt 用户回调抛出), 调用方必须
+// 立即按 JS 异常传播。
+func (t *TypedArray) DefineOwnIndexedE(f float64, d TypedArrayDesc) (bool, Value) {
 	if !t.isValidIntegerIndex(f) {
-		return false
+		return false, nil
 	}
 	if d.IsAccessor {
-		return false
+		return false, nil
 	}
 	if d.HasWritable && !d.Writable {
-		return false
+		return false, nil
 	}
 	if d.HasEnumerable && !d.Enumerable {
-		return false
+		return false, nil
 	}
 	if d.HasConfigurable && !d.Configurable {
-		return false
+		return false, nil
 	}
 	if d.HasValue && d.Value != nil {
-		if err := t.setElementE(int(f), d.Value); err != nil {
-			panic(err)
+		if errv := t.SetElementAt(f, d.Value); errv != nil {
+			return false, errv
 		}
 	}
-	return true
+	return true, nil
 }
 
 // ===== 可扩展性 ([[Extensible]]) =====

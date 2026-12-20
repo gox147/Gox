@@ -187,8 +187,12 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		}
 		key := toPropKey(args[1])
 		val := args[2]
+		var receiver object.Value = args[0]
+		if len(args) > 3 {
+			receiver = args[3]
+		}
 		// proxy: set trap 分发; trap 返回 falsy → Reflect.set 返回 false
-		if res, handled, errVal := reflectProxyTrap(target, "set", args[1], val, args[0]); errVal != nil {
+		if res, handled, errVal := reflectProxyTrap(target, "set", args[1], val, receiver); errVal != nil {
 			return errVal
 		} else if handled {
 			return object.NewBoolean(object.IsTruthyValue(res))
@@ -196,14 +200,38 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if p, ok := target.(*object.Proxy); ok {
 			target = p.Target
 		}
-		// TypedArray: [[Set]] (10.7.8.5) —— 规范数值索引静默写/忽略恒 true;
-		// 其余键按 OrdinarySet 自有语义 (不可写 → false)。
+		// TypedArray: [[Set]] (10.7.8.5)。receiver 不是 target 时走
+		// OrdinarySet 语义: 无效规范数值索引直接返回 true (不转换值,
+		// 也不写 receiver/prototype); 有效索引按 receiver 的类型创建/更新
+		// 自有属性。
 		if ta, ok := target.(*object.TypedArray); ok {
 			if sym, isSym := args[1].(*object.Symbol); isSym {
-				ta.SetSymbolProperty(sym, val)
-				return object.TrueSingleton
+				if receiver == object.Value(ta) {
+					ta.SetSymbolProperty(sym, val)
+					return object.TrueSingleton
+				}
+			} else if f, isCanonical := object.CanonicalNumericIndexString(key); isCanonical {
+				if receiver == object.Value(ta) {
+					okSet, errVal := ta.SetOwnE(key, val)
+					if errVal != nil {
+						return errVal
+					}
+					return object.NewBoolean(okSet)
+				}
+				if !ta.IsValidIntegerIndex(f) {
+					return object.TrueSingleton
+				}
+				okSet, errVal := reflectSetDataOnReceiver(key, val, receiver)
+				if errVal != nil {
+					return errVal
+				}
+				return object.NewBoolean(okSet)
 			}
-			return object.NewBoolean(ta.SetOwn(key, val))
+			okSet, errVal := ta.SetOwnE(key, val)
+			if errVal != nil {
+				return errVal
+			}
+			return object.NewBoolean(okSet)
 		}
 		// 不可写 / 不可扩展时必须返回 false，而不是无条件 true
 		if o, ok := target.(*object.Object); ok {
@@ -654,7 +682,11 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			// 按 Reflect.defineProperty 规范返回 false。
 			if ta, isTA := target.(*object.TypedArray); isTA {
 				if f, isCanonical := object.CanonicalNumericIndexString(key); isCanonical {
-					return object.NewBoolean(ta.DefineOwnIndexed(f, taDescFromParsed(parsed)))
+					okSet, errV := ta.DefineOwnIndexedE(f, taDescFromParsed(parsed))
+					if errV != nil {
+						return errV
+					}
+					return object.NewBoolean(okSet)
 				}
 			}
 			store.DefineOwn(key, parsedToDesc(parsed))
@@ -718,6 +750,49 @@ func reflectTargetArg(args []object.Value, api string) (object.Value, object.Val
 		return nil, object.NewTypeError("%s called on non-object", api)
 	}
 	return args[0], nil
+}
+
+// reflectSetDataOnReceiver 实现 OrdinarySet 在目标自有数据描述符可写后
+// 对 receiver 的落盘: receiver 已有自有属性则按现有描述符改值 (访问器/
+// 不可写 → false), 没有则要求 receiver 可扩展并 CreateDataProperty。
+// TypedArray receiver 走 Integer-Indexed exotic 的索引有效性/元素写入
+// (转换异常经第二个返回值传播)。
+func reflectSetDataOnReceiver(key string, val, receiver object.Value) (bool, object.Value) {
+	if !object.IsObjectLike(receiver) {
+		return false, nil
+	}
+	if rta, ok := receiver.(*object.TypedArray); ok {
+		f, isCanonical := object.CanonicalNumericIndexString(key)
+		if !isCanonical {
+			return rta.SetOwnE(key, val)
+		}
+		if !rta.IsValidIntegerIndex(f) {
+			return false, nil
+		}
+		if errv := rta.SetElementAt(f, val); errv != nil {
+			return false, errv
+		}
+		return true, nil
+	}
+	store, ok := receiver.(object.OwnPropertyStore)
+	if !ok {
+		return false, nil
+	}
+	if desc, exists := store.OwnDescriptor(key); exists {
+		if _, isAcc := desc.Value.(*object.Accessor); isAcc {
+			return false, nil
+		}
+		if !desc.Writable {
+			return false, nil
+		}
+		nd := desc
+		nd.Value = val
+		return store.DefineOwn(key, nd), nil
+	}
+	if !object.IsExtensible(receiver) {
+		return false, nil
+	}
+	return store.DefineOwn(key, object.DataProperty(val)), nil
 }
 
 // toPropKey 将属性键值转为字符串。

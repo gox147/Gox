@@ -835,13 +835,20 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 		// 静默忽略, [[Set]] 恒 true); 此前 int(n.Value) 截断, x[1.5]=v 会
 		// 错写元素 1、x[-0]=v 错写元素 0。
 		if n, ok := index.(*object.Number); ok {
-			o.SetElementValidated(n.Value, val)
+			if errV := o.SetElementValidated(n.Value, val); errV != nil {
+				return vm.throwValue(errV)
+			}
 			return nil
 		}
 		if s, ok := index.(*object.String); ok {
-			// [[Set]] 失败 (自有不可写数据属性 / 无 setter 访问器 / 不可扩展)
-			// 在严格模式必须抛 TypeError ([[Set]] 10.7.8.5 → OrdinarySet)。
-			if !o.SetOwn(s.Value, val) {
+			// [[Set]] 失败 (自有不可写数据属性 / 无 setter 访问器 / 不可扩展 /
+			// immutable buffer) 在严格模式必须抛 TypeError; 元素转换/访问器
+			// setter 抛出的异常值经 throwValue 进入正常抛出流程。
+			okSet, errV := o.SetOwnE(s.Value, val)
+			if errV != nil {
+				return vm.throwValue(errV)
+			}
+			if !okSet {
 				if vm.currentFrameIsStrict() {
 					return vm.throwNamedError("TypeError",
 						"Cannot assign to read only property '%s' of object", s.Value)
