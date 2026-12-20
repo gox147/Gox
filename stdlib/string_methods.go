@@ -127,8 +127,18 @@ func toPrimitiveToString(v object.Value) (*object.String, object.Value) {
 // @@toPrimitive 优先（结果必须是原始值），否则 OrdinaryToPrimitive 的
 // toString → valueOf 两步。对象结果一律 TypeError。
 func ordinaryToPrimitiveString(obj *object.Object) (object.Value, object.Value) {
-	sym := object.GetGlobalSymbol("Symbol.toPrimitive")
-	if m, ok := obj.GetSymbolProperty(sym); ok && object.IsCallable(m) {
+	// 规范 GetMethod(O, @@toPrimitive)：必须沿原型链 Get 并展开 getter。
+	// 旧写法 obj.GetSymbolProperty(sym) 只查自有 SymbolProperties 且**不展开
+	// accessor** —— 对象字面量的 get [Symbol.toPrimitive]() 存的是 *Accessor，
+	// 会被 IsCallable 判假而整条 @@toPrimitive 分支被跳过，this-value-object-
+	// toprimitive-* 族因此错误地落到 toString。改用 getMethodViaSymbol：
+	// getter 抛错原样传播、返回非 callable 按规范抛 TypeError、返回 undefined
+	// 则回落 OrdinaryToPrimitive（this-value-object-tostring-meth-priority）。
+	m, errv := getMethodViaSymbol(obj, object.GetGlobalSymbol("Symbol.toPrimitive"))
+	if errv != nil {
+		return nil, errv
+	}
+	if m != nil {
 		r := object.CallFunction(m, obj, object.NewString("string"))
 		// 回调抛错必须**立即**原样传播。回调桥出错时返回 UndefinedSingleton
 		// 而非 nil —— 不检查的话用户异常被吞、转换错误地拿到 "undefined"
