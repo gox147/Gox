@@ -106,7 +106,13 @@ func setupSymbolSpeciesMembers(env *runtime.Environment) {
 			}
 			return this
 		})
-	for _, name := range []string{"Array", "Map", "Set", "Promise"} {
+	// RegExp 构造器同样带 @@species 访问器 (ES2024 27.5.1.10): 与
+	// Array/Map/Set/Promise 同形态的 `get [Symbol.species]() { return this; }`。
+	// 此前漏装, RegExp/Symbol.species/* 的 getOwnPropertyDescriptor 读到
+	// undefined (descriptor.js/length.js/symbol-species*.js/return-value.js),
+	// 且 RegExp.prototype[@@match]/[@@split] 的 SpeciesConstructor 也退化为
+	// 名称兜底而非走规范的 @@species 读取路径。
+	for _, name := range []string{"Array", "Map", "Set", "Promise", "RegExp"} {
 		v, ok := env.Get(name)
 		if !ok || v == nil {
 			continue

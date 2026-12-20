@@ -134,6 +134,23 @@ func setupSymbolFunction(env *runtime.Environment, reg *object.RealmRegistry) {
 		}
 		return object.NewTypeError("Symbol.prototype.valueOf requires that 'this' be a Symbol")
 	}))
+	// ES2024 20.4.3.2 %Symbol.prototype%[description]: 只读访问器,
+	// { enumerable: false, configurable: true }。this 非 Symbol/包装对象
+	// 抛 TypeError; 描述为空 (Symbol()/Symbol(undefined)/Symbol('')) 返回
+	// undefined (空串在规范里归一为 undefined)。
+	// 此前完全未装配, Symbol/prototype/description/* 的 descriptor 读不到
+	// getter, this-val-* 用例也无法测到类型校验。
+	symbolProto.DefineBuiltinAccessor("description",
+		object.NewBuiltinMethod("get description", func(this object.Value, args ...object.Value) object.Value {
+			sym, ok := thisSymbolValue(this)
+			if !ok {
+				return object.NewTypeError("Symbol.prototype.description requires that 'this' be a Symbol")
+			}
+			if sym.Description == "" {
+				return object.UndefinedSingleton
+			}
+			return object.NewString(sym.Description)
+		}), nil)
 	setToStringTag(symbolProto, "Symbol")
 	setCtorPrototype(symbolFn, symbolProto)
 	setRealmSymbolProto(reg, symbolProto)

@@ -15,6 +15,16 @@ func ProtoOf(v Value) Value {
 		return t.Proto
 	case *Array:
 		return t.GetProto()
+	// JSIterator (Array/Map/Set/String/RegExp 内建迭代器 + Iterator helpers
+	// 派生迭代器): 实例 [[Prototype]] 在类型注册表 (IteratorProto) 里,
+	// GetProto 是唯一事实来源。缺此分支时 instanceof / @@hasInstance 沿链
+	// 查找直接断在第一步, 退化为 matchBuiltinType 名称兜底 —— 对 Iterator
+	// 全局无匹配, `helper() instanceof Iterator` 恒 false
+	// (Iterator/prototype/*/result-is-iterator 与 Iterator/concat|zip|
+	// zipKeyed/result-is-iterator 族)。GetProperty 的鸭子类型入口虽然
+	// 返回同一原型, 但那是属性查找, 不能代替原型链遍历。
+	case *JSIterator:
+		return t.GetProto()
 	// Map/Set (含 WeakMap/WeakSet): 实例级原型字段优先 —— WeakMap 复用
 	// *Map 存储但绑定独立原型, 缺此分支时 instanceof 退化为名称匹配,
 	// `new WeakMap() instanceof WeakMap` 失准 (rFXXbq)。
