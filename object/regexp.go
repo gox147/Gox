@@ -122,7 +122,35 @@ func (r *RegExp) GetProperty(name string) (Value, bool) {
 	case "source":
 		return NewString(r.Pattern), true
 	case "flags":
-		return NewString(r.Flags), true
+		// 规范 sec-get-regexp.prototype.flags: 返回 d g i m s u v y 固定序,
+		// 与构造传入的原始顺序无关 (return-order.js: yusmigd → dgimsuy)。
+		// 与 stdlib/regexp.go 的泛型 flags getter 保持一致口径。
+		var b strings.Builder
+		if r.HasIndices {
+			b.WriteByte('d')
+		}
+		if r.Global {
+			b.WriteByte('g')
+		}
+		if r.IgnoreCase {
+			b.WriteByte('i')
+		}
+		if r.Multiline {
+			b.WriteByte('m')
+		}
+		if r.DotAll {
+			b.WriteByte('s')
+		}
+		if r.Unicode {
+			b.WriteByte('u')
+		}
+		if r.UnicodeSets {
+			b.WriteByte('v')
+		}
+		if r.Sticky {
+			b.WriteByte('y')
+		}
+		return NewString(b.String()), true
 	case "global":
 		return NewBoolean(r.Global), true
 	case "ignoreCase":

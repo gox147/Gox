@@ -697,7 +697,42 @@ func setupRegExpProto(regexpCtor object.Value) *object.Object {
 	// 规范: 这些是 %RegExp.prototype% 上的 **getter 访问器** (非数据属性),
 	// Object.getOwnPropertyDescriptor(RegExp.prototype, "source").get 必须是
 	// 函数; 对不兼容 receiver 抛 TypeError。值仍由 *RegExp.GetProperty 提供。
-	for _, prop := range []string{"source", "flags", "global", "ignoreCase",
+	//
+	// flags 是这族里的例外: sec-get-regexp.prototype.flags 定义它是**泛型**
+	// getter —— 步骤 2 只要求 Type(R) 是 Object, 之后按 d g i m s u v y 顺序
+	// 逐项 ToBoolean(? Get(R, prop)) 拼接, 不做 [[RegExpMatcher]] brand-check。
+	// 旧实现把它和其余 9 个 getter 一起走 regExpThis, 于是 coercion-* /
+	// get-order / rethrow / return-order / this-val-regexp-prototype 一族用例
+	// 全被 "incompatible receiver" 误杀; 且直接返回内部 r.Flags 原始串,
+	// yusmigd 之类未按规范序规范化 (return-order.js 断言)。
+	// 本轮把 flags 拆出来单独实现泛型版本, 其余 9 个 brand-check getter 不变。
+	p.DefineNonEnumerableAccessor("flags", object.NewBuiltinMethod("get flags", func(this object.Value, args ...object.Value) object.Value {
+		if this == nil || !object.IsObjectValue(this) {
+			return thisTypeError("RegExp", "flags", this)
+		}
+		var result strings.Builder
+		for _, fg := range []struct{ prop, letter string }{
+			{"hasIndices", "d"},
+			{"global", "g"},
+			{"ignoreCase", "i"},
+			{"multiline", "m"},
+			{"dotAll", "s"},
+			{"unicode", "u"},
+			{"unicodeSets", "v"},
+			{"sticky", "y"},
+		} {
+			v, errVal := splitSpecGet(this, fg.prop)
+			if errVal != nil {
+				return errVal
+			}
+			if toBool(v) {
+				result.WriteString(fg.letter)
+			}
+		}
+		return object.NewString(result.String())
+	}), nil)
+
+	for _, prop := range []string{"source", "global", "ignoreCase",
 		"multiline", "dotAll", "sticky", "unicode", "unicodeSets", "hasIndices"} {
 		prop := prop
 		p.DefineNonEnumerableAccessor(prop, object.NewBuiltinMethod("get "+prop, func(this object.Value, args ...object.Value) object.Value {
