@@ -10,6 +10,14 @@ import "strconv"
 //
 // GetProperty("next") 返回符合迭代器协议的结果对象 {value, done}，
 // GetProperty("Symbol(Symbol.iterator)") 返回自身，使迭代器天然可迭代。
+// Iterator helper 的 GeneratorState 取值（见 JSIterator.genState）。
+const (
+	genSuspendedStart uint8 = iota // 尚未产出任何值（首次 next 未调用）
+	genSuspendedYield              // 已 yield 至少一次，停在产出点
+	genExecuting                   // return() 正在恢复执行（不可重入）
+	genCompleted                   // 迭代已终结
+)
+
 type JSIterator struct {
 	Name string
 	// NextFn 返回 (value, done)。done 为 true 时迭代结束，value 应为 undefined。
@@ -28,6 +36,13 @@ type JSIterator struct {
 	// throwIfError 转为抛出) —— 底层 next 抛错经回调桥暂存于此,
 	// helper 迭代器借此把错误从 NextFn (无错误通道) 带出。
 	PendingErr Value
+
+	// genState 模拟 %IteratorHelperPrototype% 的 GeneratorState（规范
+	// 27.1.2.1 / 27.5.3）。仅 helper 派生迭代器（ReturnHook != nil）使用,
+	// 驱动 suspended-start / suspended-yield / executing / completed 的重入
+	// 语义。取值 0=suspended-start, 1=suspended-yield, 2=executing,
+	// 3=completed。普通内建迭代器（数组/字符串等, ReturnHook==nil）忽略。
+	genState uint8
 
 	// bag 承载实例的普通自有属性 (expando / defineProperty)。
 	bag           PropBag
@@ -84,12 +99,32 @@ func (it *JSIterator) GetProperty(name string) (Value, bool) {
 			if !sameSlots(this) {
 				return NewTypeError("Method Iterator.prototype.next called on incompatible receiver")
 			}
+			// GeneratorValidate（仅 helper 派生迭代器）: executing 状态不可重入
+			// (return 恢复期间的 it.next() 必须抛 TypeError); completed 状态
+			// 直接返回完成结果, 不再步进底层。
+			if it.ReturnHook != nil {
+				if it.genState == genExecuting {
+					return NewTypeError("Generator is already executing")
+				}
+				if it.genState == genCompleted {
+					return NewIteratorResult(UndefinedSingleton, true)
+				}
+			}
 			if it.PendingErr != nil {
 				err := it.PendingErr
 				it.PendingErr = nil
 				return err
 			}
 			v, done := it.Next()
+			// 推进 helper 的 GeneratorState: 产出值 → suspended-yield,
+			// 迭代结束 → completed（suspended-start 首次成功产出即离开起点）。
+			if it.ReturnHook != nil {
+				if done {
+					it.genState = genCompleted
+				} else {
+					it.genState = genSuspendedYield
+				}
+			}
 			// NextFn 执行期间可能设置 PendingErr (回调桥抛错经 helper
 			// 关闭底层后记入): 必须立即返回, 否则错误延后一步才抛,
 			// 本次调用错误地返回 done 结果。
@@ -115,19 +150,40 @@ func (it *JSIterator) GetProperty(name string) (Value, bool) {
 			if !sameSlots(this) {
 				return NewTypeError("Method Iterator.prototype.return called on incompatible receiver")
 			}
-			// 已关闭 (closed) 或已耗尽 (exhausted) 都不再转发 —— 规范
-			// [[Done]] 槽置真后 return() 直接返回完成结果, 底层 return
-			// 只转发一次 (return-is-forwarded 族: 第二次调用必须保持 1)。
-			if it.ReturnHook != nil && !it.exhausted && !it.closed {
+			// GeneratorValidate: executing 状态（return 恢复期）不可重入。
+			if it.genState == genExecuting {
+				return NewTypeError("Generator is already executing")
+			}
+			// 完成态 (completed / exhausted / closed) 直接返回完成结果,
+			// 不再转发底层 return (return-is-forwarded 族: 只转发一次)。
+			if it.genState == genCompleted || it.exhausted || it.closed {
+				return NewIteratorResult(UndefinedSingleton, true)
+			}
+			// 仅剩 suspended-start / suspended-yield 两态进入关闭流程。
+			if it.genState == genSuspendedYield {
+				// GeneratorResumeAbrupt: 恢复执行期间状态置 executing —— 底层
+				// IteratorClose 中重入的 it.next()/it.return() 因
+				// GeneratorValidate 抛 TypeError (suspended-yield-*-calls-* 族);
+				// 恢复完成后置 completed。
+				it.genState = genExecuting
 				ev := it.ReturnHook()
-				// 关闭是否成功都要标记已关闭: 关闭抛错后再 next() 必须是
-				// 完成态、return() 不再转发 (return-is-not-forwarded-* 族)。
+				it.genState = genCompleted
+				it.closed = true
+				if ev != nil {
+					return ev
+				}
+			} else {
+				// suspended-start: 规范先置 completed 再 IteratorClose —— 期间
+				// 重入的 it.next()/it.return() 见 completed 直接返回完成结果,
+				// 不转发底层、不抛 TypeError (suspended-start-*-calls-* 族),
+				// 避免递归关闭导致的栈溢出。
+				it.genState = genCompleted
+				ev := it.ReturnHook()
 				it.closed = true
 				if ev != nil {
 					return ev
 				}
 			}
-			it.closed = true
 			return NewIteratorResult(UndefinedSingleton, true)
 		}), true
 	case NewSymbol("Symbol.iterator").Inspect():
