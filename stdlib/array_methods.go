@@ -326,7 +326,11 @@ func setupArrayProto() *object.Object {
 		// 规范: this 与每个参数先经 IsConcatSpreadable 判定,
 		// 可展开者按 length/索引逐项拷贝 (支持类数组与 @@isConcatSpreadable)。
 		items := make([]object.Value, 0, len(args)+1)
-		items = append(items, this)
+		// 规范 sec-array.prototype.concat 第 1 步 ToObject(this): 原始值接收者
+		// (concat.call(true)/concat.call(101)) 必须以对应包装对象进入 items,
+		// 否则 [].concat.call(true)[0] 得到原始 true 而非 Boolean 实例
+		// (call-with-boolean / 15.4.4.4-5-c-i-1 族)。
+		items = append(items, toObjectValue(this))
 		items = append(items, args...)
 		var n int64
 		for _, e := range items {
@@ -362,6 +366,19 @@ func setupArrayProto() *object.Object {
 				}
 				n++
 			}
+		}
+		// 规范 Array.prototype.concat 最后一步：Perform ? Set(A, "length", 𝔽(n), true)。
+		// 循环里只在 sl.has(i) 为真时写 setIndexValueOrErr，因此"尾部带空洞"的可展开源
+		// ({length:5} 稀疏对象、fn[@@isConcatSpreadable]=true 的函数、带假 length 的
+		// TypedArray) 的空洞索引从未被写入，结果数组会停在更短的长度（[].concat(fn) 得到
+		// [] 而不是 [undefined × length]）。显式把 length 补到 n，并让 setLenOrThrow
+		// 以 nil 洞补齐（保留稀疏语义），与规范要求一致。
+		res := &arrayLike{obj: a}
+		if arr, ok := a.(*object.Array); ok {
+			res.arr = arr
+		}
+		if lerr := res.setLenOrThrow(n); lerr != nil {
+			return lerr
 		}
 		return a
 	}))
@@ -1406,14 +1423,17 @@ func isConstructorValue(v object.Value) bool {
 	return object.IsConstructor(v)
 }
 
-// isObjectLike 判断值是否为"对象" (IsConstructor/ArraySpeciesCreate 的参数校验用)。
+// isObjectLike 判断值是否为规范意义上的"对象" (Type(V) is Object)。
+// 统一委托给 object.IsObjectValue —— 此前这里是手写类型白名单, 漏掉了
+// *TypedArray / *RegExp / Temporal 实例等, 导致:
+//   - isConcatSpreadable 把带 @@isConcatSpreadable=true 的 TypedArray/RegExp
+//     误判为原始值, 整条 @@isConcatSpreadable 分支被跳过;
+//   - ArraySpeciesCreate 把 TypedArray 构造器/species 结果误判为非对象。
+// object.IsObjectValue 是与 instanceof 同源的完整对象判定 (含 Temporal exotic),
+// 四个调用点 (isConcatSpreadable / ArraySpeciesCreate×2 / species 结果校验)
+// 的规范语义都是 "Type is Object", 换成它既能补齐漏判又不改变既有命中集。
 func isObjectLike(v object.Value) bool {
-	switch v.(type) {
-	case *object.Object, *object.Array, *object.Closure, *object.BuiltinFunction,
-		*object.BuiltinMethod, *object.PrimitiveObject, *object.Proxy:
-		return true
-	}
-	return false
+	return object.IsObjectValue(v)
 }
 
 // setIndexValue 实现 CreateDataPropertyOrThrow(A, Pk, V) (规范 sec-createdataproperty)。
