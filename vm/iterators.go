@@ -32,7 +32,10 @@ func (vm *VM) syncIterStep(iter object.Value) (object.Value, error) {
 		}
 		return makeIterStep(val, done), nil
 	case *runtime.Iterator:
-		val, done := it.Next()
+		val, done, ev := it.NextStep()
+		if ev != nil && ev != object.UndefinedSingleton {
+			return nil, iterThrowError(ev)
+		}
 		return makeIterStep(val, done), nil
 	case *object.Object:
 		nextFn, found := it.GetProperty("next")
@@ -284,6 +287,15 @@ func (vm *VM) disposeExit(scope *bytecode.DisposeScope) error {
 	return nil
 }
 
+// iterThrowError 把迭代器步进返回的 JS 抛出值转成 *ThrowError (还原原始
+// 抛出值 Original), 供调用点经 rethrowBridgeError 走 try/catch 匹配。
+func iterThrowError(ev object.Value) error {
+	if e, ok := ev.(*object.Error); ok && e.Original != nil {
+		ev = e.Original
+	}
+	return &ThrowError{Value: ev}
+}
+
 // throwJSErrorValue 把非 *ThrowError 的 Go error (如 *jsThrow) 转成 JS 异常值。
 // 不是 JS 语言级异常时返回 nil。
 
@@ -325,7 +337,7 @@ func (vm *VM) resolveSymbolIterator(val object.Value) (object.Value, bool, error
 	case *object.Generator:
 		return r, true, nil
 	case *object.JSIterator:
-		return runtime.NewCallbackIterator(r.Next), true, nil
+		return runtime.NewJSIteratorAdapter(r), true, nil
 	case *object.Object:
 		// 用户自建迭代器对象 ({ next, return }): 只要 next 键存在就认。
 		// 由 OP_ITER_STEP / OP_ITER_NEXT 的对象分支驱动 (调 next())。
@@ -379,7 +391,7 @@ func (vm *VM) resolveAsyncSymbolIterator(val object.Value) (object.Value, bool, 
 	case *object.Generator:
 		return r, true, nil
 	case *object.JSIterator:
-		return runtime.NewCallbackIterator(r.Next), true, nil
+		return runtime.NewJSIteratorAdapter(r), true, nil
 	}
 	// Object 即迭代器 (async 迭代器的常见实现): 包 Async-from-Sync 语义
 	// wrapper (own next 懒缓存 —— V8 实测原生 @@asyncIterator 的 next

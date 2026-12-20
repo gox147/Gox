@@ -2132,7 +2132,13 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				// 才第一次暴露 —— 是既有 bug, 不是新引入的。
 				if it, isIter := resolved.(*runtime.Iterator); isIter {
 					for {
-						val, done := it.Next()
+						val, done, ev := it.NextStep()
+						if ev != nil && ev != object.UndefinedSingleton {
+							if terr := vm.rethrowBridgeError(iterThrowError(ev)); terr != nil {
+								return terr
+							}
+							break
+						}
 						if done {
 							break
 						}
@@ -2150,7 +2156,13 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				continue
 			}
 			for {
-				val, done := iter.Next()
+				val, done, ev := iter.NextStep()
+				if ev != nil && ev != object.UndefinedSingleton {
+					if terr := vm.rethrowBridgeError(iterThrowError(ev)); terr != nil {
+						return terr
+					}
+					break
+				}
 				if done {
 					break
 				}
@@ -2320,7 +2332,13 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				continue
 			}
 			if it, ok := iter.(*runtime.Iterator); ok {
-				val, done := it.Next()
+				val, done, ev := it.NextStep()
+				if ev != nil && ev != object.UndefinedSingleton {
+					if terr := vm.rethrowBridgeError(iterThrowError(ev)); terr != nil {
+						return terr
+					}
+					continue
+				}
 				if done {
 					vm.stack.Push(object.UndefinedSingleton)
 				} else {
@@ -2588,7 +2606,13 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				step.SetProperty("done", object.NewBoolean(done))
 				vm.stack.Push(step)
 			case *runtime.Iterator:
-				val, done := it.Next()
+				val, done, ev := it.NextStep()
+				if ev != nil && ev != object.UndefinedSingleton {
+					if terr := vm.rethrowBridgeError(iterThrowError(ev)); terr != nil {
+						return terr
+					}
+					continue
+				}
 				step := object.NewObject()
 				step.SetProperty("value", val)
 				step.SetProperty("done", object.NewBoolean(done))
@@ -2661,7 +2685,13 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				// Prototype%.next, valueWrapper = PromiseResolve(value))。
 				vm.stack.Push(vm.asyncFromSyncAwaitedStep(step))
 			case *runtime.Iterator:
-				val, done := it.Next()
+				val, done, ev := it.NextStep()
+				if ev != nil && ev != object.UndefinedSingleton {
+					if terr := vm.rethrowBridgeError(iterThrowError(ev)); terr != nil {
+						return terr
+					}
+					continue
+				}
 				step := object.NewObject()
 				step.SetProperty("value", val)
 				step.SetProperty("done", object.NewBoolean(done))

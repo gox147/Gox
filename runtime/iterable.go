@@ -20,6 +20,73 @@ type Iterator struct {
 	kind string
 	// nextFn 用于 "callback" 型迭代器，直接驱动 JS 层迭代器
 	nextFn func() (object.Value, bool)
+	// stepFn 用于可报告 JS 抛出值的 callback 型迭代器 (JSIterator 适配器):
+	// 返回 (value, done, thrownValue)。thrownValue 非 nil 表示底层 next()
+	// 抛错/返回错误值, 由 VM 调用点走正常抛异常流程 (try/catch 可捕获)。
+	// NextStep 优先使用它; 旧的 nextFn 路径保持兼容 (无错误通道)。
+	stepFn func() (object.Value, bool, object.Value)
+}
+
+// NewJSIteratorAdapter 把 JS 层 JSIterator 适配为 runtime.Iterator。
+// 普通内置迭代器 (ReturnHook == nil) 走 NextFn 快路径; Iterator helper
+// 派生迭代器经 JS 可见的 next() 方法驱动, 保证 PendingErr / genState /
+// 重入校验等语义与直接调用 iterator.next() 完全一致 (for...of 此前用
+// 原始 NextFn, 会吞掉 helper 的延迟错误)。
+func NewJSIteratorAdapter(it *object.JSIterator) *Iterator {
+	out := &Iterator{kind: "jsiterator"}
+	out.stepFn = func() (object.Value, bool, object.Value) {
+		if it.ReturnHook == nil && it.PendingErr == nil {
+			v, done := it.Next()
+			if it.PendingErr != nil {
+				ev := it.PendingErr
+				it.PendingErr = nil
+				return object.UndefinedSingleton, true, ev
+			}
+			if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
+				return object.UndefinedSingleton, true, ev
+			}
+			return v, done, nil
+		}
+		nextFn, found := it.GetProperty("next")
+		if !found || !object.IsCallable(nextFn) {
+			return object.UndefinedSingleton, true,
+				object.NewTypeError("iterator has no callable next()")
+		}
+		res := object.CallFunction(nextFn, it)
+		if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
+			return object.UndefinedSingleton, true, ev
+		}
+		step, ok := res.(*object.Object)
+		if !ok {
+			return object.UndefinedSingleton, true,
+				object.NewTypeError("iterator next() must return an object")
+		}
+		doneVal, _ := step.GetProperty("done")
+		if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
+			return object.UndefinedSingleton, true, ev
+		}
+		if doneVal != nil && doneVal.IsTruthy() {
+			return object.UndefinedSingleton, true, nil
+		}
+		val, _ := step.GetProperty("value")
+		if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
+			return object.UndefinedSingleton, true, ev
+		}
+		if val == nil {
+			val = object.UndefinedSingleton
+		}
+		return val, false, nil
+	}
+	return out
+}
+
+// NextStep 步进一次并携带可能抛出的 JS 异常值 (无异常时第三返回值为 nil)。
+func (it *Iterator) NextStep() (object.Value, bool, object.Value) {
+	if it.stepFn != nil {
+		return it.stepFn()
+	}
+	v, d := it.Next()
+	return v, d, nil
 }
 
 // NewArrayIterator 创建数组迭代器
@@ -124,6 +191,13 @@ func (it *Iterator) Next() (object.Value, bool) {
 			return object.UndefinedSingleton, true
 		}
 		return it.nextFn()
+
+	case "jsiterator":
+		if it.stepFn != nil {
+			v, d, _ := it.stepFn()
+			return v, d
+		}
+		return object.UndefinedSingleton, true
 	}
 
 	return object.UndefinedSingleton, true
@@ -164,11 +238,8 @@ func GetIterable(val object.Value) (*Iterator, bool) {
 		}}, true
 	case *object.JSIterator:
 		// JS 层迭代器 (arr.keys() / Iterator helpers 的产物):
-		// 用回调型适配器包装，由 NextFn 驱动。
-		it := v
-		return &Iterator{kind: "callback", nextFn: func() (object.Value, bool) {
-			return it.Next()
-		}}, true
+		// 错误感知适配器 —— helper 的 next() 抛错经 NextStep 交给 VM 抛出。
+		return NewJSIteratorAdapter(v), true
 	case *object.Map:
 		// for...of over Map 按规范迭代 [key, value] 对
 		it := object.NewMapEntryIterator(v)
@@ -192,10 +263,7 @@ func GetIterable(val object.Value) (*Iterator, bool) {
 				res := object.CallFunction(fn, v)
 				switch r := res.(type) {
 				case *object.JSIterator:
-					it := r
-					return NewCallbackIterator(func() (object.Value, bool) {
-						return it.Next()
-					}), true
+					return NewJSIteratorAdapter(r), true
 				}
 			}
 		}

@@ -457,6 +457,14 @@ func (o *Object) SetSymbolProperty(sym *Symbol, val Value) {
 		o.SymbolProperties = make(map[uint64]PropertyDescriptor)
 	}
 	if d, exists := o.SymbolProperties[sym.ID]; exists {
+		// 自身访问器属性: 调用 setter (与字符串键 SetProperty 一致;
+		// 例如 Iterator.prototype[@@toStringTag] 的 weird setter)。
+		if acc, isAcc := d.Value.(*Accessor); isAcc {
+			if acc.Setter != nil && IsCallable(acc.Setter) {
+				CallFunction(acc.Setter, o, val)
+			}
+			return
+		}
 		if d.Writable {
 			d.Value = val
 			o.SymbolProperties[sym.ID] = d

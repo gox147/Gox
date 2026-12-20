@@ -880,6 +880,9 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 		o.SetProperty(toJSString(index), val)
 	case *object.Object:
 		if sym, ok := index.(*object.Symbol); ok {
+			// 访问器 setter 经回调桥调用的异常由 OP_SET_INDEX 末尾的
+			// checkCallbackErr + rethrowBridgeError 消费 (返回 nil 以走到那里,
+			// 否则裸 ThrowError 绕过 rethrowBridgeError 逃出 try/catch)。
 			o.SetSymbolProperty(sym, val)
 			return nil
 		}

@@ -51,12 +51,27 @@ type JSIterator struct {
 
 func (it *JSIterator) Type() ObjectType { return ITERATOR_OBJ }
 
-// GetProto 返回实例 [[Prototype]] = %Iterator.prototype% (规范 25.1.2,
-// 各内建迭代器原型的 [[Prototype]] 也是它)。经鸭子类型入口参与
+// IteratorInstanceProto 是内建迭代器实例的直接原型 (规范中
+// %ArrayIteratorPrototype% 等各自独立, 这里用统一一层中间对象占位),
+// 其 [[Prototype]] 为 Iterator.prototype —— 保证
+// Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())) ===
+// Iterator.prototype 的规范原型链层级 (Iterator/prototype/Symbol.* 与
+// constructor 测试族依赖这一层)。
+var IteratorInstanceProto Value
+
+// SetIteratorInstanceProto 注册迭代器实例的直接原型。
+func SetIteratorInstanceProto(p Value) { IteratorInstanceProto = p }
+
+// GetProto 返回实例 [[Prototype]]。经鸭子类型入口参与
 // Object.getPrototypeOf / 原型链查找 —— 此前缺失导致
 // StringIteratorPrototype/ancestry.js 一族退化为 null === null 假通过
 // (getPrototypeOf(null) 现按规范抛 TypeError 后暴露, T5/B8 夜批)。
-func (it *JSIterator) GetProto() Value { return IteratorProto }
+func (it *JSIterator) GetProto() Value {
+	if IteratorInstanceProto != nil {
+		return IteratorInstanceProto
+	}
+	return IteratorProto
+}
 func (it *JSIterator) Inspect() string {
 	if it.Name != "" {
 		return "[object " + it.Name + " Iterator]"
@@ -114,6 +129,13 @@ func (it *JSIterator) GetProperty(name string) (Value, bool) {
 				err := it.PendingErr
 				it.PendingErr = nil
 				return err
+			}
+			// GeneratorResume: 恢复执行期间 GeneratorState 为 executing ——
+			// 底层 next() 回调中重入的 it.next() 必须因 GeneratorValidate
+			// 抛 TypeError，而不是递归重入导致栈溢出
+			// (throws-typeerror-when-generator-is-running 族)。
+			if it.ReturnHook != nil {
+				it.genState = genExecuting
 			}
 			v, done := it.Next()
 			// 推进 helper 的 GeneratorState: 产出值 → suspended-yield,
@@ -414,6 +436,41 @@ func Iterate(v Value) (next func() (Value, bool), ok bool) {
 		if fn, found := t.GetProperty(NewSymbol("Symbol.iterator").Inspect()); found && IsCallable(fn) {
 			if next, ok2 := IteratorNextFrom(CallFunction(fn, v)); ok2 {
 				return next, true
+			}
+		}
+	default:
+		// 原始值 (Number/Boolean/BigInt/Symbol) 按规范沿其内建原型查找
+		// @@iterator —— 测试面: Number.prototype[Symbol.iterator] 赋值后
+		// Array.from(5) / for...of 原始值仍可迭代 (Iterator/prototype/
+		// flatMap/iterable-primitives-are-not-flattened)。
+		if sym := GetGlobalSymbol("Symbol.iterator"); sym != nil {
+			var proto Value
+			switch v.(type) {
+			case *Number:
+				proto = GetNumberProto()
+			case *Boolean:
+				proto = GetBooleanProto()
+			case *BigInt:
+				proto = GetBigIntProto()
+			case *Symbol:
+				proto = GetSymbolProto()
+			}
+			if proto != nil {
+				if desc, found := LookupSymbolPropertyDescriptorChain(proto, sym); found {
+					method := desc.Value
+					if acc, isAcc := method.(*Accessor); isAcc {
+						if acc.Getter != nil && IsCallable(acc.Getter) {
+							method = CallFunction(acc.Getter, v)
+						} else {
+							method = UndefinedSingleton
+						}
+					}
+					if method != nil && method != UndefinedSingleton && method != NullSingleton && IsCallable(method) {
+						if next, ok2 := IteratorNextFrom(CallFunction(method, v)); ok2 {
+							return next, true
+						}
+					}
+				}
 			}
 		}
 	}

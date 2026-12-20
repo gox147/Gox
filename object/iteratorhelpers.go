@@ -99,8 +99,8 @@ type iteratorDriver struct {
 }
 
 func newIteratorDriver(this Value) (*iteratorDriver, Value) {
-	// GetIteratorDirect 前置校验 (this-non-object 族): this 非对象直接
-	// TypeError, 不得先读 next (含原始值包装原型上的 getter 副作用)。
+	// GetIteratorDirect (this-non-object 族): this 非对象直接 TypeError,
+	// 不得先读 next (含原始值包装原型上的 getter 副作用)。
 	if !IsObjectLike(this) {
 		return nil, NewTypeError("Iterator method: receiver must be an Object")
 	}
@@ -108,14 +108,33 @@ func newIteratorDriver(this Value) (*iteratorDriver, Value) {
 	if ev := TakeThrownValue(); ev != UndefinedSingleton {
 		return nil, ev
 	}
-	if !found || !IsCallable(nextFn) {
-		return nil, NewTypeError("Iterator method: receiver must have a callable `next` method")
+	// 规范 GetIteratorDirect 只做 Get(obj, "next") 存成 [[NextMethod]],
+	// **不**在构造期校验可调用性 —— 非可调用 next 要等到首次 IteratorStepValue
+	// 的 Call([[NextMethod]]) 才抛 TypeError (take/drop/chunks/windows/map/
+	// filter/flatMap 的 this-non-callable-next 族: 调用 helper 不抛, 首次
+	// next() 才抛)。
+	if !found || nextFn == nil {
+		nextFn = UndefinedSingleton
 	}
 	return &iteratorDriver{recv: this, nextFn: nextFn}, nil
 }
 
 // step 推进一步: 返回 (value, done, errVal)。
 func (d *iteratorDriver) step() (Value, bool, Value) {
+	return d.stepImpl(true)
+}
+
+// stepNoValue 推进一步但**不读** value 属性 (规范 IteratorStep 语义:
+// drop 跳过阶段只问 done, 不触发结果对象上的 value getter ——
+// does-not-get-value-of-dropped-results 族)。
+func (d *iteratorDriver) stepNoValue() (Value, bool, Value) {
+	return d.stepImpl(false)
+}
+
+func (d *iteratorDriver) stepImpl(readValue bool) (Value, bool, Value) {
+	if !IsCallable(d.nextFn) {
+		return UndefinedSingleton, true, NewTypeError("Iterator: next method is not a function")
+	}
 	r := CallFunction(d.nextFn, d.recv)
 	if ev := TakeThrownValue(); ev != UndefinedSingleton {
 		return UndefinedSingleton, true, ev
@@ -144,7 +163,7 @@ func (d *iteratorDriver) step() (Value, bool, Value) {
 	// 规范 IteratorStepValue: done 为真时**不读** value ( throwing value
 	// getter 在 done=true 的结果对象上不得触发
 	// next-method-returns-throwing-value-done 族)。
-	if !done {
+	if !done && readValue {
 		if vv, found := obj.GetProperty("value"); found {
 			if ev := TakeThrownValue(); ev != UndefinedSingleton {
 				return UndefinedSingleton, true, ev
@@ -157,6 +176,121 @@ func (d *iteratorDriver) step() (Value, bool, Value) {
 		}
 	}
 	return v, done, nil
+}
+
+// iteratorToString 实现带错误通道的 ToString (ToPrimitive hint "string")。
+// 与宽松的 ToString 不同: 用户 @@toPrimitive / toString / valueOf 抛错时
+// 原样返回错误值, 供 join 等需要 IteratorClose 再传播的调用方使用。
+func iteratorToString(v Value) (string, Value) {
+	if v == nil {
+		return "undefined", nil
+	}
+	switch t := v.(type) {
+	case *String:
+		return t.Value, nil
+	case *Number:
+		return NumberToString(t.Value), nil
+	case *Boolean:
+		if t.Value {
+			return "true", nil
+		}
+		return "false", nil
+	case *Null:
+		return "null", nil
+	case *Undefined:
+		return "undefined", nil
+	case *BigInt:
+		return t.Value.String(), nil
+	case *Symbol:
+		return "", NewTypeError("Cannot convert a Symbol value to a string")
+	}
+	if sym := GetGlobalSymbol("Symbol.toPrimitive"); sym != nil {
+		if desc, found := LookupSymbolPropertyDescriptorChain(v, sym); found {
+			m := desc.Value
+			if acc, isAcc := m.(*Accessor); isAcc {
+				if acc.Getter != nil && IsCallable(acc.Getter) {
+					m = CallFunction(acc.Getter, v)
+					if ev := TakeThrownValue(); ev != UndefinedSingleton {
+						return "", ev
+					}
+				} else {
+					m = UndefinedSingleton
+				}
+			}
+			if m != nil && m != UndefinedSingleton && m != NullSingleton {
+				if !IsCallable(m) {
+					return "", NewTypeError("Symbol.toPrimitive is not a function")
+				}
+				r := CallFunction(m, v, NewString("string"))
+				if ev := TakeThrownValue(); ev != UndefinedSingleton {
+					return "", ev
+				}
+				if r == nil || IsObjectLike(r) {
+					return "", NewTypeError("Cannot convert object to primitive value")
+				}
+				return iteratorToString(r)
+			}
+		}
+	}
+	for _, name := range []string{"toString", "valueOf"} {
+		fn, found := v.GetProperty(name)
+		if ev := TakeThrownValue(); ev != UndefinedSingleton {
+			return "", ev
+		}
+		if !found || fn == nil || !IsCallable(fn) {
+			continue
+		}
+		r := CallFunction(fn, v)
+		if ev := TakeThrownValue(); ev != UndefinedSingleton {
+			return "", ev
+		}
+		if r != nil && !IsObjectLike(r) {
+			return iteratorToString(r)
+		}
+	}
+	return "", NewTypeError("Cannot convert object to primitive value")
+}
+
+// iteratorFlattenableDriver 实现 flatMap 的 GetIteratorFlattenable(mapped,
+// reject-primitives) + GetIteratorDirect: 原始值直接 TypeError (字符串/数字
+// 不得沿包装原型迭代); 有 @@iterator 则 GetMethod (undefined/null 走
+// GetIteratorDirect 回退, 非可调用抛 TypeError), 调用后结果必须是 Object。
+func iteratorFlattenableDriver(v Value) (*iteratorDriver, Value) {
+	if !IsObjectLike(v) {
+		return nil, NewTypeError("Iterator.prototype.flatMap: callback must return an Object")
+	}
+	var method Value
+	found := false
+	if sym := GetGlobalSymbol("Symbol.iterator"); sym != nil {
+		if desc, ok := LookupSymbolPropertyDescriptorChain(v, sym); ok {
+			method = desc.Value
+			if acc, isAcc := method.(*Accessor); isAcc {
+				if acc.Getter != nil && IsCallable(acc.Getter) {
+					method = CallFunction(acc.Getter, v)
+					if ev := TakeThrownValue(); ev != UndefinedSingleton {
+						return nil, ev
+					}
+				} else {
+					method = UndefinedSingleton
+				}
+			}
+			found = true
+		}
+	}
+	if found && method != nil && method != UndefinedSingleton && method != NullSingleton {
+		if !IsCallable(method) {
+			return nil, NewTypeError("Iterator.prototype.flatMap: @@iterator is not a function")
+		}
+		r := CallFunction(method, v)
+		if ev := TakeThrownValue(); ev != UndefinedSingleton {
+			return nil, ev
+		}
+		if !IsObjectLike(r) {
+			return nil, NewTypeError("Iterator.prototype.flatMap: @@iterator must return an Object")
+		}
+		return newIteratorDriver(r)
+	}
+	return newIteratorDriver(v)
 }
 
 // IteratorHelperMethod 返回规范语义的 Iterator.prototype.<name> 方法。
@@ -188,7 +322,7 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 				return errVal
 			}
 			i := 0
-			var innerNext func() (Value, bool)
+			var innerDriver *iteratorDriver
 			var inner Value
 			closeOuter := func(errVal Value) Value {
 				// 规范 IteratorClose (7.4.11): completion 为 throw 时（这里是
@@ -205,16 +339,16 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 					if it.exhausted {
 						return UndefinedSingleton, true
 					}
-					if inner != nil {
-						v, done := innerNext()
-						if ev := TakeThrownValue(); ev != UndefinedSingleton {
-							it.PendingErr = closeOuter(ev)
+					if innerDriver != nil {
+						v, done, err := innerDriver.step()
+						if err != nil {
+							it.PendingErr = closeOuter(err)
 							return UndefinedSingleton, true
 						}
 						if !done {
 							return v, false
 						}
-						inner, innerNext = nil, nil
+						inner, innerDriver = nil, nil
 					}
 					v, done, err := d.step()
 					if err != nil {
@@ -253,24 +387,19 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 							return v, false
 						}
 					case "flatMap":
-						r := CallFunction(fn, UndefinedSingleton, v)
+						r := CallFunction(fn, UndefinedSingleton, v, NewInt(int64(i)))
 						if ev := TakeThrownValue(); ev != UndefinedSingleton {
 							it.PendingErr = closeOuter(ev)
 							return UndefinedSingleton, true
 						}
-						nx, ok := Iterate(r)
-						if !ok {
-							// GetIterator 回退: mapper 结果自带 next 方法时按
-							// 迭代器协议直接驱动 (return-is-forwarded-to-mapper-result)。
-							nx2, ok2 := IteratorNextFrom(r)
-							if !ok2 {
-								it.exhausted = true
-								it.PendingErr = closeOuter(NewTypeError("Iterator.prototype.flatMap: callback must return an iterable"))
-								return UndefinedSingleton, true
-							}
-							nx = nx2
+						i++
+						idrv, err2 := iteratorFlattenableDriver(r)
+						if err2 != nil {
+							it.exhausted = true
+							it.PendingErr = closeOuter(err2)
+							return UndefinedSingleton, true
 						}
-						inner, innerNext = r, nx
+						inner, innerDriver = r, idrv
 					}
 				}
 			}}
@@ -309,21 +438,27 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 				CloseIterator(this)
 				return err2
 			}
-			limit := num
-			if math.IsNaN(limit) {
+			limit := 0.0
+			if math.IsNaN(num) {
 				CloseIterator(this)
-				return NewRangeError("Iterator.prototype.%s: limit must be an integer >= 0, got NaN", name)
+				return NewRangeError("Iterator.prototype.%s: limit must not be NaN", name)
 			}
-			if math.IsInf(limit, 1) {
-				limit = math.MaxFloat64
+			if math.IsInf(num, 1) {
+				limit = math.MaxFloat64 // 无上限
+			} else if math.IsInf(num, -1) {
+				CloseIterator(this)
+				return NewRangeError("Iterator.prototype.%s: limit must not be negative", name)
 			} else {
-				if limit > 1<<53 || limit != math.Trunc(limit) {
+				// 规范步骤顺序: NaN → 有限且 > 2^53-1 → ToIntegerOrInfinity
+				// 后再判 < 0。因此 -0.5/null 经 ToIntegerOrInfinity 得 0 合法。
+				if num > 9007199254740991 {
 					CloseIterator(this)
-					return NewRangeError("Iterator.prototype.%s: limit must be an integer >= 0, got %v", name, num)
+					return NewRangeError("Iterator.prototype.%s: limit must not exceed 2^53 - 1", name)
 				}
+				limit = math.Trunc(num)
 				if limit < 0 {
 					CloseIterator(this)
-					return NewRangeError("Iterator.prototype.%s: limit must be an integer >= 0, got %v", name, num)
+					return NewRangeError("Iterator.prototype.%s: limit must not be negative", name)
 				}
 			}
 			// limit 校验全部通过后才 GetIteratorDirect (argument-effect-order:
@@ -361,10 +496,11 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 					count++
 					return v, false
 				}
-				// drop
+				// drop: 跳过阶段只读 done，不读 value
+				// (does-not-get-value-of-dropped-results 族)。
 				for count < limit {
 					count++
-					_, done, err := d.step()
+					_, done, err := d.stepNoValue()
 					if err != nil {
 						it.exhausted = true
 						it.PendingErr = err
@@ -392,6 +528,11 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 
 	case "chunks", "windows":
 		m = NewBuiltinMethod(name, func(this Value, args ...Value) Value {
+			// 步骤 1-2: this 必须为 Object, 先于 size 校验 (argument-effect-order:
+			// chunks.call(null, 0) 必须 TypeError 而非 RangeError)。
+			if !IsObjectLike(this) {
+				return NewTypeError("Iterator.prototype.%s: receiver must be an Object", name)
+			}
 			// chunkSize/windowSize: 不做数值强制转换 —— 非数字直接 TypeError
 			// (chunkSize-no-coercion: valueOf/toString 不得调用);
 			// 校验在 GetIteratorDirect 之前 (argument-effect-order: 无副作用)。
@@ -508,6 +649,9 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 
 	case "forEach":
 		m = NewBuiltinMethod(name, func(this Value, args ...Value) Value {
+			if !IsObjectLike(this) {
+				return NewTypeError("Iterator.prototype.forEach: receiver must be an Object")
+			}
 			fn := argOr(args, 0)
 			if !IsCallable(fn) {
 				CloseIterator(this) // 校验失败先关闭 (见上), close 错误丢弃
@@ -528,6 +672,9 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 
 	case "some", "every":
 		m = NewBuiltinMethod(name, func(this Value, args ...Value) Value {
+			if !IsObjectLike(this) {
+				return NewTypeError("Iterator.prototype.%s: receiver must be an Object", name)
+			}
 			fn := argOr(args, 0)
 			if !IsCallable(fn) {
 				CloseIterator(this) // 校验失败先关闭, close 错误丢弃
@@ -560,8 +707,12 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 
 	case "find":
 		m = NewBuiltinMethod(name, func(this Value, args ...Value) Value {
+			if !IsObjectLike(this) {
+				return NewTypeError("Iterator.prototype.find: receiver must be an Object")
+			}
 			fn := argOr(args, 0)
 			if !IsCallable(fn) {
+				CloseIterator(this)
 				return NewTypeError("Iterator.prototype.find: callback must be a function")
 			}
 			found, errVal := iteratorLazy(this, func(v Value, i int) (bool, Value, Value) {
@@ -586,42 +737,131 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 	case "includes":
 		m = NewBuiltinMethod(name, func(this Value, args ...Value) Value {
 			search := argOr(args, 0)
-			found, errVal := iteratorLazy(this, func(v Value, i int) (bool, Value, Value) {
-				if sameValueZero(v, search) {
-					return true, TrueSingleton, nil // 短路: 先 close 再返回 true
+			// ES2026 iterator-includes 规范步骤 1-8 (skipped-elements 族):
+			// 先校验 O 为 Object, 再对 skippedElements 做**无 coercion** 校验
+			// —— 非 Number (含必调 valueOf/toString 的对象、BigInt、Symbol)
+			// 直接 TypeError, 不得触发 ToNumber; NaN/非整数 TypeError;
+			// 负数与 -Infinity RangeError; 有限且 > 2^53-1 RangeError;
+			// +Infinity 合法 (永不匹配, 自然耗尽后返回 false)。
+			// 校验失败时先 IteratorClose(底层) 再抛出 (不读 next)。
+			if !IsObjectLike(this) {
+				return NewTypeError("Iterator.prototype.includes: receiver must be an Object")
+			}
+			toSkip := 0.0
+			skipInfinite := false
+			if len(args) > 1 && args[1] != UndefinedSingleton {
+				num, ok := args[1].(*Number)
+				if !ok {
+					CloseIterator(this)
+					return NewTypeError("Iterator.prototype.includes: skippedElements must be a Number")
 				}
-				return false, nil, nil
-			})
+				f := num.Value
+				if math.IsNaN(f) || (!math.IsInf(f, 0) && f != math.Trunc(f)) {
+					CloseIterator(this)
+					return NewTypeError("Iterator.prototype.includes: skippedElements must be an integral Number or infinity")
+				}
+				if f < 0 {
+					CloseIterator(this)
+					return NewRangeError("Iterator.prototype.includes: skippedElements must not be negative")
+				}
+				if math.IsInf(f, 1) {
+					skipInfinite = true
+				} else if f > 9007199254740991 {
+					CloseIterator(this)
+					return NewRangeError("Iterator.prototype.includes: skippedElements must not exceed 2^53 - 1")
+				}
+				toSkip = f
+			}
+			// 步骤 10 起: GetIteratorDirect (校验通过后才读 next), 先跳过
+			// toSkip 个迭代值, 再按 SameValueZero 查找; 命中时 IteratorClose
+			// 底层后返回 true。
+			d, errVal := newIteratorDriver(this)
 			if errVal != nil {
 				return errVal
 			}
-			return NewBoolean(found == TrueSingleton)
+			skipped := 0.0
+			for {
+				v, done, err := d.step()
+				if err != nil {
+					return err
+				}
+				if done {
+					return FalseSingleton
+				}
+				if skipInfinite || skipped < toSkip {
+					skipped++
+					continue
+				}
+				if sameValueZero(v, search) {
+					if ev := CloseIterator(this); ev != nil {
+						return ev
+					}
+					return TrueSingleton
+				}
+			}
 		})
 
 	case "join":
 		m = NewBuiltinMethod(name, func(this Value, args ...Value) Value {
-			sep := ","
-			if len(args) > 0 && args[0] != UndefinedSingleton {
-				sep = ToString(args[0])
+			if !IsObjectLike(this) {
+				return NewTypeError("Iterator.prototype.join: receiver must be an Object")
 			}
-			parts, errVal := iteratorCollectList(this, name, false)
+			// 规范顺序: 先 ToString(separator) (异常时 IteratorClose 接收者,
+			// 且**不**读 next), 再 GetIteratorDirect
+			// (next-lookup-after-separator-tostring / closes-on-separator-coercion-exception)。
+			sep := ","
+			if raw := argOr(args, 0); raw != UndefinedSingleton {
+				s, err2 := iteratorToString(raw)
+				if err2 != nil {
+					CloseIterator(this)
+					return err2
+				}
+				sep = s
+			}
+			d, errVal := newIteratorDriver(this)
 			if errVal != nil {
 				return errVal
 			}
-			out := make([]byte, 0, 32)
-			for i, p := range parts {
-				if i > 0 {
-					out = append(out, sep...)
+			// 逐值惰性拼接: 每步 ToString 在取值后立即执行, 内容转换抛错
+			// 时 IteratorClose 接收者并传播原错误; 迭代器自身抛错/协议违规
+			// 不关闭 (does-not-close-on-iterator-error / protocol-violation)。
+			var sb strings.Builder
+			first := true
+			for {
+				v, done, err := d.step()
+				if err != nil {
+					return err
 				}
-				out = append(out, ToString(p)...)
+				if done {
+					return NewString(sb.String())
+				}
+				var content string
+				if v == nil || v == UndefinedSingleton || v == NullSingleton {
+					content = "" // nullish 内容按空串拼接 (contents-nullish)
+				} else {
+					s, err2 := iteratorToString(v)
+					if err2 != nil {
+						CloseIterator(this)
+						return err2
+					}
+					content = s
+				}
+				if !first {
+					sb.WriteString(sep)
+				}
+				first = false
+				sb.WriteString(content)
 			}
-			return NewString(string(out))
 		})
 
 	case "reduce":
 		m = NewBuiltinMethod(name, func(this Value, args ...Value) Value {
+			if !IsObjectLike(this) {
+				return NewTypeError("Iterator.prototype.reduce: receiver must be an Object")
+			}
 			fn := argOr(args, 0)
 			if !IsCallable(fn) {
+				CloseIterator(this)
 				return NewTypeError("Iterator.prototype.reduce: callback must be a function")
 			}
 			d, errVal := newIteratorDriver(this)
@@ -697,11 +937,10 @@ func iteratorLazy(this Value, visit func(v Value, i int) (stop bool, result Valu
 		}
 		stop, result, errVal := visit(v, i)
 		if errVal != nil {
-			// 回调抛错: IteratorClose 后传播 (predicate-throws 族,
-			// returnCalls 必须 == 1)。
-			if ev := CloseIterator(this); ev != nil {
-				return nil, ev
-			}
+			// 回调抛错: IteratorClose 后传播原错误 —— 关闭期间 return()
+			// 自身抛错被丢弃, 原始异常胜出
+			// (predicate-throws-then-closing-iterator-also-throws 族)。
+			CloseIterator(this)
 			return nil, errVal
 		}
 		if stop {

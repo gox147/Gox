@@ -162,42 +162,109 @@ func setupIteratorGlobal(reg *object.RealmRegistry) *object.BuiltinFunction {
 
 	proto := object.NewObject()
 	setCtorPrototype(fn, proto)
-	proto.SetBuiltinProperty("constructor", fn)
+	// Iterator.prototype.constructor 是访问器 (getter 返回 %Iterator%,
+	// setter 为 SetterThatIgnoresPrototypeProperties), 不是数据属性
+	// (constructor/prop-desc.js + constructor/weird-setter.js)。
+	weirdSetter := func(home object.Value, name string, sym *object.Symbol) object.Value {
+		return object.NewBuiltinMethod("set", func(this object.Value, args ...object.Value) object.Value {
+			if !object.IsObjectLike(this) {
+				return object.NewTypeError("Iterator.prototype setter called on non-object")
+			}
+			if this == home {
+				return object.NewTypeError("Cannot assign to read only property on Iterator.prototype")
+			}
+			v := object.Value(object.UndefinedSingleton)
+			if len(args) > 0 && args[0] != nil {
+				v = args[0]
+			}
+			o, ok := this.(*object.Object)
+			if !ok {
+				return object.NewTypeError("Iterator.prototype setter: unsupported receiver")
+			}
+			if sym != nil {
+				if _, exists := o.GetSymbolPropertyDescriptor(sym); !exists {
+					o.DefineOwnSymbolProperty(sym, object.DataProperty(v))
+					return object.UndefinedSingleton
+				}
+				o.SetSymbolProperty(sym, v)
+				return object.UndefinedSingleton
+			}
+			if _, exists := o.OwnDescriptor(name); !exists {
+				o.DefineOwnProperty(name, object.DataProperty(v))
+				return object.UndefinedSingleton
+			}
+			o.SetProperty(name, v)
+			return object.UndefinedSingleton
+		})
+	}
+	proto.DefineBuiltinAccessor("constructor",
+		object.NewBuiltinMethod("get constructor", func(this object.Value, args ...object.Value) object.Value {
+			return fn
+		}),
+		weirdSetter(proto, "constructor", nil))
 	setRealmIteratorProto(reg, proto)
+
+	// 实例直接原型 (中间层): 其 [[Prototype]] = Iterator.prototype。
+	// 规范中各内建迭代器有独立原型且其原型是 Iterator.prototype,
+	// 这一层保证 `Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()))`
+	// 恰为 Iterator.prototype。
+	instanceProto := object.NewObject()
+	instanceProto.Proto = proto
+	if reg == nil {
+		object.SetIteratorInstanceProto(instanceProto)
+	}
 
 	// helper 方法: 规范语义工厂 (object.IteratorHelperMethod)。
 	for _, name := range object.IteratorHelperNames() {
 		proto.SetBuiltinProperty(name, object.IteratorHelperMethod(name))
 	}
 
-	// Iterator.prototype[Symbol.iterator]: 返回 this。
-	proto.SetBuiltinSymbolProperty(object.GetGlobalSymbol("Symbol.iterator"),
-		object.NewBuiltinMethod("[Symbol.iterator]", func(this object.Value, args ...object.Value) object.Value {
-			return this
-		}))
+	// Iterator.prototype[Symbol.iterator]: 返回 this。描述符为方法属性
+	// { writable: true, enumerable: false, configurable: true }。
+	iterSym := object.GetGlobalSymbol("Symbol.iterator")
+	if iterSym != nil {
+		object.SetWellKnownSymbolMethod(proto, iterSym,
+			object.NewBuiltinMethod("[Symbol.iterator]", func(this object.Value, args ...object.Value) object.Value {
+				return this
+			}))
+	}
 
-	// Iterator.prototype[Symbol.toStringTag] getter: 有可调用 next 的
-	// 接收者返回 "Iterator", 否则 undefined。
-	proto.DefineSymbolAccessor(object.GetGlobalSymbol("Symbol.toStringTag"),
-		object.NewBuiltinMethod("get [Symbol.toStringTag]", func(this object.Value, args ...object.Value) object.Value {
-			if nv, found := this.GetProperty("next"); found && object.IsCallable(nv) {
+	// Iterator.prototype[Symbol.toStringTag]: 访问器
+	// { get: 恒返回 "Iterator", set: weird setter, enumerable: false,
+	//   configurable: true }。
+	if tagSym := object.GetGlobalSymbol("Symbol.toStringTag"); tagSym != nil {
+		proto.DefineSymbolAccessorNonEnumerable(tagSym,
+			object.NewBuiltinMethod("get [Symbol.toStringTag]", func(this object.Value, args ...object.Value) object.Value {
 				return object.NewString("Iterator")
-			}
-			return object.UndefinedSingleton
-		}), nil)
+			}),
+			weirdSetter(proto, "", tagSym))
+	}
 
 	// Iterator.prototype[Symbol.dispose] (ES2026 explicit resource mgmt):
-	// 调用接收者的 return 方法 (有则调), 返回 undefined。
-	proto.SetBuiltinSymbolProperty(object.GetGlobalSymbol("Symbol.dispose"),
-		object.NewBuiltinMethod("[Symbol.dispose]", func(this object.Value, args ...object.Value) object.Value {
-			if rv, found := this.GetProperty("return"); found && object.IsCallable(rv) {
-				object.CallFunction(rv, this)
+	// GetMethod(this, "return"); 非 undefined 则调用, 返回 undefined。
+	// 描述符为方法属性 (writable: true, enumerable: false, configurable: true)。
+	if disposeSym := object.GetGlobalSymbol("Symbol.dispose"); disposeSym != nil {
+		object.SetWellKnownSymbolMethod(proto, disposeSym,
+			object.NewBuiltinMethod("[Symbol.dispose]", func(this object.Value, args ...object.Value) object.Value {
+				if !object.IsObjectLike(this) {
+					return object.NewTypeError("Iterator.prototype[Symbol.dispose] called on non-object")
+				}
+				rv, found := this.GetProperty("return")
 				if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 					return ev
 				}
-			}
-			return object.UndefinedSingleton
-		}))
+				if found && rv != nil && rv != object.UndefinedSingleton && rv != object.NullSingleton {
+					if !object.IsCallable(rv) {
+						return object.NewTypeError("Iterator.prototype[Symbol.dispose]: return is not a function")
+					}
+					object.CallFunction(rv, this)
+					if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
+						return ev
+					}
+				}
+				return object.UndefinedSingleton
+			}))
+	}
 
 	return fn
 }
