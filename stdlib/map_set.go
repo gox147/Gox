@@ -415,12 +415,25 @@ func setupMapProto() *object.Object {
 		if err != nil {
 			return err
 		}
-		if len(args) < 1 {
-			return object.UndefinedSingleton
+		// Map.prototype.forEach (ECMA-262 24.1.3.5):
+		//   step 2 brand check; step 4 IsCallable(callbackfn) false → TypeError
+		//   (先于遍历: 空 Map 也必须抛, 不能静默返回);
+		//   step 5 thisArg 提供则 T=thisArg, 否则 undefined。
+		// 旧实现 (1) 到底不检查 IsCallable (空 Map 静默, 有元素时才在
+		// CallFunction 内抛错), (2) 把 T 绑成 Map 自身而非 thisArg。
+		callback := object.Value(object.UndefinedSingleton)
+		if len(args) > 0 {
+			callback = args[0]
 		}
-		callback := args[0]
+		if !object.IsCallable(callback) {
+			return object.NewTypeError("Map.prototype.forEach: callbackfn is not a function")
+		}
+		var thisArg object.Value
+		if len(args) > 1 {
+			thisArg = args[1]
+		}
 		for _, entry := range m.Entries {
-			object.CallFunction(callback, this, entry.Value, entry.Key, this)
+			object.CallFunction(callback, thisArg, entry.Value, entry.Key, this)
 		}
 		return object.UndefinedSingleton
 	}))
@@ -550,12 +563,24 @@ func setupSetProto() *object.Object {
 		if err != nil {
 			return err
 		}
-		if len(args) < 1 {
-			return object.UndefinedSingleton
+		// Set.prototype.forEach (ECMA-262 24.2.4.5):
+		//   step 2 brand check; step 4 IsCallable(callbackfn) false → TypeError
+		//   (先于遍历: 空 Set 也必须抛, 不能静默返回);
+		//   step 5 thisArg 提供则 T=thisArg, 否则 undefined。
+		// 旧实现同 Map.forEach: 不检查 IsCallable 且把 T 绑成 Set 自身。
+		callback := object.Value(object.UndefinedSingleton)
+		if len(args) > 0 {
+			callback = args[0]
 		}
-		callback := args[0]
+		if !object.IsCallable(callback) {
+			return object.NewTypeError("Set.prototype.forEach: callbackfn is not a function")
+		}
+		var thisArg object.Value
+		if len(args) > 1 {
+			thisArg = args[1]
+		}
 		for _, val := range s.Values {
-			object.CallFunction(callback, this, val, val, this)
+			object.CallFunction(callback, thisArg, val, val, this)
 		}
 		return object.UndefinedSingleton
 	}))
