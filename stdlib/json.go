@@ -21,28 +21,85 @@ func setupJSON() *object.Object {
 		}
 		val := args[0]
 
-		// 解析 replacer 参数
+		// 解析 replacer 参数 (ES 规范 JSON.stringify step 4):
+		// 4a. IsCallable(replacer) → ReplacerFunction
+		// 4b. 否则 IsArray(replacer) → 构建 PropertyList:
+		//     LengthOfArrayLike 读 length (getter 抛错须传播),
+		//     逐索引 ? Get(replacer, k) (getter 抛错须传播),
+		//     只保留 String/Number 及其包装对象 (StringData/NumberData),
+		//     undefined / 其他类型忽略, 且去重。
+		// hasReplacerArray 必须独立于 replacerArr 是否有元素 —— 空数组
+		// replacer 意味着 PropertyList 为空, 对象序列化为 "{}" 而非全量。
 		var replacerArr []string
+		var hasReplacerArray bool
 		var replacerFn object.Value
 		if len(args) > 1 {
-			switch r := args[1].(type) {
-			case *object.Array:
-				for _, e := range r.Elements {
-					replacerArr = append(replacerArr, toStr(e))
+			r := args[1]
+			if object.IsCallable(r) {
+				replacerFn = r
+			} else if object.IsObjectValue(r) {
+				isArr := false
+				if p, isProxy := r.(*object.Proxy); isProxy && (p.IsRevoked || p.Target == nil) {
+					return object.NewErrorWithName("TypeError", "Cannot perform 'IsArray' on a proxy that has been revoked")
 				}
-			case *object.BuiltinFunction:
-				replacerFn = r
-			case *object.BuiltinMethod:
-				replacerFn = r
-			case *object.Closure:
-				replacerFn = r
-			default:
-				// 规范 JSON.stringify step 4b: replacer 是对象且不可调用时,
-				// 先 ? IsArray(replacer) —— revoked proxy 在此抛 TypeError
-				// (replacer-array-proxy-revoked 族, T5 r8dXes)。
-				if !object.IsCallable(args[1]) {
-					if p, isProxy := args[1].(*object.Proxy); isProxy && (p.IsRevoked || p.Target == nil) {
-						return object.NewErrorWithName("TypeError", "Cannot perform 'IsArray' on a proxy that has been revoked")
+				// IsArray 对 Proxy 递归看 target；revoked 已在上面拦下。
+				isArr = object.IsArrayValue(r)
+				if isArr {
+					hasReplacerArray = true
+					// LengthOfArrayLike: ? Get(replacer, "length")。
+					lv, hasLen := r.GetProperty("length")
+					if thrown := callbackThrown(); thrown != nil {
+						return thrown
+					}
+					var n int64
+					if hasLen && lv != nil {
+						if _, isSym := lv.(*object.Symbol); isSym {
+							return object.NewTypeError("Cannot convert a Symbol value to a number")
+						}
+						if isObjectValue(lv) {
+							f, nerr := toNumberViaPrimitive(lv)
+							if nerr != nil {
+								return nerr
+							}
+							n = toLength(object.NewNumber(f))
+						} else {
+							n = toLength(lv)
+						}
+					}
+					if n > object.MaxDenseArrayElements {
+						n = object.MaxDenseArrayElements
+					}
+					seen := map[string]bool{}
+					for k := int64(0); k < n; k++ {
+						elem, _ := r.GetProperty(strconv.Itoa(int(k)))
+						if thrown := callbackThrown(); thrown != nil {
+							return thrown
+						}
+						if elem == nil || isUndefinedValue(elem) || isNullValue(elem) {
+							continue
+						}
+						var item string
+						switch e := elem.(type) {
+						case *object.String:
+							item = e.Value
+						case *object.Number:
+							item = object.NumberToString(e.Value)
+						case *object.PrimitiveObject:
+							// StringData / NumberData 包装对象走 ToString；
+							// Boolean/Symbol 包装对象规范上忽略。
+							switch e.Type() {
+							case object.STRING_OBJ, object.NUMBER_OBJ:
+								item = toStr(e)
+							default:
+								continue
+							}
+						default:
+							continue
+						}
+						if !seen[item] {
+							seen[item] = true
+							replacerArr = append(replacerArr, item)
+						}
 					}
 				}
 			}
@@ -75,7 +132,7 @@ func setupJSON() *object.Object {
 		// (路径栈 seen) —— 静态 hasCycle 只能查初始值, toJSON/replacer
 		// 动态返回的环形结构 (value-tojson-*-circular /
 		// replacer-function-*-circular 族) 此前漏检, 无限递归直至挂死。
-		result, cyc, tv := jsValueToJSONIndent(val, "", indent, replacerArr, replacerFn, "",
+		result, cyc, tv := jsValueToJSONIndent(val, "", indent, replacerArr, hasReplacerArray, replacerFn, "",
 			map[object.Value]bool{})
 		if tv != nil {
 			return tv // replacer/toJSON 的用户异常如实上抛
@@ -258,7 +315,7 @@ func jsonValueWithToJSON(v object.Value) object.Value {
 //   - thrown 非 nil: replacer/toJSON 途中用户代码抛出异常 —— 必须与环
 //     区分开如实上抛 (replacer-function-abrupt / value-tojson-abrupt 族),
 //     此前混入环标记被吞成 TypeError "circular structure"。
-func jsValueToJSONIndent(v object.Value, currentIndent, indent string, replacerArr []string, replacerFn object.Value, key string, seen map[object.Value]bool) (string, bool, object.Value) {
+func jsValueToJSONIndent(v object.Value, currentIndent, indent string, replacerArr []string, hasReplacerArray bool, replacerFn object.Value, key string, seen map[object.Value]bool) (string, bool, object.Value) {
 	// 应用 replacer 函数
 	if replacerFn != nil {
 		v = object.CallFunction(replacerFn, nil, object.NewString(key), v)
@@ -309,7 +366,7 @@ func jsValueToJSONIndent(v object.Value, currentIndent, indent string, replacerA
 		childIndent := currentIndent + indent
 		var parts []string
 		for i, elem := range val.Elements {
-			s, cyc, tv := jsValueToJSONIndent(elem, childIndent, indent, replacerArr, replacerFn, strconv.Itoa(i), seen)
+			s, cyc, tv := jsValueToJSONIndent(elem, childIndent, indent, replacerArr, hasReplacerArray, replacerFn, strconv.Itoa(i), seen)
 			if cyc {
 				return "", true, nil
 			}
@@ -340,9 +397,10 @@ func jsValueToJSONIndent(v object.Value, currentIndent, indent string, replacerA
 		defer delete(seen, v)
 		childIndent := currentIndent + indent
 		var parts []string
-		// 如果有 replacer 数组，只包含指定的属性
+		// 如果有 replacer 数组 (含空数组)，只包含 PropertyList 指定的属性。
+		// 空数组 → keys 为空 → 序列化为 "{}"。
 		var keys []string
-		if len(replacerArr) > 0 {
+		if hasReplacerArray {
 			seenKeys := map[string]bool{}
 			for _, k := range replacerArr {
 				if !seenKeys[k] {
@@ -360,7 +418,23 @@ func jsValueToJSONIndent(v object.Value, currentIndent, indent string, replacerA
 			if !ok {
 				continue
 			}
-			s, cyc, tv := jsValueToJSONIndent(propDesc.Value, childIndent, indent, replacerArr, replacerFn, k, seen)
+			pv := propDesc.Value
+			// 规范 SerializeJSONObject: 自有属性是访问器时先 ? Call(getter, receiver)。
+			// 此前 Object 分支直接把 Accessor 交给序列化 (走 default → ""),
+			// getter 从未被调用 —— replacer-array-duplicates 族 (getter 计数)
+			// 与一切带 getter 的可枚举自有属性都因此丢键。Error 分支已有同款
+			// 处理, 这里对齐。
+			if acc, isAcc := pv.(*object.Accessor); isAcc {
+				if acc.Getter == nil || !object.IsCallable(acc.Getter) {
+					pv = object.UndefinedSingleton
+				} else {
+					pv = object.CallFunction(acc.Getter, val)
+					if thrown := callbackThrown(); thrown != nil {
+						return "", false, thrown
+					}
+				}
+			}
+			s, cyc, tv := jsValueToJSONIndent(pv, childIndent, indent, replacerArr, hasReplacerArray, replacerFn, k, seen)
 			if cyc {
 				return "", true, nil
 			}
@@ -396,7 +470,7 @@ func jsValueToJSONIndent(v object.Value, currentIndent, indent string, replacerA
 		childIndent := currentIndent + indent
 		var parts []string
 		keys := val.OwnKeys()
-		if len(replacerArr) > 0 {
+		if hasReplacerArray {
 			want := map[string]bool{}
 			for _, k := range replacerArr {
 				want[k] = true
@@ -425,7 +499,7 @@ func jsValueToJSONIndent(v object.Value, currentIndent, indent string, replacerA
 					}
 				}
 			}
-			s, cyc, tv := jsValueToJSONIndent(pv, childIndent, indent, replacerArr, replacerFn, k, seen)
+			s, cyc, tv := jsValueToJSONIndent(pv, childIndent, indent, replacerArr, hasReplacerArray, replacerFn, k, seen)
 			if cyc {
 				return "", true, nil
 			}
