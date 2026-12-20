@@ -4,9 +4,52 @@ import (
 	"math"
 	"math/big"
 	"strconv"
+	"strings"
 
 	"github.com/14752222/Gox/object"
 )
+
+// normalizeExponent 把 Go strconv.FormatFloat(...,'e',...) 产生的指数写法
+// 规范为 ECMAScript Number::toString 的指数写法。
+//
+// Go 固定把指数写成至少 2 位 (e+00 / e-04 / e+21)，而 ES 规范 (sec-number-
+// prototype-toexponential / Number::toString) 要求指数为**最少 1 位**的十进制
+// 整数 (e+0 / e-4 / e+21) —— 只有一位时不补零。逐用例实测：test262
+// Number/prototype/toExponential/* 期望 "3e+0"/"1e+0"/"0e+0"/"1.0000e-4"，
+// 引擎原样输出 Go 的 "3e+00"/"1e+00"/"0e+00"/"1.0000e-04" 而整片失败。
+// 只动 'e' 之后的指数段，底数 (含小数位) 原样保留，零退潮。
+func normalizeExponent(s string) string {
+	i := strings.IndexByte(s, 'e')
+	if i < 0 {
+		return s
+	}
+	mantissa, exp := s[:i], s[i+1:]
+	// ECMAScript Number::toString 对负零不输出负号 (m 为 -0 时 s = "0")。
+	// Go 的 FormatFloat(-0,'e') 输出 "-0e+00" / "-0.0e+00"。若底数去掉
+	// 符号后只剩下 '0' 与 '.'（即负零），把负号去掉，小数位原样保留。
+	if strings.HasPrefix(mantissa, "-") {
+		allZero := true
+		for j := 1; j < len(mantissa); j++ {
+			if mantissa[j] != '0' && mantissa[j] != '.' {
+				allZero = false
+				break
+			}
+		}
+		if allZero {
+			mantissa = mantissa[1:]
+		}
+	}
+	sign := ""
+	if len(exp) > 0 && (exp[0] == '+' || exp[0] == '-') {
+		sign, exp = exp[:1], exp[1:]
+	}
+	// 去掉前导零；全零 (e+00 / e-00) 收敛为单个 "0"。
+	exp = strings.TrimLeft(exp, "0")
+	if exp == "" {
+		exp = "0"
+	}
+	return mantissa + "e" + sign + exp
+}
 
 // setupNumberProto 创建 Number.prototype 对象。
 func setupNumberProto() *object.Object {
@@ -129,6 +172,23 @@ func setupNumberProto() *object.Object {
 		if errv != nil {
 			return errv
 		}
+		// 规范 sec-number.prototype.toexponential 的步骤顺序:
+		//   1. thisNumberValue(this)
+		//   2. f = ToIntegerOrInfinity(fractionDigits)  ← 可能在 Symbol / 对象
+		//      valueOf/toString 钩子上 abrupt 完成, 必须先于非有限值判断
+		//   4. x 非有限 → "NaN"/"±Infinity"
+		//   8. f < 0 或 f > 100 → RangeError
+		// 原先把 toIntE 放在 NaN/Inf 早退之后, 导致 NaN.toExponential(Symbol)
+		// 与 valueOf/toString 抛错的对象参数被静默吞掉。
+		var digits int64
+		hasDigits := len(args) > 0 && !isUndefinedValue(args[0])
+		if hasDigits {
+			var errv object.Value
+			digits, errv = toIntE(args[0])
+			if errv != nil {
+				return errv
+			}
+		}
 		if isNaN(num.Value) {
 			return object.NewString("NaN")
 		}
@@ -138,18 +198,14 @@ func setupNumberProto() *object.Object {
 			}
 			return object.NewString("-Infinity")
 		}
-		if len(args) > 0 && !isUndefinedValue(args[0]) {
-			digits, errv := toIntE(args[0])
-			if errv != nil {
-				return errv
-			}
+		if hasDigits {
 			// 规范: fractionDigits 必须在 [0, 100] 内，否则抛 RangeError
 			if digits < 0 || digits > 100 {
 				return object.NewRangeError("toExponential() fractionDigits argument must be between 0 and 100")
 			}
-			return object.NewString(strconv.FormatFloat(num.Value, 'e', int(digits), 64))
+			return object.NewString(normalizeExponent(strconv.FormatFloat(num.Value, 'e', int(digits), 64)))
 		}
-		return object.NewString(strconv.FormatFloat(num.Value, 'e', -1, 64))
+		return object.NewString(normalizeExponent(strconv.FormatFloat(num.Value, 'e', -1, 64)))
 	}))
 
 	// valueOf(): 返回原始数字值 (规范: 非 Number 接收器抛 TypeError;

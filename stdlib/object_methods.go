@@ -2417,8 +2417,11 @@ func setupGlobalFunctions(env *runtime.Environment, reg *object.RealmRegistry) {
 	numFn.DefineOwn("EPSILON", object.PropertyDescriptor{Value: object.NewNumber(2.220446049250313e-16), Writable: false, Enumerable: false, Configurable: false})
 	// 以下 isXxx 方法遵循规范: 非 Number 类型的参数一律返回 false
 	numFn.SetProperty("isInteger", object.NewBuiltin("isInteger", func(args ...object.Value) object.Value {
+		if len(args) == 0 {
+			return object.NewBoolean(false)
+		}
 		num, ok := args[0].(*object.Number)
-		if !ok || len(args) == 0 {
+		if !ok {
 			return object.NewBoolean(false)
 		}
 		if math.IsNaN(num.Value) || math.IsInf(num.Value, 0) {
@@ -2427,8 +2430,11 @@ func setupGlobalFunctions(env *runtime.Environment, reg *object.RealmRegistry) {
 		return object.NewBoolean(num.Value == math.Trunc(num.Value))
 	}))
 	numFn.SetProperty("isSafeInteger", object.NewBuiltin("isSafeInteger", func(args ...object.Value) object.Value {
+		if len(args) == 0 {
+			return object.NewBoolean(false)
+		}
 		num, ok := args[0].(*object.Number)
-		if !ok || len(args) == 0 {
+		if !ok {
 			return object.NewBoolean(false)
 		}
 		if math.IsNaN(num.Value) || math.IsInf(num.Value, 0) {
@@ -2440,15 +2446,21 @@ func setupGlobalFunctions(env *runtime.Environment, reg *object.RealmRegistry) {
 		return object.NewBoolean(math.Abs(num.Value) <= 9007199254740991)
 	}))
 	numFn.SetProperty("isFinite", object.NewBuiltin("isFinite", func(args ...object.Value) object.Value {
+		if len(args) == 0 {
+			return object.NewBoolean(false)
+		}
 		num, ok := args[0].(*object.Number)
-		if !ok || len(args) == 0 {
+		if !ok {
 			return object.NewBoolean(false)
 		}
 		return object.NewBoolean(!math.IsNaN(num.Value) && !math.IsInf(num.Value, 0))
 	}))
 	numFn.SetProperty("isNaN", object.NewBuiltin("isNaN", func(args ...object.Value) object.Value {
+		if len(args) == 0 {
+			return object.NewBoolean(false)
+		}
 		num, ok := args[0].(*object.Number)
-		if !ok || len(args) == 0 {
+		if !ok {
 			return object.NewBoolean(false)
 		}
 		return object.NewBoolean(math.IsNaN(num.Value))
