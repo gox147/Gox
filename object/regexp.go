@@ -222,24 +222,47 @@ func (r *RegExp) SetLastIndexStrict(v int) bool {
 // getOwnPropertyDescriptor / getOwnPropertyNames / hasOwn 的统一落点) =====
 
 func (r *RegExp) OwnKeys() []string {
-	keys := make([]string, 0, 1+len(r.PropDescs))
+	// OrdinaryOwnPropertyKeys: 整数索引键升序在前，字符串键
+	// (lastIndex 最先创建，随后按定义顺序) 在后。
+	var indexKeys, strKeys []string
+	var idxVals []int
+	add := func(k string) {
+		if IsArrayIndexKey(k) {
+			n, _ := Atoi(k)
+			indexKeys = append(indexKeys, k)
+			idxVals = append(idxVals, n)
+		} else {
+			strKeys = append(strKeys, k)
+		}
+	}
 	if !deletedProp(r.PropDescs, "lastIndex") {
-		keys = append(keys, "lastIndex")
+		add("lastIndex")
 	}
 	for _, k := range r.propKeyOrder {
 		if k == "lastIndex" || deletedProp(r.PropDescs, k) {
 			continue
 		}
-		keys = append(keys, k)
+		add(k)
 	}
-	return keys
+	// 索引键升序 (插入排序，通常很少几个)
+	for i := 1; i < len(indexKeys); i++ {
+		for j := i; j > 0 && idxVals[j-1] > idxVals[j]; j-- {
+			indexKeys[j-1], indexKeys[j] = indexKeys[j], indexKeys[j-1]
+			idxVals[j-1], idxVals[j] = idxVals[j], idxVals[j-1]
+		}
+	}
+	out := make([]string, 0, len(indexKeys)+len(strKeys))
+	out = append(out, indexKeys...)
+	out = append(out, strKeys...)
+	return visibleKeys(out)
 }
 
 // EnumerableOwnKeys 返回可枚举自有键: lastIndex 恒不可枚举, 故默认为空 ——
 // Object.keys(/a/g) 与 Node 一致为 []。用户 defineProperty 出的可枚举键照列。
 func (r *RegExp) EnumerableOwnKeys() []string {
+	all := r.OwnKeys()
 	var keys []string
-	for _, k := range r.propKeyOrder {
+	for _, k := range all {
 		d, ok := r.PropDescs[k]
 		if !ok || d.Deleted || !d.Enumerable {
 			continue

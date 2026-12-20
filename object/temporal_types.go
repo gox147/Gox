@@ -143,6 +143,8 @@ func UnwrapTemporal[T any](v Value) (T, bool) {
 // Instant 与时区无关: 不含任何墙钟字段，toString 固定以 UTC 加 Z 输出。
 type TemporalInstant struct {
 	nanos *big.Int
+	PropBag
+	nonExtensible bool
 }
 
 // NewTemporalInstant 基于 epoch 纳秒构造 Instant。
@@ -175,9 +177,17 @@ func (t *TemporalInstant) ToString() string {
 }
 
 func (t *TemporalInstant) GetProperty(name string) (Value, bool) {
+	if v, ok := t.PropBag.Get(name, t); ok {
+		return v, true
+	}
 	return protoLookup(TEMPORAL_INSTANT_OBJ, name, t)
 }
-func (t *TemporalInstant) SetProperty(name string, val Value) {}
+func (t *TemporalInstant) SetProperty(name string, val Value) {
+	BagSetProperty(&t.PropBag, &t.nonExtensible, t, name, val)
+}
+func (t *TemporalInstant) IsExtensible() bool           { return !t.nonExtensible }
+func (t *TemporalInstant) PreventExtensions()           { t.nonExtensible = true }
+func (t *TemporalInstant) freezeProperties(freeze bool) { t.PropBag.Freeze(freeze) }
 func (t *TemporalInstant) GetSymbolProperty(sym *Symbol) (Value, bool) {
 	return symbolDispatch(TEMPORAL_INSTANT_OBJ, sym)
 }
@@ -190,6 +200,8 @@ func (t *TemporalInstant) GetProto() Value                          { return Get
 type TemporalPlainDateTime struct {
 	dt       ISODateTime
 	calendar string
+	PropBag
+	nonExtensible bool
 }
 
 func NewTemporalPlainDateTime(dt ISODateTime, calendar string) *TemporalPlainDateTime {
@@ -209,9 +221,17 @@ func (t *TemporalPlainDateTime) Inspect() string  { return t.ToString() }
 func (t *TemporalPlainDateTime) ToString() string { return formatISODateTime(t.dt) }
 
 func (t *TemporalPlainDateTime) GetProperty(name string) (Value, bool) {
+	if v, ok := t.PropBag.Get(name, t); ok {
+		return v, true
+	}
 	return protoLookup(TEMPORAL_PLAIN_DATETIME_OBJ, name, t)
 }
-func (t *TemporalPlainDateTime) SetProperty(name string, val Value) {}
+func (t *TemporalPlainDateTime) SetProperty(name string, val Value) {
+	BagSetProperty(&t.PropBag, &t.nonExtensible, t, name, val)
+}
+func (t *TemporalPlainDateTime) IsExtensible() bool           { return !t.nonExtensible }
+func (t *TemporalPlainDateTime) PreventExtensions()           { t.nonExtensible = true }
+func (t *TemporalPlainDateTime) freezeProperties(freeze bool) { t.PropBag.Freeze(freeze) }
 func (t *TemporalPlainDateTime) GetSymbolProperty(sym *Symbol) (Value, bool) {
 	return symbolDispatch(TEMPORAL_PLAIN_DATETIME_OBJ, sym)
 }
@@ -226,6 +246,8 @@ func (t *TemporalPlainDateTime) GetProto() Value {
 type TemporalPlainDate struct {
 	date     ISODate
 	calendar string
+	PropBag
+	nonExtensible bool
 }
 
 func NewTemporalPlainDate(date ISODate, calendar string) *TemporalPlainDate {
@@ -245,9 +267,17 @@ func (t *TemporalPlainDate) Inspect() string  { return t.ToString() }
 func (t *TemporalPlainDate) ToString() string { return formatISODate(t.date) }
 
 func (t *TemporalPlainDate) GetProperty(name string) (Value, bool) {
+	if v, ok := t.PropBag.Get(name, t); ok {
+		return v, true
+	}
 	return protoLookup(TEMPORAL_PLAIN_DATE_OBJ, name, t)
 }
-func (t *TemporalPlainDate) SetProperty(name string, val Value) {}
+func (t *TemporalPlainDate) SetProperty(name string, val Value) {
+	BagSetProperty(&t.PropBag, &t.nonExtensible, t, name, val)
+}
+func (t *TemporalPlainDate) IsExtensible() bool           { return !t.nonExtensible }
+func (t *TemporalPlainDate) PreventExtensions()           { t.nonExtensible = true }
+func (t *TemporalPlainDate) freezeProperties(freeze bool) { t.PropBag.Freeze(freeze) }
 func (t *TemporalPlainDate) GetSymbolProperty(sym *Symbol) (Value, bool) {
 	return symbolDispatch(TEMPORAL_PLAIN_DATE_OBJ, sym)
 }
@@ -259,6 +289,8 @@ func (t *TemporalPlainDate) GetProto() Value                          { return G
 // TemporalPlainTime 表示一天内的墙钟时间，与日期和时区无关。
 type TemporalPlainTime struct {
 	time ISOTime
+	PropBag
+	nonExtensible bool
 }
 
 func NewTemporalPlainTime(time ISOTime) *TemporalPlainTime { return &TemporalPlainTime{time: time} }
@@ -272,9 +304,17 @@ func (t *TemporalPlainTime) Inspect() string  { return t.ToString() }
 func (t *TemporalPlainTime) ToString() string { return formatISOTime(t.time, "auto") }
 
 func (t *TemporalPlainTime) GetProperty(name string) (Value, bool) {
+	if v, ok := t.PropBag.Get(name, t); ok {
+		return v, true
+	}
 	return protoLookup(TEMPORAL_PLAIN_TIME_OBJ, name, t)
 }
-func (t *TemporalPlainTime) SetProperty(name string, val Value) {}
+func (t *TemporalPlainTime) SetProperty(name string, val Value) {
+	BagSetProperty(&t.PropBag, &t.nonExtensible, t, name, val)
+}
+func (t *TemporalPlainTime) IsExtensible() bool           { return !t.nonExtensible }
+func (t *TemporalPlainTime) PreventExtensions()           { t.nonExtensible = true }
+func (t *TemporalPlainTime) freezeProperties(freeze bool) { t.PropBag.Freeze(freeze) }
 func (t *TemporalPlainTime) GetSymbolProperty(sym *Symbol) (Value, bool) {
 	return symbolDispatch(TEMPORAL_PLAIN_TIME_OBJ, sym)
 }
@@ -290,6 +330,8 @@ func (t *TemporalPlainTime) GetProto() Value                          { return G
 type TemporalPlainYearMonth struct {
 	year, month, refDay int32
 	calendar            string
+	PropBag
+	nonExtensible bool
 }
 
 func NewTemporalPlainYearMonth(y, m, refDay int32, calendar string) *TemporalPlainYearMonth {
@@ -319,9 +361,17 @@ func (t *TemporalPlainYearMonth) ToString() string {
 }
 
 func (t *TemporalPlainYearMonth) GetProperty(name string) (Value, bool) {
+	if v, ok := t.PropBag.Get(name, t); ok {
+		return v, true
+	}
 	return protoLookup(TEMPORAL_PLAIN_YM_OBJ, name, t)
 }
-func (t *TemporalPlainYearMonth) SetProperty(name string, val Value) {}
+func (t *TemporalPlainYearMonth) SetProperty(name string, val Value) {
+	BagSetProperty(&t.PropBag, &t.nonExtensible, t, name, val)
+}
+func (t *TemporalPlainYearMonth) IsExtensible() bool           { return !t.nonExtensible }
+func (t *TemporalPlainYearMonth) PreventExtensions()           { t.nonExtensible = true }
+func (t *TemporalPlainYearMonth) freezeProperties(freeze bool) { t.PropBag.Freeze(freeze) }
 func (t *TemporalPlainYearMonth) GetSymbolProperty(sym *Symbol) (Value, bool) {
 	return symbolDispatch(TEMPORAL_PLAIN_YM_OBJ, sym)
 }
@@ -335,6 +385,8 @@ func (t *TemporalPlainYearMonth) GetProto() Value                          { ret
 type TemporalPlainMonthDay struct {
 	month, day, refYear int32
 	calendar            string
+	PropBag
+	nonExtensible bool
 }
 
 func NewTemporalPlainMonthDay(m, d, refYear int32, calendar string) *TemporalPlainMonthDay {
@@ -358,9 +410,17 @@ func (t *TemporalPlainMonthDay) ToString() string {
 }
 
 func (t *TemporalPlainMonthDay) GetProperty(name string) (Value, bool) {
+	if v, ok := t.PropBag.Get(name, t); ok {
+		return v, true
+	}
 	return protoLookup(TEMPORAL_PLAIN_MD_OBJ, name, t)
 }
-func (t *TemporalPlainMonthDay) SetProperty(name string, val Value) {}
+func (t *TemporalPlainMonthDay) SetProperty(name string, val Value) {
+	BagSetProperty(&t.PropBag, &t.nonExtensible, t, name, val)
+}
+func (t *TemporalPlainMonthDay) IsExtensible() bool           { return !t.nonExtensible }
+func (t *TemporalPlainMonthDay) PreventExtensions()           { t.nonExtensible = true }
+func (t *TemporalPlainMonthDay) freezeProperties(freeze bool) { t.PropBag.Freeze(freeze) }
 func (t *TemporalPlainMonthDay) GetSymbolProperty(sym *Symbol) (Value, bool) {
 	return symbolDispatch(TEMPORAL_PLAIN_MD_OBJ, sym)
 }
@@ -377,6 +437,8 @@ type TemporalZonedDateTime struct {
 	nanos    *big.Int
 	timeZone string
 	calendar string
+	PropBag
+	nonExtensible bool
 }
 
 func NewTemporalZonedDateTime(nanos *big.Int, timeZone, calendar string) *TemporalZonedDateTime {
@@ -412,9 +474,17 @@ func (t *TemporalZonedDateTime) ToString() string {
 }
 
 func (t *TemporalZonedDateTime) GetProperty(name string) (Value, bool) {
+	if v, ok := t.PropBag.Get(name, t); ok {
+		return v, true
+	}
 	return protoLookup(TEMPORAL_ZONED_DATETIME_OBJ, name, t)
 }
-func (t *TemporalZonedDateTime) SetProperty(name string, val Value) {}
+func (t *TemporalZonedDateTime) SetProperty(name string, val Value) {
+	BagSetProperty(&t.PropBag, &t.nonExtensible, t, name, val)
+}
+func (t *TemporalZonedDateTime) IsExtensible() bool           { return !t.nonExtensible }
+func (t *TemporalZonedDateTime) PreventExtensions()           { t.nonExtensible = true }
+func (t *TemporalZonedDateTime) freezeProperties(freeze bool) { t.PropBag.Freeze(freeze) }
 func (t *TemporalZonedDateTime) GetSymbolProperty(sym *Symbol) (Value, bool) {
 	return symbolDispatch(TEMPORAL_ZONED_DATETIME_OBJ, sym)
 }
@@ -431,6 +501,8 @@ func (t *TemporalZonedDateTime) GetProto() Value {
 type TemporalTimeZone struct {
 	id         string
 	offsetOnly bool
+	PropBag
+	nonExtensible bool
 }
 
 func NewTemporalTimeZone(id string) *TemporalTimeZone {
@@ -447,9 +519,17 @@ func (t *TemporalTimeZone) Inspect() string  { return t.id }
 func (t *TemporalTimeZone) ToString() string { return t.id }
 
 func (t *TemporalTimeZone) GetProperty(name string) (Value, bool) {
+	if v, ok := t.PropBag.Get(name, t); ok {
+		return v, true
+	}
 	return protoLookup(TEMPORAL_TIMEZONE_OBJ, name, t)
 }
-func (t *TemporalTimeZone) SetProperty(name string, val Value) {}
+func (t *TemporalTimeZone) SetProperty(name string, val Value) {
+	BagSetProperty(&t.PropBag, &t.nonExtensible, t, name, val)
+}
+func (t *TemporalTimeZone) IsExtensible() bool           { return !t.nonExtensible }
+func (t *TemporalTimeZone) PreventExtensions()           { t.nonExtensible = true }
+func (t *TemporalTimeZone) freezeProperties(freeze bool) { t.PropBag.Freeze(freeze) }
 func (t *TemporalTimeZone) GetSymbolProperty(sym *Symbol) (Value, bool) {
 	return symbolDispatch(TEMPORAL_TIMEZONE_OBJ, sym)
 }
@@ -462,6 +542,8 @@ func (t *TemporalTimeZone) GetProto() Value                          { return Ge
 // 本运行时仅实现 iso8601，其余日历标识符在构造时抛 RangeError。
 type TemporalCalendar struct {
 	id string
+	PropBag
+	nonExtensible bool
 }
 
 // DefaultCalendarID 是默认的日历标识符。
@@ -477,9 +559,17 @@ func (t *TemporalCalendar) Inspect() string  { return t.id }
 func (t *TemporalCalendar) ToString() string { return t.id }
 
 func (t *TemporalCalendar) GetProperty(name string) (Value, bool) {
+	if v, ok := t.PropBag.Get(name, t); ok {
+		return v, true
+	}
 	return protoLookup(TEMPORAL_CALENDAR_OBJ, name, t)
 }
-func (t *TemporalCalendar) SetProperty(name string, val Value) {}
+func (t *TemporalCalendar) SetProperty(name string, val Value) {
+	BagSetProperty(&t.PropBag, &t.nonExtensible, t, name, val)
+}
+func (t *TemporalCalendar) IsExtensible() bool           { return !t.nonExtensible }
+func (t *TemporalCalendar) PreventExtensions()           { t.nonExtensible = true }
+func (t *TemporalCalendar) freezeProperties(freeze bool) { t.PropBag.Freeze(freeze) }
 func (t *TemporalCalendar) GetSymbolProperty(sym *Symbol) (Value, bool) {
 	return symbolDispatch(TEMPORAL_CALENDAR_OBJ, sym)
 }

@@ -36,7 +36,16 @@ var DataViewProto Value
 func SetDataViewProto(p Value) { DataViewProto = p }
 
 // GetProto 返回实例 [[Prototype]] (ProtoOf 与 Object.getPrototypeOf 走这里)。
-func (d *DataView) GetProto() Value { return GetDataViewProto() }
+// 实例级 proto 覆盖 (newTarget.prototype) 优先于 realm 缺省原型。
+func (d *DataView) GetProto() Value {
+	if d.proto != nil {
+		return d.proto
+	}
+	return GetDataViewProto()
+}
+
+// SetProto 设置实例原型 (GetPrototypeFromConstructor 的 newTarget 路径)。
+func (d *DataView) SetProto(p Value) { d.proto = p }
 
 // currentViewSize 返回视图当前可见字节数。Length >= 0 为定长视图;
 // -1 为 length-tracking (resizable buffer 上不带 length 构造), 随
@@ -50,6 +59,19 @@ func (d *DataView) currentViewSize(buf *ArrayBuffer) int {
 		return 0
 	}
 	return n
+}
+
+// viewOutOfBounds 实现 IsViewOutOfBounds(viewRecord):
+//   - 定长视图: byteOffset > bufferLen 或 byteOffset + length > bufferLen;
+//   - length-tracking (Length < 0): byteOffset > bufferLen。
+//
+// 调用方保证 buffer 未分离。
+func (d *DataView) viewOutOfBounds(buf *ArrayBuffer) bool {
+	bufferLen := len(buf.Data)
+	if d.Length >= 0 {
+		return d.Offset > bufferLen || d.Offset+d.Length > bufferLen
+	}
+	return d.Offset > bufferLen
 }
 
 // dvInternalSlotCheck 实现 RequireInternalSlot(view, [[DataView]]):
@@ -137,13 +159,19 @@ func DataViewMethod(name string) *BuiltinMethod {
 		if err != nil {
 			return err
 		}
-		// 1. ToIndex(requestIndex) —— 先于分离检查
+		// 1. ES2026 immutable ArrayBuffer: set 在任何参数转换之前抛
+		//    TypeError (SetViewValue step 3 先于 ToIndex/ToNumber;
+		//    immutable-buffer 族断言 byteOffset/value 的 valueOf 均未被调)。
+		if !isGet && dv.Buffer != nil && dv.Buffer.Immutable {
+			return NewTypeError("DataView.%s: buffer is immutable", name)
+		}
+		// 2. ToIndex(requestIndex) —— 先于分离检查
 		//    (detached-buffer-after-toindex-byteoffset)。
 		idx, errVal := dvToIndex(argOr(args, 0))
 		if errVal != nil {
 			return errVal
 		}
-		// 2. set: value 转换先于分离/越界检查。
+		// 3. set: value 转换先于分离/越界检查。
 		var bigVal Value
 		var numVal float64
 		if !isGet {
@@ -162,16 +190,17 @@ func DataViewMethod(name string) *BuiltinMethod {
 				numVal = nv
 			}
 		}
-		// 3. 分离检查 (ToIndex/ToNumber 之后)。
+		// 4. 分离检查 (ToIndex/ToNumber 之后)。
 		buf := dv.Buffer
 		if buf == nil || buf.Detach {
 			return NewTypeError("DataView: buffer is detached")
 		}
-		// ES2026 immutable ArrayBuffer: set 抛 TypeError (get 不受影响)。
-		if !isGet && buf.Immutable {
-			return NewTypeError("DataView.%s: buffer is immutable", name)
+		// 4b. resizable 收缩到视图边界之外: IsViewOutOfBounds ⇒ TypeError
+		//     (不是 RangeError; resizable-buffer 族据此区分)。
+		if dv.viewOutOfBounds(buf) {
+			return NewTypeError("DataView.%s: view is out of bounds", name)
 		}
-		// 4. 视图大小 (length-tracking 随 resize) 与越界检查。
+		// 5. 视图大小 (length-tracking 随 resize) 与越界检查。
 		viewSize := dv.currentViewSize(buf)
 		if idx+int64(w) > int64(viewSize) {
 			return NewRangeError("DataView.%s: offset %d is out of bounds", name, idx)
@@ -252,6 +281,24 @@ func dvRead(b []byte, typ string, w int, le bool) Value {
 	return UndefinedSingleton
 }
 
+// dvIntMod 实现 ECMAScript ToUintN/ToIntN 的模运算: NaN/±Inf → 0,
+// 否则 trunc(f) mod 2^bits 取非负余数。Go 的 float64→整数越界转换是
+// 实现相关行为 (4294967295 → int8 得到 0 而非 -1), 故不直接用。
+func dvIntMod(f float64, bits int) uint64 {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
+	mod := math.Pow(2, float64(bits))
+	m := math.Mod(math.Trunc(f), mod)
+	if m < 0 {
+		m += mod
+	}
+	if m >= mod {
+		m = 0
+	}
+	return uint64(m)
+}
+
 // dvWrite 按类型名写入元素。
 func dvWrite(b []byte, typ string, w int, numVal float64, bigVal Value, le bool) Value {
 	putU16 := func(x uint16) {
@@ -277,23 +324,17 @@ func dvWrite(b []byte, typ string, w int, numVal float64, bigVal Value, le bool)
 	}
 	switch typ {
 	case "Float16":
-		putU16(float32ToFloat16(float32(numVal)))
+		putU16(float64ToFloat16(numVal))
 	case "Float32":
 		putU32(math.Float32bits(float32(numVal)))
 	case "Float64":
 		putU64(math.Float64bits(numVal))
-	case "Int8":
-		b[0] = byte(int8(numVal))
-	case "Uint8":
-		b[0] = byte(numVal)
-	case "Int16":
-		putU16(uint16(int16(numVal)))
-	case "Uint16":
-		putU16(uint16(numVal))
-	case "Int32":
-		putU32(uint32(int32(numVal)))
-	case "Uint32":
-		putU32(uint32(numVal))
+	case "Int8", "Uint8":
+		b[0] = uint8(dvIntMod(numVal, 8))
+	case "Int16", "Uint16":
+		putU16(uint16(dvIntMod(numVal, 16)))
+	case "Int32", "Uint32":
+		putU32(uint32(dvIntMod(numVal, 32)))
 	case "BigInt64":
 		if bv, ok := bigVal.(*BigInt); ok {
 			putU64(uint64(bv.Value.Int64()))
@@ -328,6 +369,68 @@ func NewDataViewFull(buf *ArrayBuffer, offset, length int) *DataView {
 
 // ===== Float16 (IEEE 754 半精度) 纯 Go 转换 =====
 
+// float64ToFloat16 把 float64 直接舍入 (round-to-nearest-even) 到半精度。
+// 不能先转 float32 再舍入: float32 的精度不足以表达 2^-25 附近的舍入
+// 边界 (如 2.980232238769532e-8 会被先压到恰好 2^-25 而错误地舍到 0)。
+func float64ToFloat16(v float64) uint16 {
+	bits := math.Float64bits(v)
+	sign := uint16(bits>>48) & 0x8000
+	exp := int32(bits>>52) & 0x7FF
+	frac := bits & 0xFFFFFFFFFFFFF // 52 位尾数
+	if exp == 0x7FF {
+		if frac != 0 {
+			// NaN: 保持非零载荷
+			h := uint16(frac>>42) & 0x3FF
+			if h == 0 {
+				h = 1
+			}
+			return sign | 0x7C00 | h
+		}
+		return sign | 0x7C00
+	}
+	if exp == 0 {
+		return sign // double 次正规远小于 half 最小次正规
+	}
+	e := exp - 1023 + 15
+	if e >= 0x1F {
+		return sign | 0x7C00
+	}
+	const halfShift = 42 // 52 - 10
+	if e >= 1 {
+		h := uint16(frac >> halfShift)
+		rest := frac & ((uint64(1) << halfShift) - 1)
+		half := uint64(1) << (halfShift - 1)
+		if rest > half || (rest == half && h&1 == 1) {
+			h++
+		}
+		if h == 0x400 {
+			e++
+			if e >= 0x1F {
+				return sign | 0x7C00
+			}
+			return sign | uint16(e)<<10
+		}
+		return sign | uint16(e)<<10 | h
+	}
+	if e <= -11 {
+		return sign // 严格小于 2^-25 的一半阈值
+	}
+	// 次正规: 以 2^-24 为单位量化 53 位有效数 (隐含位 + 尾数)
+	// value = (2^52+frac)*2^(e-43), 即向右移 43-e 位。
+	shift := uint(43 - e)
+	num := frac | (uint64(1) << 52)
+	h := num >> shift
+	rest := num & ((uint64(1) << shift) - 1)
+	half := uint64(1) << (shift - 1)
+	if rest > half || (rest == half && h&1 == 1) {
+		h++
+	}
+	if h == 0x400 {
+		return sign | 0x0400 // 进位到最小正规数
+	}
+	return sign | uint16(h)
+}
+
 // float16ToFloat32 把半精度位型转为 float32 (无舍入, 精确展开)。
 func float16ToFloat32(h uint16) float32 {
 	sign := uint32(h>>15) & 1
@@ -347,7 +450,9 @@ func float16ToFloat32(h uint16) float32 {
 				e++
 			}
 			frac &= 0x3FF
-			f = sign<<31 | (112-e)<<23 | frac<<13
+			// 次正规值 = frac*2^-24; 归一化后隐含位在 2^10, 对应
+			// float32 指数域 113-e (此前误写 112-e, 整体偏小一半)。
+			f = sign<<31 | (113-e)<<23 | frac<<13
 		}
 	case exp == 0x1F:
 		// Inf/NaN

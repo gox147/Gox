@@ -2250,12 +2250,34 @@ type DataView struct {
 	Buffer *ArrayBuffer
 	Offset int
 	Length int
+	// proto 是实例级原型覆盖 (Reflect.construct / newTarget 指定的
+	// prototype); nil 时回退 realm 的 %DataView.prototype%。
+	proto Value
+	// bag 承载实例的普通自有属性 (expando / defineProperty)。
+	bag           PropBag
+	nonExtensible bool
 }
 
-func (d *DataView) Type() ObjectType          { return OBJECT_OBJ }
-func (d *DataView) Inspect() string           { return "DataView" }
-func (d *DataView) IsTruthy() bool            { return true }
-func (d *DataView) SetProperty(string, Value) {}
+func (d *DataView) Type() ObjectType { return OBJECT_OBJ }
+func (d *DataView) Inspect() string  { return "DataView" }
+func (d *DataView) IsTruthy() bool   { return true }
+func (d *DataView) SetProperty(name string, val Value) {
+	BagSetProperty(&d.bag, &d.nonExtensible, d, name, val)
+}
+
+// ===== 自有属性存储 (OwnPropertyStore) =====
+
+func (d *DataView) OwnKeys() []string                                 { return d.bag.OwnKeys() }
+func (d *DataView) EnumerableOwnKeys() []string                       { return d.bag.EnumerableOwnKeys() }
+func (d *DataView) HasOwn(name string) bool                           { return d.bag.HasOwn(name) }
+func (d *DataView) OwnDescriptor(n string) (PropertyDescriptor, bool) { return d.bag.OwnDescriptor(n) }
+func (d *DataView) DefineOwn(name string, desc PropertyDescriptor) bool {
+	return d.bag.DefineOwn(name, desc)
+}
+func (d *DataView) DeleteOwn(name string) bool   { return d.bag.DeleteOwn(name) }
+func (d *DataView) IsExtensible() bool           { return !d.nonExtensible }
+func (d *DataView) PreventExtensions()           { d.nonExtensible = true }
+func (d *DataView) freezeProperties(freeze bool) { d.bag.Freeze(freeze) }
 
 func NewDataView(buf *ArrayBuffer, offset int) *DataView {
 	n := 0
@@ -2269,6 +2291,9 @@ func NewDataView(buf *ArrayBuffer, offset int) *DataView {
 }
 
 func (d *DataView) GetProperty(name string) (Value, bool) {
+	if v, ok := d.bag.Get(name, d); ok {
+		return v, true
+	}
 	switch name {
 	case "buffer":
 		if d.Buffer == nil {
@@ -2276,8 +2301,12 @@ func (d *DataView) GetProperty(name string) (Value, bool) {
 		}
 		return d.Buffer, true
 	case "byteLength":
-		if d.Buffer != nil && d.Buffer.Detach {
+		if d.Buffer == nil || d.Buffer.Detach {
 			return NewInt(0), true // 分离后 viewSize = 0
+		}
+		// 越界视图 (resizable 收缩超出边界) 的 byteLength 为 0。
+		if d.viewOutOfBounds(d.Buffer) {
+			return NewInt(0), true
 		}
 		if d.Length >= 0 {
 			return NewInt(int64(d.Length)), true
@@ -2289,7 +2318,11 @@ func (d *DataView) GetProperty(name string) (Value, bool) {
 		}
 		return NewInt(int64(n)), true
 	case "byteOffset":
-		if d.Buffer != nil && d.Buffer.Detach {
+		if d.Buffer == nil || d.Buffer.Detach {
+			return NewInt(0), true
+		}
+		// 越界视图的 byteOffset 为 0 (IsViewOutOfBounds)。
+		if d.viewOutOfBounds(d.Buffer) {
 			return NewInt(0), true
 		}
 		return NewInt(int64(d.Offset)), true
@@ -2305,6 +2338,13 @@ func (d *DataView) GetProperty(name string) (Value, bool) {
 				return m, true
 			}
 		}
+	}
+	// 其余属性 (constructor / 原型访问器 / 用户自定义原型方法) 沿原型链。
+	if p := d.GetProto(); p != nil {
+		if o, ok := p.(*Object); ok {
+			return o.getProperty(name, d)
+		}
+		return p.GetProperty(name)
 	}
 	return nil, false
 }

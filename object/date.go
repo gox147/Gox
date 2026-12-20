@@ -24,6 +24,11 @@ type Date struct {
 	// proto 是实例级原型覆盖 (Reflect.construct / 子类 newTarget 指定的
 	// prototype); nil 时回退到 realm 的 %Date.prototype%。
 	proto Value
+	// bag 是实例的普通自有属性（expando / defineProperty 落点）。
+	// Date 的内部槽只有 time value；其外仍是普通对象，可挂任意属性。
+	bag PropBag
+	// nonExtensible 记录 Object.preventExtensions 状态。
+	nonExtensible bool
 }
 
 // msPerDay 是一天的毫秒数 (规范 TimeValue 换算基准)。
@@ -227,6 +232,10 @@ func (d *Date) IsTruthy() bool { return true }
 // 由原形按 MG 的 getter 调用协议以本实例作 this 取值。这里不做任何名字特判,
 // 纯粹沿链转发 (与 RegExp 处理成员的手法同构)。
 func (d *Date) GetProperty(name string) (Value, bool) {
+	// 自有属性 (expando) 优先于原型链。
+	if v, ok := d.bag.Get(name, d); ok {
+		return v, true
+	}
 	if p := d.GetProto(); p != nil {
 		return p.GetProperty(name)
 	}
@@ -283,9 +292,41 @@ func (d *Date) GetProto() Value {
 // SetProto 设置实例原型 (Reflect.construct 的 newTarget.prototype 路径)。
 func (d *Date) SetProto(p Value) { d.proto = p }
 
-// SetProperty: Date 的内部状态不可从 JS 层写入, 且实例自有属性集合为空 ——
-// 赋值静默失败 (与 Temporal 类型的不可变性同一约定)。
-func (d *Date) SetProperty(name string, val Value) {}
+// SetProperty 执行普通对象的 [[Set]]：自有属性/原型链访问器/新建 expando，
+// 内部 time value 不可从 JS 层写入（只能经 Date.prototype 方法修改）。
+func (d *Date) SetProperty(name string, val Value) {
+	if d.bag.Set(name, d, val) {
+		return
+	}
+	if desc, found := LookupProtoDescriptor(d, name); found {
+		if acc, isAcc := desc.Value.(*Accessor); isAcc {
+			if acc.Setter != nil && IsCallable(acc.Setter) {
+				CallFunction(acc.Setter, d, val)
+			}
+			return
+		}
+		if !desc.Writable {
+			return
+		}
+	}
+	if !d.nonExtensible {
+		d.bag.SetNew(name, val)
+	}
+}
+
+// ===== 自有属性存储 (OwnPropertyStore) =====
+
+func (d *Date) OwnKeys() []string                                 { return d.bag.OwnKeys() }
+func (d *Date) EnumerableOwnKeys() []string                       { return d.bag.EnumerableOwnKeys() }
+func (d *Date) HasOwn(name string) bool                           { return d.bag.HasOwn(name) }
+func (d *Date) OwnDescriptor(n string) (PropertyDescriptor, bool) { return d.bag.OwnDescriptor(n) }
+func (d *Date) DefineOwn(name string, desc PropertyDescriptor) bool {
+	return d.bag.DefineOwn(name, desc)
+}
+func (d *Date) DeleteOwn(name string) bool   { return d.bag.DeleteOwn(name) }
+func (d *Date) IsExtensible() bool           { return !d.nonExtensible }
+func (d *Date) PreventExtensions()           { d.nonExtensible = true }
+func (d *Date) freezeProperties(freeze bool) { d.bag.Freeze(freeze) }
 
 // ===== 原型管理 =====
 

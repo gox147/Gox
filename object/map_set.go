@@ -25,6 +25,10 @@ type Map struct {
 	// 拒收 WeakMap 实例 (requireInternalSlot), 反之亦然 —— 仅靠 Go 类型
 	// 无法区分, 靠此品牌位 (rFXXbq: this-not-object-throw / brand 族)。
 	Weak bool
+	// bag 是实例的普通自有属性（expando / defineProperty 落点）。
+	bag PropBag
+	// nonExtensible 记录 Object.preventExtensions 状态。
+	nonExtensible bool
 }
 
 func (m *Map) Type() ObjectType { return MAP_OBJ }
@@ -34,6 +38,9 @@ func (m *Map) Inspect() string {
 func (m *Map) IsTruthy() bool { return true }
 
 func (m *Map) GetProperty(name string) (Value, bool) {
+	if v, ok := m.bag.Get(name, m); ok {
+		return v, true
+	}
 	switch name {
 	case "size":
 		return NewInt(int64(len(m.Entries))), true
@@ -48,9 +55,23 @@ func (m *Map) GetProperty(name string) (Value, bool) {
 	return nil, false
 }
 
+// SetProperty 执行普通对象 [[Set]]（expando 属性照常可写；size 等原型
+// 只读访问器由 LookupProtoDescriptor 拦截）。
 func (m *Map) SetProperty(name string, val Value) {
-	// Map 的属性不可直接设置
+	BagSetProperty(&m.bag, &m.nonExtensible, m, name, val)
 }
+
+func (m *Map) OwnKeys() []string                                 { return m.bag.OwnKeys() }
+func (m *Map) EnumerableOwnKeys() []string                       { return m.bag.EnumerableOwnKeys() }
+func (m *Map) HasOwn(name string) bool                           { return m.bag.HasOwn(name) }
+func (m *Map) OwnDescriptor(n string) (PropertyDescriptor, bool) { return m.bag.OwnDescriptor(n) }
+func (m *Map) DefineOwn(name string, desc PropertyDescriptor) bool {
+	return m.bag.DefineOwn(name, desc)
+}
+func (m *Map) DeleteOwn(name string) bool   { return m.bag.DeleteOwn(name) }
+func (m *Map) IsExtensible() bool           { return !m.nonExtensible }
+func (m *Map) PreventExtensions()           { m.nonExtensible = true }
+func (m *Map) freezeProperties(freeze bool) { m.bag.Freeze(freeze) }
 
 // SetProto 设置 Map 实例的原型。
 func (m *Map) SetProto(p Value) { m.proto = p }
@@ -241,6 +262,10 @@ type Set struct {
 	proto Value
 	// Weak 标记内部槽品牌 (同 Map.Weak)。
 	Weak bool
+	// bag 是实例的普通自有属性（expando / defineProperty 落点）。
+	bag PropBag
+	// nonExtensible 记录 Object.preventExtensions 状态。
+	nonExtensible bool
 }
 
 func (s *Set) Type() ObjectType { return SET_OBJ }
@@ -250,6 +275,9 @@ func (s *Set) Inspect() string {
 func (s *Set) IsTruthy() bool { return true }
 
 func (s *Set) GetProperty(name string) (Value, bool) {
+	if v, ok := s.bag.Get(name, s); ok {
+		return v, true
+	}
 	switch name {
 	case "size":
 		return NewInt(int64(len(s.Values))), true
@@ -264,7 +292,21 @@ func (s *Set) GetProperty(name string) (Value, bool) {
 	return nil, false
 }
 
-func (s *Set) SetProperty(name string, val Value) {}
+func (s *Set) SetProperty(name string, val Value) {
+	BagSetProperty(&s.bag, &s.nonExtensible, s, name, val)
+}
+
+func (s *Set) OwnKeys() []string                                 { return s.bag.OwnKeys() }
+func (s *Set) EnumerableOwnKeys() []string                       { return s.bag.EnumerableOwnKeys() }
+func (s *Set) HasOwn(name string) bool                           { return s.bag.HasOwn(name) }
+func (s *Set) OwnDescriptor(n string) (PropertyDescriptor, bool) { return s.bag.OwnDescriptor(n) }
+func (s *Set) DefineOwn(name string, desc PropertyDescriptor) bool {
+	return s.bag.DefineOwn(name, desc)
+}
+func (s *Set) DeleteOwn(name string) bool   { return s.bag.DeleteOwn(name) }
+func (s *Set) IsExtensible() bool           { return !s.nonExtensible }
+func (s *Set) PreventExtensions()           { s.nonExtensible = true }
+func (s *Set) freezeProperties(freeze bool) { s.bag.Freeze(freeze) }
 
 // SetProto 设置 Set 实例的原型。
 func (s *Set) SetProto(p Value) { s.proto = p }

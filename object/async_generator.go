@@ -21,6 +21,10 @@ type AsyncGenerator struct {
 	Running bool
 	// Done 表示异步生成器是否已完成。
 	Done bool
+
+	// bag 承载实例的普通自有属性 (expando / defineProperty)。
+	bag           PropBag
+	nonExtensible bool
 }
 
 // AsyncGenRequest 是一次 next()/return()/throw() 请求。
@@ -82,6 +86,9 @@ func (g *AsyncGenerator) Inspect() string  { return "[AsyncGenerator]" }
 func (g *AsyncGenerator) IsTruthy() bool   { return true }
 
 func (g *AsyncGenerator) GetProperty(name string) (Value, bool) {
+	if v, ok := g.bag.Get(name, g); ok {
+		return v, true
+	}
 	// next/return/throw 由 [[Prototype]] (该函数自己的 .prototype → AGP) 提供,
 	// 这样 `ag.next` 与 `AsyncGeneratorPrototype.next` 是同一个函数对象
 	// (test262 prop-desc / this-val 系列据此判定), brand check 也落在方法里。
@@ -102,7 +109,25 @@ func (g *AsyncGenerator) GetProperty(name string) (Value, bool) {
 	return nil, false
 }
 
-func (g *AsyncGenerator) SetProperty(name string, val Value) {}
+func (g *AsyncGenerator) SetProperty(name string, val Value) {
+	BagSetProperty(&g.bag, &g.nonExtensible, g, name, val)
+}
+
+// ===== 自有属性存储 (OwnPropertyStore) =====
+
+func (g *AsyncGenerator) OwnKeys() []string           { return g.bag.OwnKeys() }
+func (g *AsyncGenerator) EnumerableOwnKeys() []string { return g.bag.EnumerableOwnKeys() }
+func (g *AsyncGenerator) HasOwn(name string) bool     { return g.bag.HasOwn(name) }
+func (g *AsyncGenerator) OwnDescriptor(n string) (PropertyDescriptor, bool) {
+	return g.bag.OwnDescriptor(n)
+}
+func (g *AsyncGenerator) DefineOwn(name string, desc PropertyDescriptor) bool {
+	return g.bag.DefineOwn(name, desc)
+}
+func (g *AsyncGenerator) DeleteOwn(name string) bool   { return g.bag.DeleteOwn(name) }
+func (g *AsyncGenerator) IsExtensible() bool           { return !g.nonExtensible }
+func (g *AsyncGenerator) PreventExtensions()           { g.nonExtensible = true }
+func (g *AsyncGenerator) freezeProperties(freeze bool) { g.bag.Freeze(freeze) }
 
 // GetProto 返回异步生成器实例的 [[Prototype]]。
 //

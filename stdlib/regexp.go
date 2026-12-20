@@ -712,6 +712,11 @@ func setupRegExpProto() *object.Object {
 	// builtin_lengths.go 的限定名表走 "a.b.c" 点路径, 无法寻址 Symbol 键
 	// 方法, 这里按规范形参个数直接补 (exec/test/@@match/@@matchAll/@@search
 	// = 1, @@replace/@@split = 2)。S15.10.6.x_A11 与 Symbol.*/length 族据此断言。
+	// 符号方法原先以字符串键 "Symbol(Symbol.match)" 寄存 (历史兼容路径),
+	// 导致 Object.getOwnPropertyDescriptor(RegExp.prototype, Symbol.match)
+	// 查不到 (prop-desc 族失败)、getOwnPropertyNames 多出伪字符串键、
+	// getOwnPropertySymbols 为空。统一迁到真正的 SymbolProperties 键槽
+	// (descriptor: writable:true, enumerable:false, configurable:true)。
 	for _, e := range []struct {
 		key string
 		n   int
@@ -722,11 +727,17 @@ func setupRegExpProto() *object.Object {
 		{"Symbol.replace", 2},
 		{"Symbol.split", 2},
 	} {
-		if m, ok := p.GetProperty(object.NewSymbol(e.key).Inspect()); ok {
-			if bm, is := m.(*object.BuiltinMethod); is {
-				bm.SetFunctionLength(e.n)
-			}
+		strKey := object.NewSymbol(e.key).Inspect()
+		m, ok := p.GetProperty(strKey)
+		if !ok {
+			continue
 		}
+		if bm, is := m.(*object.BuiltinMethod); is {
+			bm.SetFunctionLength(e.n)
+		}
+		sym := object.GetGlobalSymbol(e.key)
+		p.DefineOwnSymbolProperty(sym, object.BuiltinProperty(m))
+		p.DeleteProperty(strKey)
 	}
 
 	// ===== 访问器属性族 (source/global/flags/...) =====

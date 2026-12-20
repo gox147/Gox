@@ -40,6 +40,10 @@ type Generator struct {
 	// 不同，且无关代码抛出的异常绝不能被挂起中的 generator 捕获。
 	// 恢复帧时由 VM 按相对值换算后重新挂回。
 	PendingTries []GenTryEntry
+
+	// bag 承载实例的普通自有属性 (expando / defineProperty)。
+	bag           PropBag
+	nonExtensible bool
 }
 
 // GenTryEntry 是 generator 挂起期间保存的 try 处理器条目 (相对值)。
@@ -81,6 +85,9 @@ func (g *Generator) Type() ObjectType { return GENERATOR_OBJ }
 func (g *Generator) Inspect() string  { return "[Generator]" }
 func (g *Generator) IsTruthy() bool   { return true }
 func (g *Generator) GetProperty(name string) (Value, bool) {
+	if v, ok := g.bag.Get(name, g); ok {
+		return v, true
+	}
 	if name == "next" {
 		return &BuiltinFunction{
 			Name:             "next",
@@ -161,7 +168,23 @@ func generatorIteratorFallback(g *Generator, name string) (Value, bool) {
 	return nil, false
 }
 
-func (g *Generator) SetProperty(name string, val Value) {}
+func (g *Generator) SetProperty(name string, val Value) {
+	BagSetProperty(&g.bag, &g.nonExtensible, g, name, val)
+}
+
+// ===== 自有属性存储 (OwnPropertyStore) =====
+
+func (g *Generator) OwnKeys() []string                                 { return g.bag.OwnKeys() }
+func (g *Generator) EnumerableOwnKeys() []string                       { return g.bag.EnumerableOwnKeys() }
+func (g *Generator) HasOwn(name string) bool                           { return g.bag.HasOwn(name) }
+func (g *Generator) OwnDescriptor(n string) (PropertyDescriptor, bool) { return g.bag.OwnDescriptor(n) }
+func (g *Generator) DefineOwn(name string, desc PropertyDescriptor) bool {
+	return g.bag.DefineOwn(name, desc)
+}
+func (g *Generator) DeleteOwn(name string) bool   { return g.bag.DeleteOwn(name) }
+func (g *Generator) IsExtensible() bool           { return !g.nonExtensible }
+func (g *Generator) PreventExtensions()           { g.nonExtensible = true }
+func (g *Generator) freezeProperties(freeze bool) { g.bag.Freeze(freeze) }
 
 // GeneratorNextFunc 是驱动生成器前进的回调函数类型。
 // 由 VM 注册: 恢复生成器帧并运行到下一个 yield 或结束。

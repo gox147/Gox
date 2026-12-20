@@ -12,14 +12,34 @@ import "sync"
 // WeakRef 弱引用对象。
 type WeakRef struct {
 	Target Value
+	bag    PropBag
+	// nonExtensible 记录 Object.preventExtensions 状态。
+	nonExtensible bool
 }
 
-func (w *WeakRef) Type() ObjectType          { return WEAKREF_OBJ }
-func (w *WeakRef) Inspect() string           { return "[object WeakRef]" }
-func (w *WeakRef) IsTruthy() bool            { return true }
-func (w *WeakRef) SetProperty(string, Value) {}
+func (w *WeakRef) Type() ObjectType { return WEAKREF_OBJ }
+func (w *WeakRef) Inspect() string  { return "[object WeakRef]" }
+func (w *WeakRef) IsTruthy() bool   { return true }
+func (w *WeakRef) SetProperty(name string, val Value) {
+	BagSetProperty(&w.bag, &w.nonExtensible, w, name, val)
+}
+
+func (w *WeakRef) OwnKeys() []string                                 { return w.bag.OwnKeys() }
+func (w *WeakRef) EnumerableOwnKeys() []string                       { return w.bag.EnumerableOwnKeys() }
+func (w *WeakRef) HasOwn(name string) bool                           { return w.bag.HasOwn(name) }
+func (w *WeakRef) OwnDescriptor(n string) (PropertyDescriptor, bool) { return w.bag.OwnDescriptor(n) }
+func (w *WeakRef) DefineOwn(name string, desc PropertyDescriptor) bool {
+	return w.bag.DefineOwn(name, desc)
+}
+func (w *WeakRef) DeleteOwn(name string) bool   { return w.bag.DeleteOwn(name) }
+func (w *WeakRef) IsExtensible() bool           { return !w.nonExtensible }
+func (w *WeakRef) PreventExtensions()           { w.nonExtensible = true }
+func (w *WeakRef) freezeProperties(freeze bool) { w.bag.Freeze(freeze) }
 
 func (w *WeakRef) GetProperty(name string) (Value, bool) {
+	if v, ok := w.bag.Get(name, w); ok {
+		return v, true
+	}
 	switch name {
 	case "deref":
 		return NewBuiltin("deref", func(args ...Value) Value {
@@ -48,14 +68,36 @@ type FinalizationRegistry struct {
 	Cleanup Value
 	entries []finRegistryEntry
 	mu      sync.Mutex
+	bag     PropBag
+	// nonExtensible 记录 Object.preventExtensions 状态。
+	nonExtensible bool
 }
 
-func (r *FinalizationRegistry) Type() ObjectType          { return OBJECT_OBJ }
-func (r *FinalizationRegistry) Inspect() string           { return "[object FinalizationRegistry]" }
-func (r *FinalizationRegistry) IsTruthy() bool            { return true }
-func (r *FinalizationRegistry) SetProperty(string, Value) {}
+func (r *FinalizationRegistry) Type() ObjectType { return OBJECT_OBJ }
+func (r *FinalizationRegistry) Inspect() string  { return "[object FinalizationRegistry]" }
+func (r *FinalizationRegistry) IsTruthy() bool   { return true }
+func (r *FinalizationRegistry) SetProperty(name string, val Value) {
+	BagSetProperty(&r.bag, &r.nonExtensible, r, name, val)
+}
+
+func (r *FinalizationRegistry) OwnKeys() []string           { return r.bag.OwnKeys() }
+func (r *FinalizationRegistry) EnumerableOwnKeys() []string { return r.bag.EnumerableOwnKeys() }
+func (r *FinalizationRegistry) HasOwn(name string) bool     { return r.bag.HasOwn(name) }
+func (r *FinalizationRegistry) OwnDescriptor(n string) (PropertyDescriptor, bool) {
+	return r.bag.OwnDescriptor(n)
+}
+func (r *FinalizationRegistry) DefineOwn(name string, desc PropertyDescriptor) bool {
+	return r.bag.DefineOwn(name, desc)
+}
+func (r *FinalizationRegistry) DeleteOwn(name string) bool   { return r.bag.DeleteOwn(name) }
+func (r *FinalizationRegistry) IsExtensible() bool           { return !r.nonExtensible }
+func (r *FinalizationRegistry) PreventExtensions()           { r.nonExtensible = true }
+func (r *FinalizationRegistry) freezeProperties(freeze bool) { r.bag.Freeze(freeze) }
 
 func (r *FinalizationRegistry) GetProperty(name string) (Value, bool) {
+	if v, ok := r.bag.Get(name, r); ok {
+		return v, true
+	}
 	switch name {
 	case "register":
 		return NewBuiltin("register", func(args ...Value) Value {

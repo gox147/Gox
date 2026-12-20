@@ -34,6 +34,9 @@ type DisposableStack struct {
 	// Async 品牌: true 表示这是 AsyncDisposableStack 实例。同步栈方法拒收
 	// Async=true, 异步栈方法拒收 Async=false (RequireInternalSlot 的品牌检查)。
 	Async bool
+	// bag 承载实例的普通自有属性 (expando / defineProperty)。
+	bag           PropBag
+	nonExtensible bool
 }
 
 func (d *DisposableStack) Type() ObjectType { return OBJECT_OBJ }
@@ -47,13 +50,28 @@ func (d *DisposableStack) IsTruthy() bool { return true }
 
 // IsExtensible / PreventExtensions: 内建实例由 OrdinaryCreateFromConstructor
 // 创建, [[Extensible]] 初值为 true (Object.isExtensible(stack) === true)。
-func (d *DisposableStack) IsExtensible() bool       { return true }
-func (d *DisposableStack) PreventExtensions()        {}
+func (d *DisposableStack) IsExtensible() bool           { return !d.nonExtensible }
+func (d *DisposableStack) PreventExtensions()           { d.nonExtensible = true }
+func (d *DisposableStack) freezeProperties(freeze bool) { d.bag.Freeze(freeze) }
+
+func (d *DisposableStack) OwnKeys() []string           { return d.bag.OwnKeys() }
+func (d *DisposableStack) EnumerableOwnKeys() []string { return d.bag.EnumerableOwnKeys() }
+func (d *DisposableStack) HasOwn(name string) bool     { return d.bag.HasOwn(name) }
+func (d *DisposableStack) OwnDescriptor(n string) (PropertyDescriptor, bool) {
+	return d.bag.OwnDescriptor(n)
+}
+func (d *DisposableStack) DefineOwn(name string, desc PropertyDescriptor) bool {
+	return d.bag.DefineOwn(name, desc)
+}
+func (d *DisposableStack) DeleteOwn(name string) bool { return d.bag.DeleteOwn(name) }
 
 // GetProperty 沿实例级原型 (或全局默认原型) 查找方法 —— 与 *Map 同构。
 // 关键: 必须以 d 自身为 receiver, 否则原型上的 getter (如 disposed) 的 this
 // 会绑到原型对象而非实例, 触发品牌检查失败。
 func (d *DisposableStack) GetProperty(name string) (Value, bool) {
+	if v, ok := d.bag.Get(name, d); ok {
+		return v, true
+	}
 	p := d.proto
 	if p == nil {
 		p = d.defaultProto()
@@ -67,7 +85,9 @@ func (d *DisposableStack) GetProperty(name string) (Value, bool) {
 	return nil, false
 }
 
-func (d *DisposableStack) SetProperty(string, Value) {}
+func (d *DisposableStack) SetProperty(name string, val Value) {
+	BagSetProperty(&d.bag, &d.nonExtensible, d, name, val)
+}
 
 func (d *DisposableStack) defaultProto() Value {
 	if d.Async {

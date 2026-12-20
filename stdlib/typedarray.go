@@ -613,6 +613,9 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 	// 与 Symbol.toStringTag getter 为内建访问器形态。
 	dvFn := object.NewBuiltin("DataView", func(args ...object.Value) object.Value {
 		// 25.3.2.1 DataView(buffer, byteOffset, byteLength)
+		if !object.IsConstructCall() {
+			return object.NewTypeError("DataView constructor requires 'new'")
+		}
 		if len(args) == 0 {
 			return object.NewTypeError("DataView: buffer is required")
 		}
@@ -639,6 +642,7 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 		}
 		// 7. byteLength: undefined → length-tracking (resizable buffer 随
 		// resize 伸缩); 其余 ? ToIndex(byteLength) + 越界检查。
+		length := -1
 		if len(args) > 2 && !isUndefinedValue(args[2]) {
 			ln, errVal := object.ToIndexValue(args[2])
 			if errVal != nil {
@@ -647,10 +651,20 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 			if offset+int(ln) > len(ab.Data) {
 				return object.NewRangeError("DataView: byte length %d is outside the bounds of the buffer", ln)
 			}
-			return object.NewDataViewFull(ab, offset, int(ln))
+			length = int(ln)
 		}
-		return object.NewDataViewFull(ab, offset, -1)
+		// 12. OrdinaryCreateFromConstructor(newTarget, "%DataView.prototype%").
+		proto, perr := errorNewTargetProto(object.PendingConstructTarget(), "DataView", object.GetDataViewProto())
+		if perr != nil {
+			return throwFromCtor(perr)
+		}
+		dv := object.NewDataViewFull(ab, offset, length)
+		if proto != nil {
+			dv.SetProto(proto)
+		}
+		return dv
 	})
+	dvFn.RequiresNew = true
 	dvProto := object.NewObject()
 	for _, name := range object.DataViewMethodNames() {
 		dvProto.SetBuiltinProperty(name, object.DataViewMethod(name))
@@ -669,14 +683,10 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 	for _, prop := range []string{"buffer", "byteLength", "byteOffset"} {
 		dvProto.DefineBuiltinAccessor(prop, dvAcc(prop), nil)
 	}
-	// Symbol.toStringTag: DataView 实例返回 "DataView"。
-	dvProto.DefineSymbolAccessor(object.GetGlobalSymbol("Symbol.toStringTag"),
-		object.NewBuiltinMethod("get [Symbol.toStringTag]", func(this object.Value, args ...object.Value) object.Value {
-			if _, ok := this.(*object.DataView); ok {
-				return object.NewString("DataView")
-			}
-			return object.UndefinedSingleton
-		}), nil)
+	// Symbol.toStringTag: 规范 25.3.4.4 是数据属性 {value:"DataView",
+	// writable:false, enumerable:false, configurable:true} (非 getter 访问器).
+	dvProto.DefineOwnSymbolProperty(object.GetGlobalSymbol("Symbol.toStringTag"),
+		object.BuiltinSymbolProperty(object.NewString("DataView")))
 	dvProto.SetBuiltinProperty("constructor", dvFn)
 	setCtorPrototype(dvFn, dvProto)
 	setRealmDataViewProto(reg, dvProto)

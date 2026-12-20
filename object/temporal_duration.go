@@ -29,6 +29,8 @@ type TemporalDuration struct {
 	milliseconds int64
 	microseconds int64
 	nanoseconds  int64
+	PropBag
+	nonExtensible bool
 }
 
 // NewTemporalDuration 构造 Duration。
@@ -64,9 +66,17 @@ func (t *TemporalDuration) IsTruthy() bool   { return true }
 func (t *TemporalDuration) Inspect() string  { return t.ToString() }
 
 func (t *TemporalDuration) GetProperty(name string) (Value, bool) {
+	if v, ok := t.PropBag.Get(name, t); ok {
+		return v, true
+	}
 	return protoLookup(TEMPORAL_DURATION_OBJ, name, t)
 }
-func (t *TemporalDuration) SetProperty(name string, val Value) {}
+func (t *TemporalDuration) SetProperty(name string, val Value) {
+	BagSetProperty(&t.PropBag, &t.nonExtensible, t, name, val)
+}
+func (t *TemporalDuration) IsExtensible() bool           { return !t.nonExtensible }
+func (t *TemporalDuration) PreventExtensions()           { t.nonExtensible = true }
+func (t *TemporalDuration) freezeProperties(freeze bool) { t.PropBag.Freeze(freeze) }
 func (t *TemporalDuration) GetSymbolProperty(sym *Symbol) (Value, bool) {
 	return symbolDispatch(TEMPORAL_DURATION_OBJ, sym)
 }

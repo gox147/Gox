@@ -898,19 +898,28 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 		// 函数对象的计算键赋值: 与 OP_SET_PROP 一致地转可枚举。
 		vm.markAssignmentEnumerable(o, name, val, inStaticInit)
 	default:
-		// 其余类型 (Error/RegExp/Closure/Promise 等) 的字符串键赋值
-		// 统一走 Value 接口。基础类型 (String/Number/null/undefined) 的
-		// SetProperty 是无操作，与 JS 原始值语义一致。
-		if s, ok := index.(*object.String); ok {
-			obj.SetProperty(s.Value, val)
-			// 函数对象的计算键赋值: 与 OP_SET_PROP 一致地转可枚举。
-			vm.markAssignmentEnumerable(obj, s.Value, val, inStaticInit)
-		} else if sym, ok := index.(*object.Symbol); ok {
+		// 其余类型 (Error/RegExp/Promise/Date/Map/Set/DataView/Generator
+		// /Temporal 等) 的键赋值统一走 Value 接口。基础类型
+		// (String/Number/null/undefined) 的 SetProperty 是无操作，与 JS
+		// 原始值语义一致。
+		//
+		// 键先按 ToPropertyKey 归一成字符串 (o[2] === o["2"]):
+		// 此前只处理 String/Symbol 两种键型, 数字键 (e[0]=9) 在 default
+		// 分支被静默丢弃, 而 getIndex 的 default 分支已把数字键转字符串
+		// 读取 —— 读写不对称导致 new Error()/new RegExp()/Map/Set 等实例
+		// 上 `obj[0] = x` 恒不生效 (Array/prototype 泛型方法 applied to
+		// Date/RegExp/Error 族整片失败)。
+		if sym, isSym := index.(*object.Symbol); isSym {
 			if sp, ok := obj.(interface {
 				SetSymbolProperty(*object.Symbol, object.Value)
 			}); ok {
 				sp.SetSymbolProperty(sym, val)
 			}
+		} else {
+			name := toJSString(index)
+			obj.SetProperty(name, val)
+			// 函数对象的计算键赋值: 与 OP_SET_PROP 一致地转可枚举。
+			vm.markAssignmentEnumerable(obj, name, val, inStaticInit)
 		}
 	}
 	return nil

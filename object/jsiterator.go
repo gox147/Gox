@@ -28,6 +28,10 @@ type JSIterator struct {
 	// throwIfError 转为抛出) —— 底层 next 抛错经回调桥暂存于此,
 	// helper 迭代器借此把错误从 NextFn (无错误通道) 带出。
 	PendingErr Value
+
+	// bag 承载实例的普通自有属性 (expando / defineProperty)。
+	bag           PropBag
+	nonExtensible bool
 }
 
 func (it *JSIterator) Type() ObjectType { return ITERATOR_OBJ }
@@ -59,6 +63,9 @@ func (it *JSIterator) Next() (Value, bool) {
 }
 
 func (it *JSIterator) GetProperty(name string) (Value, bool) {
+	if v, ok := it.bag.Get(name, it); ok {
+		return v, true
+	}
 	// 槽检查: this 必须是同种迭代器对象 (拥有对应内部槽)。不同实例但
 	// 同种 (如 map[Symbol.iterator]() 传给 map.values() 的 next) 不抛;
 	// 原始值 / 普通对象 / 另一种迭代器抛 TypeError。测试面:
@@ -138,7 +145,25 @@ func (it *JSIterator) GetProperty(name string) (Value, bool) {
 	return nil, false
 }
 
-func (it *JSIterator) SetProperty(name string, val Value) {}
+func (it *JSIterator) SetProperty(name string, val Value) {
+	BagSetProperty(&it.bag, &it.nonExtensible, it, name, val)
+}
+
+// ===== 自有属性存储 (OwnPropertyStore) =====
+
+func (it *JSIterator) OwnKeys() []string           { return it.bag.OwnKeys() }
+func (it *JSIterator) EnumerableOwnKeys() []string { return it.bag.EnumerableOwnKeys() }
+func (it *JSIterator) HasOwn(name string) bool     { return it.bag.HasOwn(name) }
+func (it *JSIterator) OwnDescriptor(n string) (PropertyDescriptor, bool) {
+	return it.bag.OwnDescriptor(n)
+}
+func (it *JSIterator) DefineOwn(name string, desc PropertyDescriptor) bool {
+	return it.bag.DefineOwn(name, desc)
+}
+func (it *JSIterator) DeleteOwn(name string) bool   { return it.bag.DeleteOwn(name) }
+func (it *JSIterator) IsExtensible() bool           { return !it.nonExtensible }
+func (it *JSIterator) PreventExtensions()           { it.nonExtensible = true }
+func (it *JSIterator) freezeProperties(freeze bool) { it.bag.Freeze(freeze) }
 
 // MarkExhausted 标记底层迭代器已走完 (此后 return() 不再转发)。
 func (it *JSIterator) MarkExhausted() { it.exhausted = true }
