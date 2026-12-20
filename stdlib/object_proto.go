@@ -50,108 +50,177 @@ func setupObjectPrototype(o *object.BuiltinFunction) {
 		return object.UndefinedSingleton
 	}))
 
-	// ===== Annex B 遗留访问器 (B3/rr27Sf): __defineGetter__ /
+	// ===== Annex B 遗留访问器 (B.2.2.1.x): __defineGetter__ /
 	// __defineSetter__ / __lookupGetter__ / __lookupSetter__ =====
-	// 此前 typeof 检出为 "undefined", typeof 断言族与功能族全红。
-	// 语义 (B.2.2.1.x): RequireObjectCoercible(this) → ToObject;
-	// define 系校验函数可调用后 DefineOwnProperty
-	// {get/set:undefined, enumerable:true, configurable:true};
-	// lookup 系沿原型链找自有访问器属性。
+	// 旧实现直接写 o.Properties 并直接走 object.ProtoOf, 绕过 proxy trap 与
+	// 描述符兼容性校验, 造成六族共 18 例失败: define-abrupt(proxy trap 抛错
+	// 丢失) / define-existing(部分描述符未保留对面访问器) /
+	// define-non-configurable / define-non-extensible / getter,setter-non-
+	// callable(键 ToString 早于函数可调用校验) / lookup-*-err(proxy trap 抛错
+	// 丢失)。这里统一改走规范内部方法通道。
+	//
+	// defineLegacyAccessor 与 Object.defineProperty 复用同一条规范路径:
+	// ToPropertyKey → proxy defineProperty trap → ToPropertyDescriptor →
+	// ValidateAndApply → [[DefineOwnProperty]]。部分描述符因此保留未提及的
+	// 对面访问器字段, 不可配置/不可扩展/trap 抛错都按规范传播。
+	defineLegacyAccessor := func(this object.Value, propKey object.Value, field string, fn object.Value) object.Value {
+		// desc = { [field]: fn, enumerable: true, configurable: true }。
+		descVal := object.NewObject()
+		descVal.SetProperty(field, fn)
+		descVal.SetProperty("enumerable", object.TrueSingleton)
+		descVal.SetProperty("configurable", object.TrueSingleton)
 
-	objOf := func(this object.Value) (*object.Object, object.Value) {
-		if isUndefinedValue(this) || isNullValue(this) {
-			return nil, object.NewTypeError("Object.prototype method called on null or undefined")
+		if _, isSym := propKey.(*object.Symbol); !isSym {
+			key, errVal := toPropertyKey(propKey)
+			if errVal != nil {
+				return errVal
+			}
+			propKey = object.NewString(key)
 		}
-		if o, ok := this.(*object.Object); ok {
-			return o, nil
+		parsed, errVal := toPropertyDescriptor(descVal)
+		if errVal != nil {
+			return errVal
 		}
-		return nil, nil // 原始值: 仅 lookup 系沿链查找, 不落盘
+		// [[DefineOwnProperty]]: proxy defineProperty trap (含嵌套 proxy
+		// 逐层分发); trap 报 true 后仍需对 target 做不变式校验。
+		if res, handled, errVal := proxyTrapDispatch(this, "defineProperty", propKey, descVal); errVal != nil {
+			return errVal
+		} else if handled {
+			if !object.IsTruthyValue(res) {
+				return object.NewTypeError("'defineProperty' trap returned false")
+			}
+			if inv := proxyDefinePropertyInvariant(this, propKey, parsed); inv != nil {
+				if _, isErr := inv.(*object.Error); isErr {
+					return inv
+				}
+			}
+			return object.UndefinedSingleton
+		}
+		// 无 trap: 解包到最内层 target 走 OwnPropertyStore (原始值无属性
+		// 槽位 → 静默 no-op, 与 ToObject 临时包装对象语义一致)。
+		target := innermostTargetOf(this)
+		if store, ok := target.(object.OwnPropertyStore); ok {
+			if errVal := defineOneProperty(target, store, toStr(propKey), descVal); errVal != nil {
+				return errVal
+			}
+		}
+		return object.UndefinedSingleton
+	}
+
+	// ownAccessorFields 读取 obj 自有属性 key 的访问器字段 (g, s)。
+	// found=false → 无自有属性; errVal 非 nil → [[GetOwnProperty]] 抛错。
+	// proxy 走 getOwnPropertyDescriptor trap (错误按规范传播), 普通对象走
+	// OwnDescriptor; 数据描述符返回 found=true 且 g=s=nil。
+	ownAccessorFields := func(obj object.Value, key object.Value) (g, s object.Value, found bool, errVal object.Value) {
+		if p, ok := obj.(*object.Proxy); ok {
+			d := proxyGetOwnPropertyDescriptor(p, key)
+			if _, isErr := d.(*object.Error); isErr {
+				return nil, nil, false, d
+			}
+			if d == nil || d == object.UndefinedSingleton {
+				return nil, nil, false, nil
+			}
+			gv, hasGet := d.GetProperty("get")
+			sv, hasSet := d.GetProperty("set")
+			if !hasGet && !hasSet {
+				return nil, nil, true, nil // 数据描述符 → undefined
+			}
+			return gv, sv, true, nil
+		}
+		if store, ok := obj.(object.OwnPropertyStore); ok {
+			if d, exists := store.OwnDescriptor(toStr(key)); exists {
+				if acc, isAcc := d.Value.(*object.Accessor); isAcc {
+					return acc.Getter, acc.Setter, true, nil
+				}
+				return nil, nil, true, nil // 数据属性 → undefined
+			}
+		}
+		return nil, nil, false, nil
+	}
+
+	// legacyProtoOf 实现查找中的 [[GetPrototypeOf]]: proxy 走 trap (错误
+	// 传播), 其余类型沿用 object.ProtoOf (保持既有类型覆盖口径不变)。
+	legacyProtoOf := func(v object.Value) (object.Value, object.Value) {
+		if _, ok := v.(*object.Proxy); ok {
+			return targetProtoOf(v)
+		}
+		if p := object.ProtoOf(v); p != nil {
+			return p, nil
+		}
+		return object.NullSingleton, nil
+	}
+
+	// lookupLegacyAccessor 实现 B.2.2.1.3/B.2.2.1.5 的原型链查找:
+	// 每一跳都走 [[GetOwnProperty]] 与 [[GetPrototypeOf]], 因此 proxy 的
+	// getOwnPropertyDescriptor / getPrototypeOf trap 抛错按规范向上传播。
+	lookupLegacyAccessor := func(this object.Value, propKey object.Value, wantGetter bool) object.Value {
+		if _, isSym := propKey.(*object.Symbol); !isSym {
+			key, errVal := toPropertyKey(propKey)
+			if errVal != nil {
+				return errVal
+			}
+			propKey = object.NewString(key)
+		}
+		cur := this
+		for i := 0; i < 64 && cur != nil && cur != object.NullSingleton; i++ {
+			g, s, found, errVal := ownAccessorFields(cur, propKey)
+			if errVal != nil {
+				return errVal
+			}
+			if found {
+				v := g
+				if !wantGetter {
+					v = s
+				}
+				if v == nil || isUndefinedValue(v) {
+					return object.UndefinedSingleton
+				}
+				return v
+			}
+			next, errVal := legacyProtoOf(cur)
+			if errVal != nil {
+				return errVal
+			}
+			cur = next
+		}
+		return object.UndefinedSingleton
 	}
 
 	proto.SetBuiltinProperty("__defineGetter__", object.NewBuiltinMethod("__defineGetter__", func(this object.Value, args ...object.Value) object.Value {
-		if _, err := objOf(this); err != nil {
-			return err
+		if isUndefinedValue(this) || isNullValue(this) {
+			return object.NewTypeError("Object.prototype.__defineGetter__ called on null or undefined")
 		}
-		o, _ := this.(*object.Object)
-		if o == nil {
-			return object.UndefinedSingleton
-		}
-		name := ""
-		if len(args) > 0 {
-			name = object.ToString(args[0])
-		}
+		// 规范 step 3: IsCallable(getter) 先于 ToPropertyKey —— 键对象的
+		// toString 在 getter 不可调用时不得被调用 (getter-non-callable)。
 		getter := argOrNil(args, 1)
 		if !object.IsCallable(getter) {
 			return object.NewTypeError("Object.prototype.__defineGetter__: getter must be a function")
 		}
-		o.DefineOwnProperty(name, object.PropertyDescriptor{
-			Value:        object.NewAccessor(getter, nil),
-			Enumerable:   true,
-			Configurable: true,
-		})
-		return object.UndefinedSingleton
+		return defineLegacyAccessor(this, argOrNil(args, 0), "get", getter)
 	}))
 
 	proto.SetBuiltinProperty("__defineSetter__", object.NewBuiltinMethod("__defineSetter__", func(this object.Value, args ...object.Value) object.Value {
-		if _, err := objOf(this); err != nil {
-			return err
-		}
-		o, _ := this.(*object.Object)
-		if o == nil {
-			return object.UndefinedSingleton
-		}
-		name := ""
-		if len(args) > 0 {
-			name = object.ToString(args[0])
+		if isUndefinedValue(this) || isNullValue(this) {
+			return object.NewTypeError("Object.prototype.__defineSetter__ called on null or undefined")
 		}
 		setter := argOrNil(args, 1)
 		if !object.IsCallable(setter) {
 			return object.NewTypeError("Object.prototype.__defineSetter__: setter must be a function")
 		}
-		o.DefineOwnProperty(name, object.PropertyDescriptor{
-			Value:        object.NewAccessor(nil, setter),
-			Enumerable:   true,
-			Configurable: true,
-		})
-		return object.UndefinedSingleton
+		return defineLegacyAccessor(this, argOrNil(args, 0), "set", setter)
 	}))
 
-	lookupAccessor := func(this object.Value, args []object.Value, wantGetter bool) object.Value {
-		if _, err := objOf(this); err != nil {
-			return err
-		}
-		name := ""
-		if len(args) > 0 {
-			name = object.ToString(args[0])
-		}
-		cur := this
-		for cur != nil {
-			if o, ok := cur.(*object.Object); ok {
-				if desc, found := o.Properties[name]; found {
-					if acc, isAcc := desc.Value.(*object.Accessor); isAcc {
-						if wantGetter {
-							if acc.Getter != nil {
-								return acc.Getter
-							}
-							return object.UndefinedSingleton
-						}
-						if acc.Setter != nil {
-							return acc.Setter
-						}
-						return object.UndefinedSingleton
-					}
-					return object.UndefinedSingleton // 数据属性: undefined
-				}
-			}
-			cur = object.ProtoOf(cur)
-		}
-		return object.UndefinedSingleton
-	}
 	proto.SetBuiltinProperty("__lookupGetter__", object.NewBuiltinMethod("__lookupGetter__", func(this object.Value, args ...object.Value) object.Value {
-		return lookupAccessor(this, args, true)
+		if isUndefinedValue(this) || isNullValue(this) {
+			return object.NewTypeError("Object.prototype.__lookupGetter__ called on null or undefined")
+		}
+		return lookupLegacyAccessor(this, argOrNil(args, 0), true)
 	}))
 	proto.SetBuiltinProperty("__lookupSetter__", object.NewBuiltinMethod("__lookupSetter__", func(this object.Value, args ...object.Value) object.Value {
-		return lookupAccessor(this, args, false)
+		if isUndefinedValue(this) || isNullValue(this) {
+			return object.NewTypeError("Object.prototype.__lookupSetter__ called on null or undefined")
+		}
+		return lookupLegacyAccessor(this, argOrNil(args, 0), false)
 	}))
 
 	// toString(): 输出 "[object Tag]"。
