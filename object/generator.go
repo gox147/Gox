@@ -44,6 +44,12 @@ type Generator struct {
 	// bag 承载实例的普通自有属性 (expando / defineProperty)。
 	bag           PropBag
 	nonExtensible bool
+
+	// Proto 是生成器实例创建时的 [[Prototype]] (= 生成器函数当时的 .prototype,
+	// 其 [[Prototype]] 才是 %GeneratorPrototype%)。规范里实例直接原型是函数
+	// 自己的 prototype 对象, 不是 %GeneratorPrototype% 本身 —— 对象标签
+	// (symbol-tag-generators-builtin) 与 Object.getPrototypeOf 依赖这条链。
+	Proto Value
 }
 
 // GenTryEntry 是 generator 挂起期间保存的 try 处理器条目 (相对值)。
@@ -74,11 +80,41 @@ func NewGenerator(closure *Closure, args []Value) *Generator {
 	if args == nil {
 		args = []Value{}
 	}
-	return &Generator{
+	g := &Generator{
 		Closure: closure,
 		Args:    args,
 		Done:    false,
 	}
+	g.CaptureProto()
+	return g
+}
+
+// CaptureProto 按 OrdinaryCreateFromConstructor 重新解析实例直接原型:
+// Get(closure, "prototype") 为对象则用之, 否则回落 %GeneratorPrototype%。
+// 规范里生成器对象在 FunctionDeclarationInstantiation (形参默认值/解构
+// 求值) **之后**才创建, 形参默认值可以改写 closure.prototype
+// (generator-created-after-decl-inst 用例)。Gox 的 NewGenerator 在调用入口
+// 就先建对象, 因此带形参前导段的生成器要在前导段冻结 (freezeGenPrologue)
+// 时再调用本方法刷新 Proto。
+func (g *Generator) CaptureProto() {
+	proto := Value(nil)
+	if g.Closure != nil {
+		if p, ok := g.Closure.GetProperty("prototype"); ok && p != nil && IsObjectLike(p) {
+			proto = p
+		}
+	}
+	if proto == nil {
+		proto = GetGeneratorPrototype()
+	}
+	g.Proto = proto
+}
+
+// GetProto 返回生成器实例的直接原型 (生成器函数的 .prototype)。
+func (g *Generator) GetProto() Value {
+	if g.Proto != nil {
+		return g.Proto
+	}
+	return GetGeneratorPrototype()
 }
 
 func (g *Generator) Type() ObjectType { return GENERATOR_OBJ }

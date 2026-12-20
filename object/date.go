@@ -29,6 +29,9 @@ type Date struct {
 	bag PropBag
 	// nonExtensible 记录 Object.preventExtensions 状态。
 	nonExtensible bool
+	// Symbol 键自有属性槽 (SymbolPropertyStore), 与字符串键空间隔离。
+	SymbolProperties map[uint64]PropertyDescriptor
+	symbolOrder      []*Symbol
 }
 
 // msPerDay 是一天的毫秒数 (规范 TimeValue 换算基准)。
@@ -323,10 +326,79 @@ func (d *Date) OwnDescriptor(n string) (PropertyDescriptor, bool) { return d.bag
 func (d *Date) DefineOwn(name string, desc PropertyDescriptor) bool {
 	return d.bag.DefineOwn(name, desc)
 }
-func (d *Date) DeleteOwn(name string) bool   { return d.bag.DeleteOwn(name) }
-func (d *Date) IsExtensible() bool           { return !d.nonExtensible }
-func (d *Date) PreventExtensions()           { d.nonExtensible = true }
-func (d *Date) freezeProperties(freeze bool) { d.bag.Freeze(freeze) }
+func (d *Date) DeleteOwn(name string) bool { return d.bag.DeleteOwn(name) }
+func (d *Date) IsExtensible() bool         { return !d.nonExtensible }
+func (d *Date) PreventExtensions()         { d.nonExtensible = true }
+func (d *Date) freezeProperties(freeze bool) {
+	d.bag.Freeze(freeze)
+	for id, desc := range d.SymbolProperties {
+		desc.Configurable = false
+		if freeze {
+			desc.Writable = false
+		}
+		d.SymbolProperties[id] = desc
+	}
+}
+
+// ===== Symbol 键自有属性 (SymbolPropertyStore) =====
+
+func (d *Date) GetSymbolProperty(sym *Symbol) (Value, bool) {
+	if d.SymbolProperties == nil {
+		return nil, false
+	}
+	desc, ok := d.SymbolProperties[sym.ID]
+	if !ok {
+		return nil, false
+	}
+	if desc.Value == nil {
+		return UndefinedSingleton, true
+	}
+	return desc.Value, true
+}
+
+func (d *Date) GetSymbolPropertyDescriptor(sym *Symbol) (PropertyDescriptor, bool) {
+	if d.SymbolProperties == nil {
+		return PropertyDescriptor{}, false
+	}
+	desc, ok := d.SymbolProperties[sym.ID]
+	return desc, ok
+}
+
+func (d *Date) SetSymbolProperty(sym *Symbol, val Value) {
+	if d.SymbolProperties == nil {
+		d.SymbolProperties = make(map[uint64]PropertyDescriptor)
+	}
+	if desc, exists := d.SymbolProperties[sym.ID]; exists {
+		if acc, isAcc := desc.Value.(*Accessor); isAcc {
+			if acc.Setter != nil && IsCallable(acc.Setter) {
+				CallFunction(acc.Setter, d, val)
+			}
+			return
+		}
+		if desc.Writable {
+			desc.Value = val
+			d.SymbolProperties[sym.ID] = desc
+		}
+		return
+	}
+	if d.nonExtensible {
+		return
+	}
+	d.symbolOrder = append(d.symbolOrder, sym)
+	d.SymbolProperties[sym.ID] = DataProperty(val)
+}
+
+func (d *Date) DefineOwnSymbolProperty(sym *Symbol, desc PropertyDescriptor) {
+	if d.SymbolProperties == nil {
+		d.SymbolProperties = make(map[uint64]PropertyDescriptor)
+	}
+	if _, exists := d.SymbolProperties[sym.ID]; !exists {
+		d.symbolOrder = append(d.symbolOrder, sym)
+	}
+	d.SymbolProperties[sym.ID] = desc
+}
+
+func (d *Date) SymbolKeys() []*Symbol { return d.symbolOrder }
 
 // ===== 原型管理 =====
 

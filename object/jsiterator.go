@@ -82,9 +82,52 @@ func SetIteratorHelperProto(p Value) { IteratorHelperProto = p }
 // Object.getPrototypeOf / 原型链查找 —— 此前缺失导致
 // StringIteratorPrototype/ancestry.js 一族退化为 null === null 假通过
 // (getPrototypeOf(null) 现按规范抛 TypeError 后暴露, T5/B8 夜批)。
+// iteratorKindProtos 按迭代器种类缓存直接原型 (%ArrayIteratorPrototype% /
+// %MapIteratorPrototype% / %SetIteratorPrototype% / %StringIteratorPrototype% /
+// %RegExpStringIteratorPrototype%)。每种原型自带 @@toStringTag 数据属性
+// (writable:false, enumerable:false, configurable:true) 且 [[Prototype]]
+// 为 %Iterator.prototype% —— Object.prototype.toString 的
+// symbol-tag-*-builtin 用例会覆写/删除该属性并验证回落 "Iterator"。
+var iteratorKindProtos map[string]Value
+
+func iteratorProtoForKind(name string) Value {
+	switch name {
+	case "Array", "Map", "Set", "String", "RegExp String Iterator":
+	default:
+		return nil
+	}
+	if p, ok := iteratorKindProtos[name]; ok && p != nil {
+		return p
+	}
+	base := IteratorInstanceProto
+	if inst, ok := base.(*Object); ok && inst.Proto != nil {
+		base = inst.Proto
+	}
+	if base == nil {
+		base = IteratorProto
+	}
+	p := NewObject()
+	p.Proto = base
+	tag := name + " Iterator"
+	if name == "RegExp String Iterator" {
+		tag = name
+	}
+	if sym := GetGlobalSymbol("Symbol.toStringTag"); sym != nil {
+		p.SetBuiltinSymbolProperty(sym, NewString(tag))
+	}
+	if iteratorKindProtos == nil {
+		iteratorKindProtos = make(map[string]Value)
+	}
+	iteratorKindProtos[name] = p
+	return p
+}
+
 func (it *JSIterator) GetProto() Value {
 	if it.IsHelper && IteratorHelperProto != nil {
 		return IteratorHelperProto
+	}
+	if p := iteratorProtoForKind(it.Name); p != nil {
+		return p
 	}
 	if IteratorInstanceProto != nil {
 		return IteratorInstanceProto
@@ -506,7 +549,7 @@ func NewSetEntryIterator(s *Set) *JSIterator {
 func NewStringCodePointIterator(s *String) *JSIterator {
 	runes := []rune(s.Value)
 	i := 0
-	return &JSIterator{NextFn: func() (Value, bool) {
+	return &JSIterator{Name: "String", NextFn: func() (Value, bool) {
 		if i >= len(runes) {
 			return UndefinedSingleton, true
 		}

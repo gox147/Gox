@@ -3,7 +3,6 @@ package lexer
 import (
 	"fmt"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -1176,71 +1175,37 @@ func isHexDigit(ch rune) bool {
 	return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
 }
 
-// isIdentifierStart / isIdentifierPart 判定 ID_Start / ID_Continue 的字母数字
-// 部分。规范 (11.6.2) 的 ID_Start 是 Unicode ID_Start 属性, 它**排除**
-// Pattern_Syntax / Pattern_White_Space 字符 —— 而 Go 的 unicode.IsLetter 会把
-// Lm 类里的 U+2E2F VERTICAL TILDE (既是 Lm 又属 Pattern_Syntax) 也算作字母。
-// test262 language/identifiers/vertical-tilde-{start,continue}.js 要求它非法,
-// 转义形态 (\u2E2F) 同理 (vertical-tilde-{start,continue}-escaped.js)。
+// isIdentifierStart / isIdentifierPart 判定 ID_Start / ID_Continue。
+//
+// 规范 (11.6.2) 的 ID_Start / ID_Continue 取自 Unicode 属性的最新版本；
+// test262 覆盖了 Unicode 15.1 / 16.0 / 17.0 新增的标识符码点，而 Go 1.26
+// 的 unicode 表仍停在 15.0.0。这里改用 UCD 17.0.0 DerivedCoreProperties
+// 生成的 ID_Start / ID_Continue 范围表（已含 Other_ID_Start / Other_ID_Continue，
+// 且已按 Pattern_Syntax 排除 U+2E2F 等）。旧实现在此基础上直接拼接
+// Mn/Mc/Pc 的 RangeTable 切片，拼出来的表无序导致 unicode.Is 二分查找漏判，
+// 是 language/identifiers/part-unicode-* 整簇翻红的根因。
 func isIdentifierStart(ch rune) bool {
-	if ch == 0x2E2F { // VERTICAL TILDE: Lm 但属 Pattern_Syntax, 非 ID_Start/ID_Continue
-		return false
+	// ASCII 快速路径：JS 源码里绝大多数标识符字符。
+	if ch < 0x80 {
+		return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == '$'
 	}
-	if unicode.IsLetter(ch) || ch == '_' || ch == '$' {
-		return true
+	if ch == 0x200C || ch == 0x200D {
+		return false // ZWNJ/ZWJ 只允许作 IdentifierPart
 	}
-	// Nl (Letter number): 罗马数字 U+2160.. 等 —— ID_Start 含它, 但 Go 的
-	// IsLetter 不含 (Go 的 unicode.IsLetter 只覆盖 L*)。
-	if unicode.Is(unicode.Nl, ch) {
-		return true
-	}
-	// Other_ID_Start (UCD PropList): 不在任何 ID_Start 类别里却被规范列入的
-	// 四个码点。test262 的 privatename-identifier 用例簇拿 U+2118 (℘, SCRIPT
-	// CAPITAL P) 点名这一条 —— 它是 Sm 符号却可作标识符起始。
-	switch ch {
-	case 0x2118, 0x212E, 0x309B, 0x309C:
-		return true
-	}
-	return false
+	return inUnicodeIDStart(ch)
 }
 
 // isIdentifierPart 判定 ID_Continue —— 它是 ID_Start 的超集 (规范 11.6.2:
-// IdentifierPart :: UnicodeIDContinue | $ | ZWNJ | ZWJ, 而 ID_Continue ⊇
-// ID_Start), 所以这里**复用** isIdentifierStart 再补超出的部分。两份独立判据
-// 曾经在这里出过事: Other_ID_Start 的 U+2118 加进了 Start 却没进 Part, 于是
-// `#\u2118` 的起始位过了、后续判定又把它打回 bad —— 整簇用例跟着翻绿又翻红。
+// IdentifierPart :: UnicodeIDContinue | $ | ZWNJ | ZWJ)。
 func isIdentifierPart(ch rune) bool {
-	if isIdentifierStart(ch) {
-		return true
+	if ch < 0x80 {
+		return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+			(ch >= '0' && ch <= '9') || ch == '_' || ch == '$'
 	}
-	if ch == 0x2E2F {
-		return false
-	}
-	if unicode.IsDigit(ch) {
-		return true
-	}
-	// ZWNJ (U+200C) / ZWJ (U+200D): 规范 (11.6.2) 的 IdentifierPart 显式含两者
-	// —— 它们是规范在 UnicodeIDContinue 之外额外补的, 所以不能靠 unicode.IsLetter
-	// 判定。test262 的 *-ZWNJ.js / *-ZWJ.js (私有名与 identifiers 两处) 点名这条。
-	// 只加在 Part 不加在 Start: 以零宽字符开头的名字仍应非法
-	// (start-zwnj-escaped.js / grammar-privatename-identifier-invalid-zwj-error.js)。
 	if ch == 0x200C || ch == 0x200D {
 		return true
 	}
-	// Mn/Mc (组合记号) 与 Pc (连接标点, 如 U+2040 ⁀): ID_Continue 含它们,
-	// Go 的 IsLetter/IsDigit 都不覆盖。
-	if unicode.Is(categoryMnMcPc, ch) {
-		return true
-	}
-	// Other_ID_Continue (UCD PropList): U+00B7 ·, U+0387, U+1369..U+1371
-	// (埃塞俄比亚数字后的标点), U+19DA (泰文数字)。
-	return ch == 0x00B7 || ch == 0x0387 || (ch >= 0x1369 && ch <= 0x1371) || ch == 0x19DA
-}
-
-// categoryMnMcPc 是 ID_Continue 额外含的三个 Unicode 类别: 组合记号与连接标点。
-var categoryMnMcPc = &unicode.RangeTable{
-	R16: append(append(append([]unicode.Range16{}, unicode.Mn.R16...), unicode.Mc.R16...), unicode.Pc.R16...),
-	R32: append(append(append([]unicode.Range32{}, unicode.Mn.R32...), unicode.Mc.R32...), unicode.Pc.R32...),
+	return inUnicodeIDContinue(ch)
 }
 
 func hexToRune(hex string) (rune, error) {

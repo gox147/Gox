@@ -327,9 +327,20 @@ func (p *Parser) isBindingName() bool {
 	// 转义拼出的保留字不是关键字也不是合法 Identifier, 不得作绑定名
 	// (test262 identifiers/val-*-via-escape-hex*.js、future-reserved-words/
 	// *-strict-escaped.js、{await,yield}-as-binding-identifier-escaped.js 一族)。
-	if p.curTokenIs(lexer.IDENTIFIER) && p.curToken().IdentHasEscape &&
-		p.escapedNameForbiddenAsIdent(p.curToken().Literal, p.strict) {
-		return false
+	// 同样, enum/extends/debugger 在词法层未关键字化 (为让属性名位置可作
+	// IdentifierName), 以及严格模式下 implements/interface/let/package/
+	// private/protected/public/static 等 FutureReservedWord 以 IDENTIFIER
+	// 形态出现时也必须拦截 —— test262 identifiers/val-{enum,extends,debugger}.js
+	// 正是 `var enum = 123` 应报 SyntaxError 却被放行到运行期。
+	if p.curTokenIs(lexer.IDENTIFIER) {
+		if p.curToken().IdentHasEscape {
+			if p.escapedNameForbiddenAsIdent(p.curToken().Literal, p.strict) {
+				return false
+			}
+		} else if isAlwaysReservedWordName(p.curToken().Literal) ||
+			(p.strict && isStrictReservedWordName(p.curToken().Literal)) {
+			return false
+		}
 	}
 	return p.curTokenIs(lexer.IDENTIFIER) || p.curTokenIs(lexer.AWAIT) ||
 		p.curTokenIs(lexer.ASYNC) || p.curTokenIs(lexer.OF)

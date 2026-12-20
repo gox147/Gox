@@ -73,50 +73,61 @@ func (p *Parser) checkClassEarlyErrors(methods, statics []*ast.ClassMethod, fiel
 
 	// ---- 1. 重复私有名: 收集本层声明表 ----
 	// getter + setter 同名成对是合法的（规范上它们是同一个访问器槽的
-	// 读写两个半边）: accessor 之间允许恰好 get+set 一对; 两个 getter、
-	// 两个 setter、accessor 与字段/方法同名仍是早错。
+	// 读写两个半边）: accessor 之间允许恰好 get+set 一对，且二者 static
+	// 属性必须一致（static get #x + 实例 set #x 仍是重复）。两个 getter、
+	// 两个 setter、accessor 与字段/方法同名都是早错。
+	// 此前循环把 statics 与 methods 分开处理，statics 只查 declared 表，
+	// 于是 static get/set 同名成对被误判 duplicate（整簇 20 例）。
 	reportDup := func(name string) {
 		p.addError(fmt.Sprintf("SyntaxError: duplicate private member '#%s' in class",
 			strings.TrimPrefix(name, "#")))
 	}
-	hasGet := map[string]bool{}
-	hasSet := map[string]bool{}
-	nonAcc := map[string]bool{}
+	type privDecl struct {
+		kind     byte // 'g' getter, 's' setter, 'o' 其他(字段/方法), 'p' 已成对
+		isStatic bool
+	}
+	decls := map[string]*privDecl{}
+	record := func(name string, kind byte, isStatic bool) {
+		if st, ok := decls[name]; ok {
+			paired := st.isStatic == isStatic &&
+				((st.kind == 'g' && kind == 's') || (st.kind == 's' && kind == 'g'))
+			if !paired {
+				reportDup(name)
+			} else {
+				st.kind = 'p' // 已配成 get+set 对，第三个同名成员仍属重复
+			}
+		} else {
+			decls[name] = &privDecl{kind: kind, isStatic: isStatic}
+		}
+		env.declared[name] = true
+	}
 	for _, m := range methods {
 		if !m.IsPrivate {
 			continue
 		}
-		if m.IsGetter || m.IsSetter {
-			if nonAcc[m.Name] || (m.IsGetter && hasGet[m.Name]) || (m.IsSetter && hasSet[m.Name]) {
-				reportDup(m.Name)
-			}
-			if m.IsGetter {
-				hasGet[m.Name] = true
-			} else {
-				hasSet[m.Name] = true
-			}
-		} else {
-			if nonAcc[m.Name] || hasGet[m.Name] || hasSet[m.Name] {
-				reportDup(m.Name)
-			}
-			nonAcc[m.Name] = true
+		kind := byte('o')
+		if m.IsGetter {
+			kind = 'g'
+		} else if m.IsSetter {
+			kind = 's'
 		}
-		env.declared[m.Name] = true
+		record(m.Name, kind, false)
 	}
 	for _, m := range statics {
-		if m.IsPrivate {
-			if env.declared[m.Name] {
-				reportDup(m.Name)
-			}
-			env.declared[m.Name] = true
+		if !m.IsPrivate {
+			continue
 		}
+		kind := byte('o')
+		if m.IsGetter {
+			kind = 'g'
+		} else if m.IsSetter {
+			kind = 's'
+		}
+		record(m.Name, kind, true)
 	}
 	for _, f := range fields {
 		if f.IsPrivate {
-			if env.declared[f.Name] {
-				reportDup(f.Name)
-			}
-			env.declared[f.Name] = true
+			record(f.Name, 'o', false)
 		}
 	}
 

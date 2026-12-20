@@ -26,26 +26,32 @@ func setupObjectPrototype(o *object.BuiltinFunction) {
 		if err := protoAccessThisCheck(this); err != nil {
 			return err
 		}
-		if p := object.ProtoOf(this); p != nil {
-			return p
+		o := toObjectValue(this)
+		p, errVal := targetProtoOf(o)
+		if errVal != nil {
+			return throwFromCtor(errVal)
 		}
-		return object.NullSingleton
+		if p == nil {
+			return object.NullSingleton
+		}
+		return p
 	}), object.NewBuiltinMethod("set __proto__", func(this object.Value, args ...object.Value) object.Value {
 		if err := protoAccessThisCheck(this); err != nil {
 			return err
 		}
-		if len(args) > 0 {
-			if obj, ok := this.(*object.Object); ok {
-				// OrdinarySetPrototypeOf: 不可扩展对象的 [[Prototype]] 不可变更,
-				// 静默失败 (非严格赋值不抛错, 严格模式 TypeError 由后续批次补齐)。
-				if obj.Extensible {
-					if _, isNull := args[0].(*object.Null); isNull {
-						obj.Proto = nil
-					} else if object.IsObjectValue(args[0]) {
-						obj.Proto = args[0]
-					}
-				}
-			}
+		v := argOrNil(args, 0)
+		_, isNull := v.(*object.Null)
+		if !isNull && !object.IsObjectValue(v) {
+			// B.2.2.2.2 step 2: 非对象/非 null 静默忽略并返回 undefined。
+			return object.UndefinedSingleton
+		}
+		o := toObjectValue(this)
+		status, errVal := setPrototypeViaInternal(o, v)
+		if errVal != nil {
+			return throwFromCtor(errVal)
+		}
+		if !status {
+			return throwFromCtor(object.NewTypeError("Object.prototype.__proto__: [[SetPrototypeOf]] returned false"))
 		}
 		return object.UndefinedSingleton
 	}))
@@ -235,24 +241,42 @@ func setupObjectPrototype(o *object.BuiltinFunction) {
 		if revokedProxyIn(this) {
 			return object.NewTypeError("Cannot perform 'IsArray' on a proxy that has been revoked")
 		}
-		return object.NewString(objectPrototypeStringOf(this))
+		s, errVal := objectPrototypeStringOf(this)
+		if errVal != nil {
+			return throwFromCtor(errVal)
+		}
+		return object.NewString(s)
 	}))
 
-	// toLocaleString: 本运行时无 Intl，语义与 toString 相同 —— **除了第一步**。
-	// 规范 Object.prototype.toLocaleString 是 "Let O be ? ToObject(this
-	// value)", 所以 null / undefined 必须抛 TypeError; 而 toString 走的是
-	// "this 为 undefined/null 时返回 [object Undefined]" 的特例通道, 不抛。
-	// (Node 实测: `var t = Object.prototype.toLocaleString; t()` 抛 TypeError,
-	//  而 `var s = Object.prototype.toString; s()` 返回 "[object Undefined]"。)
-	proto.SetBuiltinProperty("toLocaleString", object.NewBuiltinMethod("toLocaleString", func(this object.Value, args ...object.Value) object.Value {
+	// toLocaleString: O = ToObject(this) (null/undefined 抛 TypeError),
+	// 然后 Invoke(O, "toString") —— 取属性时 receiver 与调用时 this 都是
+	// 原始 this 值 (primitive_this_value[_getter] 用例: typeof this 应为 "boolean")。
+	oLocaleString := object.NewBuiltinMethod("toLocaleString", func(this object.Value, args ...object.Value) object.Value {
 		if isUndefinedValue(this) || isNullValue(this) {
-			return object.NewTypeError("Object.prototype.toLocaleString called on null or undefined")
+			return throwFromCtor(object.NewTypeError("Object.prototype.toLocaleString called on null or undefined"))
 		}
 		if revokedProxyIn(this) {
-			return object.NewTypeError("Cannot perform 'IsArray' on a proxy that has been revoked")
+			return throwFromCtor(object.NewTypeError("Cannot perform 'IsArray' on a proxy that has been revoked"))
 		}
-		return object.NewString(objectPrototypeStringOf(this))
-	}))
+		o := toObjectValue(this)
+		fn, found, errVal := getPropWithReceiver(o, "toString", this)
+		if errVal != nil {
+			return throwFromCtor(errVal)
+		}
+		if !found || !object.IsCallable(fn) {
+			return throwFromCtor(object.NewTypeError("Object.prototype.toLocaleString: toString is not callable"))
+		}
+		r := object.CallFunction(fn, this)
+		if thrown := callbackThrown(); thrown != nil {
+			return throwFromCtor(thrown)
+		}
+		if r == nil {
+			return object.UndefinedSingleton
+		}
+		return r
+	})
+	oLocaleString.ReturnIsValue = true
+	proto.SetBuiltinProperty("toLocaleString", oLocaleString)
 
 	// valueOf(): 返回对象本身。
 	//
@@ -264,57 +288,56 @@ func setupObjectPrototype(o *object.BuiltinFunction) {
 	// 返回值可以是 Error 对象 (Object.prototype.valueOf.call(err) → err),
 	// ReturnIsValue + ForceThrow 让合法返回的 Error 值不被当成异常。
 	objProtoValueOf := object.NewBuiltinMethod("valueOf", func(this object.Value, args ...object.Value) object.Value {
-		if isUndefinedValue(this) || isNullValue(this) {
+		if this == nil || isUndefinedValue(this) || isNullValue(this) {
 			return throwFromCtor(object.NewTypeError("Object.prototype.valueOf called on null or undefined"))
 		}
-		return this
+		return toObjectValue(this)
 	})
 	objProtoValueOf.ReturnIsValue = true
 	proto.SetBuiltinProperty("valueOf", objProtoValueOf)
 
-	// hasOwnProperty(): 只查自有属性，不沿原型链。
+	// hasOwnProperty(): 先 ToPropertyKey(V) 再 ToObject(this), 再 [[HasOwnProperty]]。
 	proto.SetBuiltinProperty("hasOwnProperty", object.NewBuiltinMethod("hasOwnProperty", func(this object.Value, args ...object.Value) object.Value {
-		if len(args) == 0 {
-			return object.NewBoolean(false)
-		}
-		// 越界 TypedArray 的整数索引查询按规范抛 TypeError (HasOwn 内部
-		// 经 panic 报告), 在此恢复成 JS 错误值返回给 VM。
-		v, errVal := ownPropResult(func() bool { return hasOwnPropertyImpl(this, args[0]) })
+		v, errVal := hasOwnPropertyImpl(this, argOrNil(args, 0))
 		if errVal != nil {
-			return errVal
+			return throwFromCtor(errVal)
 		}
 		return object.NewBoolean(v)
 	}))
 
-	// propertyIsEnumerable(): 自有且 Enumerable=true 的属性。
-	proto.SetBuiltinProperty("propertyIsEnumerable", object.NewBuiltinMethod("propertyIsEnumerable", func(this object.Value, args ...object.Value) object.Value {
-		if len(args) == 0 {
-			return object.NewBoolean(false)
-		}
-		// proxy 不变式错误经 panic(*Error) 上抛, 在此恢复为 JS 错误值。
-		v, errVal := ownPropResult(func() bool { return propertyIsEnumerableImpl(this, args[0]) })
+	// propertyIsEnumerable(): 先 ToPropertyKey(V) 再 ToObject(this), 再
+	// [[GetOwnProperty]] 的 Enumerable 位。length 规范值为 1。
+	propIsEnum := object.NewBuiltinMethod("propertyIsEnumerable", func(this object.Value, args ...object.Value) object.Value {
+		v, errVal := propertyIsEnumerableImpl(this, argOrNil(args, 0))
 		if errVal != nil {
-			return errVal
+			return throwFromCtor(errVal)
 		}
 		return object.NewBoolean(v)
-	}))
+	})
+	propIsEnum.SetFunctionLength(1)
+	proto.SetBuiltinProperty("propertyIsEnumerable", propIsEnum)
 
-	// isPrototypeOf(): 检查 this 是否出现在参数的原型链上。
+	// isPrototypeOf(): ToObject(this) 后沿参数的原型链走 [[GetPrototypeOf]]。
 	proto.SetBuiltinProperty("isPrototypeOf", object.NewBuiltinMethod("isPrototypeOf", func(this object.Value, args ...object.Value) object.Value {
-		if len(args) == 0 {
-			return object.NewBoolean(false)
+		v, errVal := isPrototypeOfImpl(this, argOrNil(args, 0))
+		if errVal != nil {
+			return throwFromCtor(errVal)
 		}
-		return object.NewBoolean(isPrototypeOfImpl(this, args[0]))
+		return object.NewBoolean(v)
 	}))
 
 	setCtorPrototype(o, proto)
 }
 
 // objectPrototypeStringOf 返回 Object.prototype.toString 的完整结果:
-// 规范的 "[object " + tag + "]"。所有走 toString/toLocaleString 的路径
-// 统一经此，避免前缀格式在多处漂移。
-func objectPrototypeStringOf(v object.Value) string {
-	return "[object " + objectPrototypeTagFor(v) + "]"
+// 规范的 "[object " + tag + "]"。第二个返回值非 nil 表示获取 @@toStringTag
+// 期间抛出的异常 (getter/trap 抛错必须传播)。
+func objectPrototypeStringOf(v object.Value) (string, object.Value) {
+	tag, errVal := objectPrototypeTagFor(v)
+	if errVal != nil {
+		return "", errVal
+	}
+	return "[object " + tag + "]", nil
 }
 
 // toStringTagSymbol 是 Symbol.toStringTag 全局符号 (与 JS 侧 Symbol.toStringTag 同一实例)。
@@ -349,60 +372,56 @@ func revokedProxyIn(v object.Value) bool {
 // 注意 @@toStringTag 是**沿原型链**查找的: Map 实例的 "Map" 标签其实来自
 // %Map.prototype%[@@toStringTag]，因此 `delete Map.prototype[Symbol.toStringTag]`
 // 之后同一实例回落成 "Object" —— 这条语义是 symbol-tag-*-builtin 用例的核心。
-func objectPrototypeTagFor(v object.Value) string {
+func objectPrototypeTagFor(v object.Value) (string, object.Value) {
 	if v == nil {
-		return "Undefined"
+		return "Undefined", nil
 	}
 	switch v.(type) {
 	case *object.Undefined:
-		return "Undefined"
+		return "Undefined", nil
 	case *object.Null:
-		return "Null"
+		return "Null", nil
 	}
+	// builtinTag 必须在 Get(@@toStringTag) 之前求值: 规范 Object.prototype.toString
+	// 先做 IsArray / [[ErrorData]] / [[ParameterMap]] / 类型分派, 之后才 Get
+	// tag —— proxy 的 get trap 可能在 Get 期间撤销代理
+	// (proxy-revoked-during-get-call: IsArray 已判 true 仍返回 "[object Array]")。
+	builtinTag := builtinTagFor(v)
 	// @@toStringTag 优先 (字符串才生效，非字符串回落 builtinTag)。
-	if tag, ok := lookupToStringTag(v); ok {
-		return tag
+	tag, ok, errVal := lookupToStringTag(v)
+	if errVal != nil {
+		return "", errVal
 	}
-	return builtinTagFor(v)
+	if ok {
+		return tag, nil
+	}
+	return builtinTag, nil
 }
 
-// lookupToStringTag 沿原型链读取 v 的 @@toStringTag，仅当它是**原始字符串**
-// 时返回 (规范: Type(tag) is not String → 忽略)。
-func lookupToStringTag(v object.Value) (string, bool) {
+// lookupToStringTag 沿完整原型链执行 Get(O, @@toStringTag) (O = ToObject(v)),
+// 仅当结果是原始字符串时命中 (Type(tag) is not String → 回落 builtinTag)。
+// 返回 (tag, hit, errVal): errVal 非 nil 时调用方必须抛出 (getter / proxy trap
+// 抛错, 或已撤销代理的 TypeError)。
+func lookupToStringTag(v object.Value) (string, bool, object.Value) {
 	sym := toStringTagSymbol()
 	if sym == nil {
-		return "", false
+		return "", false, nil
 	}
-	// 代理: @@toStringTag 是一次普通 Get，会转发到目标 (可嵌套)。
-	// 已撤销代理不再可用 —— 交由调用方在 IsArray 阶段抛 TypeError。
-	for i := 0; i < 64; i++ {
-		p, ok := v.(*object.Proxy)
-		if !ok {
-			break
-		}
-		if p.IsRevoked || p.Target == nil {
-			return "", false
-		}
-		v = p.Target
+	if revokedProxyIn(v) {
+		return "", false, object.NewTypeError("Cannot perform 'Get' on a proxy that has been revoked")
 	}
-	// 普通对象 (含命名空间 / 各 *Object 原型 / 用户对象): 完整原型链查找。
-	if o, ok := v.(*object.Object); ok {
-		return stringTagOf(object.LookupSymbolProperty(o, sym))
+	o := toObjectValue(v)
+	val, errVal := assignGetValue(o, sym)
+	if errVal != nil {
+		return "", false, errVal
 	}
-	// 独立 struct 类型: 各自的原型对象 (无则视为未定义)。
-	// 必须走 LookupSymbolProperty **完整链**查找, 而非 p.GetSymbolProperty ——
-	// 后者只看原型对象自己的 SymbolProperties。async generator 实例的
-	// @@toStringTag 落在 fn.prototype 的原型 (%AsyncGeneratorPrototype%) 上,
-	// 只看一层会漏 (得到 "[object Object]"，规范应为 "[object AsyncGenerator]")。
-	if p := protoObjectOf(v); p != nil {
-		return stringTagOf(object.LookupSymbolProperty(p, sym))
-	}
-	return "", false
+	tag, ok := stringTagOf(val, true)
+	return tag, ok, nil
 }
 
 // stringTagOf 把 Get 的结果按 "是否为字符串" 解释: 只有原始 String 才算命中。
 func stringTagOf(tv object.Value, found bool) (string, bool) {
-	if !found {
+	if !found || tv == nil {
 		return "", false
 	}
 	if s, ok := tv.(*object.String); ok {
@@ -490,6 +509,9 @@ func protoObjectOf(v object.Value) *object.Object {
 func builtinTagFor(v object.Value) string {
 	switch t := v.(type) {
 	case *object.Array:
+		if t.IsArguments {
+			return "Arguments"
+		}
 		return "Array"
 	case *object.Error:
 		return "Error"
@@ -531,16 +553,12 @@ func builtinTagFor(v object.Value) string {
 	case *object.DataView:
 		return "DataView"
 	case *object.JSIterator:
-		if t.IsHelper {
-			// 规范没有 "Iterator Helper Iterator" 这类内建标签; helper
-			// 的标签来自 %IteratorHelperPrototype%[@@toStringTag], 删除后
-			// 回落 "[object Object]"。
-			return "Object"
-		}
-		if t.Name != "" {
-			return t.Name + " Iterator"
-		}
-		return "Iterator"
+		// 规范没有 "Iterator Helper Iterator" 这类内建标签: 迭代器标签
+		// ("Array Iterator"/"Map Iterator"/"Iterator Helper"/"Iterator"...)
+		// 一律来自原型链上的 @@toStringTag (见 object.iteratorProtoForKind /
+		// %IteratorHelperPrototype% / %Iterator.prototype%); 标签被覆写成
+		// 非字符串或删除后按 builtinTag 回落 "Object"。
+		return "Object"
 	case *object.WeakRef:
 		return "WeakRef"
 	case *object.FinalizationRegistry:
@@ -608,119 +626,218 @@ func ownPropResult(f func() bool) (result bool, errVal object.Value) {
 	return f(), nil
 }
 
-// hasOwnPropertyImpl 实现 hasOwnProperty 的"自有属性"查询。
-// 实现 OwnPropertyStore 的值 (普通对象 / globalThis / 数组 / 函数类)
-// 统一走接口; 字符串 / Error 等保留各自的自有键规则。
-func hasOwnPropertyImpl(this object.Value, key object.Value) bool {
+// thisToObject 实现 ToObject(this): null / undefined 抛 TypeError, 原始值经
+// ToObject 包装, 对象原样返回。
+func thisToObject(this object.Value) (object.Value, object.Value) {
 	if this == nil {
-		return false
+		return nil, object.NewTypeError("Cannot convert undefined or null to object")
 	}
-	// Proxy: [[HasOwnProperty]] = [[GetOwnProperty]](P) 结果非 undefined
-	// (10.5.x)。trap 分发/不变式/转发统一复用 proxyGetOwnPropertyDescriptor
-	// (trap-is-undefined 等 gOPD 族同时依赖本路径, verifyProperty harness
-	// 用 hasOwnProperty.call(proxy, ...) 断言自有属性)。
-	if p, ok := this.(*object.Proxy); ok {
-		d := proxyGetOwnPropertyDescriptor(p, key)
-		if e, isErr := d.(*object.Error); isErr {
-			panic(e)
-		}
-		return d != nil && d != object.UndefinedSingleton
+	switch this.(type) {
+	case *object.Undefined, *object.Null:
+		return nil, object.NewTypeError("Cannot convert undefined or null to object")
 	}
-	// Symbol 键: 查符号键槽 (与字符串键空间隔离)。*Object 与函数类/数组/
-	// 类型化数组都经 SymbolPropertyStore 提供符号键自有属性。
-	if sym, ok := key.(*object.Symbol); ok {
-		if sp, ok := this.(object.SymbolPropertyStore); ok {
-			_, found := sp.GetSymbolPropertyDescriptor(sym)
-			return found
-		}
-		return false
-	}
-	name := propertyKeyString(key)
-	if store, ok := this.(object.OwnPropertyStore); ok {
-		return store.HasOwn(name)
-	}
-	switch t := this.(type) {
-	case *object.String:
-		if name == "length" {
-			return true
-		}
-		if idx, err := strconv.Atoi(name); err == nil && idx >= 0 {
-			return idx < len([]rune(t.Value))
-		}
-		return false
-	}
-	return false
+	return toObjectValue(this), nil
 }
 
-// propertyIsEnumerableImpl 实现 propertyIsEnumerable: 自有且 Enumerable=true。
-// 调用方已按 ToObject/ToPropertyKey 处理 this 与 key (经 propertyKeyString)。
-// 实现 OwnPropertyStore 的值统一经 OwnDescriptor 判枚举性 (数组 length 因此
-// 不再被误判为可枚举); 字符串保持码元索引口径。
-func propertyIsEnumerableImpl(this object.Value, key object.Value) bool {
-	if this == nil {
-		return false
+// getPropWithReceiver 以显式 receiver 读取字符串键属性 (访问器 this 绑到
+// receiver 而非属性所在对象), 异常经回调桥作为第三返回值上报。
+func getPropWithReceiver(o object.Value, name string, receiver object.Value) (object.Value, bool, object.Value) {
+	if gr, ok := o.(interface {
+		GetPropertyWithReceiver(string, object.Value) (object.Value, bool)
+	}); ok {
+		v, found := gr.GetPropertyWithReceiver(name, receiver)
+		if thrown := callbackThrown(); thrown != nil {
+			return nil, false, thrown
+		}
+		return v, found, nil
 	}
-	// Proxy: [[GetOwnProperty]] 结果的 Enumerable 位 (复用 gOPD trap 分发,
-	// undefined → false; 不变式错误经 panic(*Error) 上抛)。
-	if p, ok := this.(*object.Proxy); ok {
-		d := proxyGetOwnPropertyDescriptor(p, key)
+	v, found := o.GetProperty(name)
+	if thrown := callbackThrown(); thrown != nil {
+		return nil, false, thrown
+	}
+	return v, found, nil
+}
+
+// toPropertyKeyValue 实现 ToPropertyKey (返回 Symbol 或 String 键值本身):
+// 先 @@toPrimitive(hint="string"), 再 OrdinaryToPrimitive(toString → valueOf);
+// 结果必须是原始值, Symbol 原样保留, 其余经 ToString。
+func toPropertyKeyValue(v object.Value) (object.Value, object.Value) {
+	if v == nil {
+		return object.NewString("undefined"), nil
+	}
+	if isPrimitiveValue(v) {
+		if sym, ok := v.(*object.Symbol); ok {
+			return sym, nil
+		}
+		return object.NewString(object.ToString(v)), nil
+	}
+	var prim object.Value
+	if sym := object.GetGlobalSymbol("Symbol.toPrimitive"); sym != nil {
+		method, errVal := assignGetValue(v, sym)
+		if errVal != nil {
+			return nil, errVal
+		}
+		if method != nil && method != object.UndefinedSingleton && method != object.NullSingleton {
+			if !object.IsCallable(method) {
+				return nil, object.NewTypeError("@@toPrimitive is not a function")
+			}
+			r := object.CallFunction(method, v, object.NewString("string"))
+			if thrown := callbackThrown(); thrown != nil {
+				return nil, thrown
+			}
+			if r == nil {
+				r = object.UndefinedSingleton
+			}
+			if !isPrimitiveValue(r) {
+				return nil, object.NewTypeError("Cannot convert object to primitive value")
+			}
+			prim = r
+		}
+	}
+	if prim == nil {
+		for _, name := range []string{"toString", "valueOf"} {
+			fn, errVal := assignGetValue(v, object.NewString(name))
+			if errVal != nil {
+				return nil, errVal
+			}
+			if fn == nil || fn == object.UndefinedSingleton || !object.IsCallable(fn) {
+				continue
+			}
+			r := object.CallFunction(fn, v)
+			if thrown := callbackThrown(); thrown != nil {
+				return nil, thrown
+			}
+			if r != nil && isPrimitiveValue(r) {
+				prim = r
+				break
+			}
+		}
+		if prim == nil {
+			return nil, object.NewTypeError("Cannot convert object to primitive value")
+		}
+	}
+	if sym, ok := prim.(*object.Symbol); ok {
+		return sym, nil
+	}
+	return object.NewString(object.ToString(prim)), nil
+}
+
+// hasOwnPropertyImpl 实现 hasOwnProperty:
+// 1. P = ? ToPropertyKey(V); 2. O = ? ToObject(this); 3. HasOwnProperty(O, P)。
+func hasOwnPropertyImpl(this object.Value, key object.Value) (bool, object.Value) {
+	propKey, errVal := toPropertyKeyValue(key)
+	if errVal != nil {
+		return false, errVal
+	}
+	obj, errVal := thisToObject(this)
+	if errVal != nil {
+		return false, errVal
+	}
+	// Proxy: [[HasOwnProperty]] = [[GetOwnProperty]](P) 结果非 undefined。
+	if p, ok := obj.(*object.Proxy); ok {
+		d := proxyGetOwnPropertyDescriptor(p, propKey)
 		if e, isErr := d.(*object.Error); isErr {
-			panic(e)
+			return false, e
+		}
+		return d != nil && d != object.UndefinedSingleton, nil
+	}
+	if sym, ok := propKey.(*object.Symbol); ok {
+		if sp, ok := obj.(object.SymbolPropertyStore); ok {
+			_, found := sp.GetSymbolPropertyDescriptor(sym)
+			return found, nil
+		}
+		return false, nil
+	}
+	s, ok := propKey.(*object.String)
+	if !ok {
+		return false, nil
+	}
+	if store, ok := obj.(object.OwnPropertyStore); ok {
+		return store.HasOwn(s.Value), nil
+	}
+	if t, ok := obj.(*object.String); ok {
+		if s.Value == "length" {
+			return true, nil
+		}
+		if idx, err := strconv.Atoi(s.Value); err == nil && idx >= 0 {
+			return idx < len([]rune(t.Value)), nil
+		}
+	}
+	return false, nil
+}
+
+// propertyIsEnumerableImpl: P = ? ToPropertyKey(V); O = ? ToObject(this);
+// desc = O.[[GetOwnProperty]](P); 返回 desc 存在且 Enumerable 为 true。
+func propertyIsEnumerableImpl(this object.Value, key object.Value) (bool, object.Value) {
+	propKey, errVal := toPropertyKeyValue(key)
+	if errVal != nil {
+		return false, errVal
+	}
+	obj, errVal := thisToObject(this)
+	if errVal != nil {
+		return false, errVal
+	}
+	if p, ok := obj.(*object.Proxy); ok {
+		d := proxyGetOwnPropertyDescriptor(p, propKey)
+		if e, isErr := d.(*object.Error); isErr {
+			return false, e
 		}
 		if d == nil || d == object.UndefinedSingleton {
-			return false
+			return false, nil
 		}
-		return resDescBool(d, "enumerable")
+		en := resDescBool(d, "enumerable")
+		if thrown := callbackThrown(); thrown != nil {
+			return false, thrown
+		}
+		return en, nil
 	}
-	// Symbol 键: 自有且 Enumerable=true。
-	if sym, ok := key.(*object.Symbol); ok {
-		if sp, ok := this.(object.SymbolPropertyStore); ok {
+	if sym, ok := propKey.(*object.Symbol); ok {
+		if sp, ok := obj.(object.SymbolPropertyStore); ok {
 			d, found := sp.GetSymbolPropertyDescriptor(sym)
-			return found && d.Enumerable
+			return found && d.Enumerable, nil
 		}
-		return false
+		return false, nil
 	}
-	name := propertyKeyString(key)
-	if store, ok := this.(object.OwnPropertyStore); ok {
-		desc, ok := store.OwnDescriptor(name)
-		return ok && desc.Enumerable
+	s, ok := propKey.(*object.String)
+	if !ok {
+		return false, nil
 	}
-	if _, ok := this.(*object.String); ok {
-		// 字符串索引均为可枚举自有属性 (简化模型)。
-		return hasOwnPropertyImpl(this, key)
+	if store, ok := obj.(object.OwnPropertyStore); ok {
+		desc, found := store.OwnDescriptor(s.Value)
+		return found && desc.Enumerable, nil
 	}
-	return false
+	if _, ok := obj.(*object.String); ok {
+		return hasOwnPropertyImpl(obj, propKey)
+	}
+	return false, nil
 }
 
-// isPrototypeOfImpl 沿参数的原型链查找 this 对象。
-func isPrototypeOfImpl(proto object.Value, v object.Value) bool {
-	if v == nil || proto == nil {
-		return false
+// isPrototypeOfImpl 实现 Object.prototype.isPrototypeOf:
+// 1. V 非对象 → false; 2. O = ? ToObject(this);
+// 3. 沿 V.[[GetPrototypeOf]] 查找 SameValue(O, V)。
+func isPrototypeOfImpl(this object.Value, v object.Value) (bool, object.Value) {
+	if !object.IsObjectValue(v) {
+		return false, nil
+	}
+	o, errVal := thisToObject(this)
+	if errVal != nil {
+		return false, errVal
 	}
 	cur := v
-	for i := 0; i < 64; i++ {
-		next, ok := valueProtoOf(cur)
-		if !ok {
-			return false
+	for i := 0; i < 4096; i++ {
+		next, errVal := targetProtoOf(cur)
+		if errVal != nil {
+			return false, errVal
 		}
-		if next == proto {
-			return true
+		if next == nil || next == object.NullSingleton {
+			return false, nil
+		}
+		if next == o {
+			return true, nil
 		}
 		cur = next
 	}
-	return false
-}
-
-// valueProtoOf 返回值的原型对象 (仅覆盖有原型字段的类型)。
-func valueProtoOf(v object.Value) (object.Value, bool) {
-	// 统一走 object.ProtoOf, 覆盖 Date/RegExp/Map/Set/TypedArray/包装对象
-	// 等全部内建实例类型 (此前只认 Object/Array, 导致
-	// Date.prototype.isPrototypeOf(new Date()) 返回 false)。
-	p := object.ProtoOf(v)
-	if p == nil || p == object.NullSingleton {
-		return nil, false
-	}
-	return p, true
+	return false, nil
 }
 
 // propertyKeyString 把属性键转成普通属性名字符串。

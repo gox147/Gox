@@ -205,7 +205,7 @@ func IsObjectValue(v Value) bool {
 	}
 	switch v.(type) {
 	case *Object, *Array, *Map, *Set, *Error, *Closure, *BuiltinFunction,
-		*BuiltinMethod, *RegExp, *Promise, *Generator, *Proxy, *JSIterator,
+		*BuiltinMethod, *RegExp, *Promise, *Generator, *AsyncGenerator, *Proxy, *JSIterator,
 		*WeakRef, *GlobalObject, *FinalizationRegistry,
 		*TypedArray, *ArrayBuffer, *DataView, *Date, *PrimitiveObject,
 		*Observable, *ObservableList, *ObservableMap:

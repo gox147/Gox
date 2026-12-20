@@ -57,12 +57,18 @@ type PropDeleter interface {
 // OwnKeys 枚举, 再逐个查描述符。
 func HasConfigurableOwn(v Value) bool {
 	store, ok := v.(OwnPropertyStore)
-	if !ok {
-		return false
+	if ok {
+		for _, k := range store.OwnKeys() {
+			if d, found := store.OwnDescriptor(k); found && d.Configurable {
+				return true
+			}
+		}
 	}
-	for _, k := range store.OwnKeys() {
-		if d, found := store.OwnDescriptor(k); found && d.Configurable {
-			return true
+	if sp, ok := v.(SymbolPropertyStore); ok {
+		for _, sym := range sp.SymbolKeys() {
+			if d, found := sp.GetSymbolPropertyDescriptor(sym); found && d.Configurable {
+				return true
+			}
 		}
 	}
 	return false
@@ -72,12 +78,18 @@ func HasConfigurableOwn(v Value) bool {
 // Object.isFrozen 的判据。
 func HasWritableOrConfigurableOwn(v Value) bool {
 	store, ok := v.(OwnPropertyStore)
-	if !ok {
-		return false
+	if ok {
+		for _, k := range store.OwnKeys() {
+			if d, found := store.OwnDescriptor(k); found && (d.Writable || d.Configurable) {
+				return true
+			}
+		}
 	}
-	for _, k := range store.OwnKeys() {
-		if d, found := store.OwnDescriptor(k); found && (d.Writable || d.Configurable) {
-			return true
+	if sp, ok := v.(SymbolPropertyStore); ok {
+		for _, sym := range sp.SymbolKeys() {
+			if d, found := sp.GetSymbolPropertyDescriptor(sym); found && (d.Writable || d.Configurable) {
+				return true
+			}
 		}
 	}
 	return false

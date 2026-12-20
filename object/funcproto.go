@@ -124,15 +124,26 @@ func funcProtoLookup(_ Value, name string) (Value, bool) {
 				full = append(full, callArgs...)
 				return CallFunction(target, thisArg, full...)
 			})
-			// 绑定函数的 length = 原函数 length - 前置参数个数 (下限 0)
+			// 绑定函数的 length = 原函数 length - 前置参数个数 (下限 0)。
+			// 规范 20.2.3.2 步骤 5-7: 先 HasOwnProperty(Target, "length"),
+			// 只有自有 length 才参与计算; 非自有 (被 delete, 仅原型链上有)
+			// 或非 Number 一律按 0 (instance-length-default-value 用例)。
 			if target != nil {
-				if l, ok := target.GetProperty("length"); ok {
-					if n, ok := l.(*Number); ok {
-						ln := n.Value - float64(len(pre))
-						if ln < 0 {
-							ln = 0
+				hasOwnLength := false
+				if store, ok := target.(OwnPropertyStore); ok {
+					hasOwnLength = store.HasOwn("length")
+				} else if _, ok := target.GetProperty("length"); ok {
+					hasOwnLength = true
+				}
+				if hasOwnLength {
+					if l, ok := target.GetProperty("length"); ok {
+						if n, ok := l.(*Number); ok {
+							ln := n.Value - float64(len(pre))
+							if ln < 0 {
+								ln = 0
+							}
+							bound.SetFunctionLength(int(ln))
 						}
-						bound.SetFunctionLength(int(ln))
 					}
 				}
 			}

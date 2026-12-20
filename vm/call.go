@@ -528,6 +528,7 @@ func (vm *VM) callClosure(closure *object.Closure, args []object.Value) error {
 // enumerable:false, configurable:false} 的毒化访问器 (10.4.4.6).
 func newArgumentsObject(closure *object.Closure, args []object.Value) *object.Array {
 	arr := object.NewArray(args)
+	arr.IsArguments = true
 	if closure == nil || closure.Fn == nil {
 		return arr
 	}

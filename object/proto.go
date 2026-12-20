@@ -13,6 +13,18 @@ func ProtoOf(v Value) Value {
 	switch t := v.(type) {
 	case *Object:
 		return t.Proto
+	case *PrimitiveObject:
+		return t.Proto
+	case *Boolean:
+		return GetBooleanProto()
+	case *Number:
+		return NumberProto
+	case *String:
+		return StringProto
+	case *Symbol:
+		return GetSymbolProto()
+	case *BigInt:
+		return GetBigIntProto()
 	case *Array:
 		return t.GetProto()
 	// JSIterator (Array/Map/Set/String/RegExp 内建迭代器 + Iterator helpers
@@ -77,6 +89,15 @@ func ProtoOf(v Value) Value {
 		return t.GetProto()
 	// Date 的原型同样放在类型注册表里 (见 object.SetDateProto)。
 	case *Date:
+		return t.GetProto()
+	case *Generator:
+		return t.GetProto()
+	case *AsyncGenerator:
+		if t.Proto != nil {
+			return t.Proto
+		}
+		return GetAsyncGeneratorProto()
+	case *Promise:
 		return t.GetProto()
 	// DataView 的原型在类型注册表里 (object.DataViewProto, 见 dataview.go)。
 	case *DataView:

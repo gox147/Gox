@@ -346,21 +346,48 @@ func (vm *VM) proxyForwardSet(target object.Value, key string, val, receiver obj
 	}
 	if strictEquals(receiver, target) {
 		target.SetProperty(key, val)
+		if err := vm.checkCallbackErr(); err != nil {
+			return err
+		}
 		return nil
 	}
-	// 1. target 自有描述符决定写语义
+	// OrdinarySetWithOwnDescriptor (10.1.9.1): 先在 target 及其原型链上找
+	// 第一个自有描述符 ([GetOwnProperty])。此前只看 target 自身, 导致
+	// 无 set trap 的 proxy 赋值完全绕过 target 原型链上的 setter ——
+	// __proto__ setter、用户自定义原型 setter 均不执行 (set-abrupt 族)。
 	var ownDesc object.PropertyDescriptor
 	ownFound := false
-	if store, ok := target.(object.OwnPropertyStore); ok {
-		ownDesc, ownFound = store.OwnDescriptor(key)
+	cur := target
+	for depth := 0; depth < 4096; depth++ {
+		if store, ok := cur.(object.OwnPropertyStore); ok {
+			if d, found := store.OwnDescriptor(key); found {
+				ownDesc, ownFound = d, true
+				break
+			}
+		}
+		var next object.Value
+		if gp, ok := cur.(interface{ GetProto() object.Value }); ok {
+			next = gp.GetProto()
+		}
+		if next == nil || next == object.NullSingleton {
+			break
+		}
+		// 原型链上一环是 Proxy: 规范 OrdinarySetWithOwnDescriptor 取父对象后
+		// 递归 parent.[[Set]](P, V, Receiver)。
+		if np, isProxy := next.(*object.Proxy); isProxy {
+			return vm.proxySet(np, key, val, receiver)
+		}
+		cur = next
 	}
 	if ownFound {
 		if acc, isAcc := ownDesc.Value.(*object.Accessor); isAcc {
 			if acc.Setter != nil && object.IsCallable(acc.Setter) {
 				object.CallFunction(acc.Setter, receiver, val)
-				return nil
+				if err := vm.checkCallbackErr(); err != nil {
+					return err
+				}
 			}
-			return typeErrorThrow("cannot set property '%s' without a setter", key)
+			return nil
 		}
 		if !ownDesc.Writable {
 			return nil // 静默失败 (非严格语义)

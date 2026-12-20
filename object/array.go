@@ -43,6 +43,9 @@ type Array struct {
 	// NonWritableLength 表示 length 自有属性不可写 (Object.freeze 后)。
 	// 同样是反向标志, 普通数组 length 恒可写 (规范的 ArraySetLength 默认)。
 	NonWritableLength bool
+	// IsArguments 标记该数组对象是 arguments 对象 ([[ParameterMap]] 槽位):
+	// Object.prototype.toString 的 builtinTag 因此是 "Arguments" 而非 "Array"。
+	IsArguments bool
 }
 
 // holeValue 是数组洞 (elision) 的栈上标记类型。
@@ -178,9 +181,36 @@ func (a *Array) Has(name string) bool {
 }
 
 // HasPropertyOf 对任意值做 HasProperty 检查（数组走 Has 以正确识别洞）。
+// 关键: 原型链上挂的是 Proxy / TypedArray 时必须走各自的 [[HasProperty]]
+// (has trap), 不能退化成 GetProperty —— indexOf/lastIndexOf 的
+// calls-only-has-on-prototype-after-length-zeroed 用例里, 原型是只实现
+// has trap 的 Proxy (其余 trap 均抛 Test262Error), 用 Get 会误触发 get trap。
+// 普通对象按 OrdinaryHasProperty 逐层查自有属性, 不触发 getter。
 func HasPropertyOf(v Value, name string) bool {
-	if a, ok := v.(*Array); ok {
-		return a.Has(name)
+	switch x := v.(type) {
+	case *Array:
+		return x.Has(name)
+	case *Proxy:
+		return x.HasProperty(name)
+	case *TypedArray:
+		return x.HasProperty(name)
+	case *Object:
+		cur := x
+		for i := 0; i < 4096 && cur != nil; i++ {
+			if _, own := cur.Properties[name]; own {
+				return true
+			}
+			p := cur.Proto
+			if p == nil {
+				return false
+			}
+			if po, ok := p.(*Object); ok {
+				cur = po
+				continue
+			}
+			return HasPropertyOf(p, name)
+		}
+		return false
 	}
 	_, ok := v.GetProperty(name)
 	return ok
@@ -423,6 +453,14 @@ func (a *Array) freezeProperties(freeze bool) {
 			d.Writable = false
 		}
 		a.PropDescs[k] = d
+	}
+	// Symbol 键自有属性同属 SetIntegrityLevel 范围 (与 *Object 同口径)。
+	for id, d := range a.SymbolProperties {
+		d.Configurable = false
+		if freeze {
+			d.Writable = false
+		}
+		a.SymbolProperties[id] = d
 	}
 }
 

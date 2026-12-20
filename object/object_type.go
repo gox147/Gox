@@ -110,6 +110,16 @@ func (o *Object) freezeProperties(freeze bool) {
 		}
 		o.Properties[k] = desc
 	}
+	// Symbol 键自有属性同样属于 SetIntegrityLevel 的遍历范围: 漏掉会让
+	// Object.freeze/seal 后 Symbol 属性仍可写/可删, 破坏冻结目标上
+	// Object.assign 的 Set(Throw=true) 语义。
+	for id, desc := range o.SymbolProperties {
+		desc.Configurable = false
+		if freeze {
+			desc.Writable = false
+		}
+		o.SymbolProperties[id] = desc
+	}
 }
 
 // GetProto 返回对象的 [[Prototype]]。

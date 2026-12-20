@@ -514,8 +514,12 @@ func setupArrayProto() *object.Object {
 			if l.err != nil {
 				return l.err
 			}
+			elem := l.get(i)
+			if l.err != nil {
+				return l.err
+			}
 			object.CallFunction(callback, thisArg,
-				l.get(i),
+				elem,
 				object.NewInt(i),
 				l.obj,
 			)
@@ -543,8 +547,12 @@ func setupArrayProto() *object.Object {
 			if l.err != nil {
 				return l.err
 			}
+			elem := l.get(i)
+			if l.err != nil {
+				return l.err
+			}
 			mapped := object.CallFunction(callback, thisArg,
-				l.get(i),
+				elem,
 				object.NewInt(i),
 				l.obj,
 			)
@@ -580,6 +588,9 @@ func setupArrayProto() *object.Object {
 				return l.err
 			}
 			elem := l.get(i)
+			if l.err != nil {
+				return l.err
+			}
 			keep := object.CallFunction(callback, thisArg,
 				elem,
 				object.NewInt(i),
@@ -616,6 +627,9 @@ func setupArrayProto() *object.Object {
 			for i := int64(0); i < l.n; i++ {
 				if l.has(i) {
 					acc = l.get(i)
+					if l.err != nil {
+						return l.err
+					}
 					startIdx = i + 1
 					found = true
 					break
@@ -635,9 +649,13 @@ func setupArrayProto() *object.Object {
 			if l.err != nil {
 				return l.err
 			}
+			elem := l.get(i)
+			if l.err != nil {
+				return l.err
+			}
 			acc = object.CallFunction(callback, object.UndefinedSingleton,
 				acc,
-				l.get(i),
+				elem,
 				object.NewInt(i),
 				l.obj,
 			)
@@ -663,6 +681,9 @@ func setupArrayProto() *object.Object {
 			for i := l.n - 1; i >= 0; i-- {
 				if l.has(i) {
 					acc = l.get(i)
+					if l.err != nil {
+						return l.err
+					}
 					endIdx = i - 1
 					found = true
 					break
@@ -682,9 +703,13 @@ func setupArrayProto() *object.Object {
 			if l.err != nil {
 				return l.err
 			}
+			elem := l.get(i)
+			if l.err != nil {
+				return l.err
+			}
 			acc = object.CallFunction(callback, object.UndefinedSingleton,
 				acc,
-				l.get(i),
+				elem,
 				object.NewInt(i),
 				l.obj,
 			)
@@ -708,8 +733,12 @@ func setupArrayProto() *object.Object {
 			if l.err != nil {
 				return l.err
 			}
+			elem := l.get(i)
+			if l.err != nil {
+				return l.err
+			}
 			result := object.CallFunction(callback, thisArg,
-				l.get(i),
+				elem,
 				object.NewInt(i),
 				l.obj,
 			)
@@ -736,8 +765,12 @@ func setupArrayProto() *object.Object {
 			if l.err != nil {
 				return l.err
 			}
+			elem := l.get(i)
+			if l.err != nil {
+				return l.err
+			}
 			result := object.CallFunction(callback, thisArg,
-				l.get(i),
+				elem,
 				object.NewInt(i),
 				l.obj,
 			)
@@ -762,8 +795,12 @@ func setupArrayProto() *object.Object {
 			if !l.has(i) {
 				continue
 			}
+			elem := l.get(i)
+			if l.err != nil {
+				return l.err
+			}
 			mapped := object.CallFunction(callback, thisArg,
-				l.get(i),
+				elem,
 				object.NewInt(i),
 				l.obj,
 			)
@@ -2148,15 +2185,23 @@ func toObjectValue(v object.Value) object.Value {
 }
 
 // has 实现 HasProperty(O, Pk)（含原型链）；数组的 nil 元素是洞。
+// 必须走真正的 [[HasProperty]] 而不是 GetProperty: 原型链上的 Proxy
+// 只应触发 has trap (Calls-only-has-on-prototype 族), getter 也不应被调用。
+// trap/getter 抛出的异常经回调桥记入 l.err。
 func (l *arrayLike) has(i int64) bool {
+	key := arrayIndexKey(i)
 	if l.arr != nil {
-		return l.arr.Has(arrayIndexKey(i))
+		found := l.arr.Has(key)
+		if t := callbackThrown(); t != nil && l.err == nil {
+			l.err = t
+		}
+		return found
 	}
-	v, ok := l.obj.GetProperty(arrayIndexKey(i))
+	found := object.HasPropertyOf(l.obj, key)
 	if t := callbackThrown(); t != nil && l.err == nil {
 		l.err = t
 	}
-	return ok && v != nil
+	return found
 }
 
 // get 实现 Get(O, Pk)，缺失时返回 undefined。

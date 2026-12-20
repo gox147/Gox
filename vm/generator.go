@@ -97,6 +97,9 @@ func (vm *VM) setupGenPrologueFrame(closure *object.Closure, args []object.Value
 
 func (vm *VM) freezeGenPrologue(frame *Frame) {
 	gen := frame.PendingGen
+	// 形参前导段 (FunctionDeclarationInstantiation) 已执行完毕, 此时才按
+	// 规范解析生成器实例的直接原型 (默认值可能改写 closure.prototype)。
+	gen.CaptureProto()
 	gen.PC = frame.PC
 	gen.Locals = frame.Locals
 	gen.Instructions = frame.Instructions

@@ -231,6 +231,109 @@ func jsonReviverIsArray(v object.Value) (bool, object.Value, object.Value) {
 	}
 }
 
+// jsonReviverDelete 实现 InternalizeJSONProperty 的 ? val.[[Delete]](P):
+// 在原值 (可能是 Proxy) 上做删除, deleteProperty trap 抛出的异常原样返回;
+// 返回 false (不可配置属性删不掉) 按规范忽略, 不算异常。
+func jsonReviverDelete(val object.Value, key string) object.Value {
+	for {
+		p, ok := val.(*object.Proxy)
+		if !ok {
+			break
+		}
+		if p.IsRevoked {
+			return object.NewErrorWithName("TypeError",
+				"Cannot perform 'deleteProperty' on a proxy that has been revoked")
+		}
+		trap, present := object.GetProxyTrapMethod(p.Handler, "deleteProperty")
+		if present {
+			if !object.IsCallable(trap) {
+				return object.NewErrorWithName("TypeError", "'deleteProperty' trap must be callable")
+			}
+			object.CallFunction(trap, p.Handler, p.Target, object.NewString(key))
+			if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
+				return ev
+			}
+			return nil
+		}
+		if p.Target == nil {
+			return nil
+		}
+		val = p.Target
+	}
+	if d, ok := val.(object.PropDeleter); ok {
+		d.DeleteOwn(key)
+	}
+	return nil
+}
+
+// jsonReviverCreate 实现 InternalizeJSONProperty 的
+// ? CreateDataProperty(val, P, V) (数组/对象路径共用): 在 Proxy 上走
+// defineProperty trap (trap 异常传播); 普通对象/数组按 CreateDataProperty
+// 定义 {value, writable:true, enumerable:true, configurable:true}, 遇到
+// 不可配置的自有属性时按 ValidateAndApplyPropertyDescriptor 静默失败。
+func jsonReviverCreate(val, holder object.Value, key string, v object.Value) object.Value {
+	// Proxy: defineProperty trap 分发。
+	if _, isProxy := val.(*object.Proxy); isProxy {
+		for {
+			p, ok := val.(*object.Proxy)
+			if !ok {
+				break
+			}
+			if p.IsRevoked {
+				return object.NewErrorWithName("TypeError",
+					"Cannot perform 'defineProperty' on a proxy that has been revoked")
+			}
+			trap, present := object.GetProxyTrapMethod(p.Handler, "defineProperty")
+			if present {
+				if !object.IsCallable(trap) {
+					return object.NewErrorWithName("TypeError", "'defineProperty' trap must be callable")
+				}
+				desc := object.NewObject()
+				desc.SetProperty("value", v)
+				desc.SetProperty("writable", object.TrueSingleton)
+				desc.SetProperty("enumerable", object.TrueSingleton)
+				desc.SetProperty("configurable", object.TrueSingleton)
+				object.CallFunction(trap, p.Handler, p.Target, object.NewString(key), desc)
+				if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
+					return ev
+				}
+				return nil
+			}
+			if p.Target == nil {
+				return nil
+			}
+			val = p.Target
+		}
+	}
+	switch h := holder.(type) {
+	case *object.Array:
+		if idx, err := strconv.Atoi(key); err == nil && idx >= 0 && key == strconv.Itoa(idx) {
+			// CreateDataProperty 的 NewDesc 带 configurable:true: 当前属性
+			// 不可配置时不兼容, [[DefineOwnProperty]] 返回 false (静默失败,
+			// 原值不变 —— reviver-array-non-configurable-prop-create)。
+			if d, found := h.OwnDescriptor(key); found && !d.Configurable {
+				return nil
+			}
+			if idx < len(h.Elements) {
+				h.Elements[idx] = v
+				return nil
+			}
+			h.DefineOwn(key, object.PropertyDescriptor{
+				Value: v, Writable: true, Enumerable: true, Configurable: true,
+			})
+			return nil
+		}
+	case *object.Object:
+		if d, found := h.OwnDescriptor(key); found && !d.Configurable {
+			return nil
+		}
+		h.DefineOwn(key, object.PropertyDescriptor{
+			Value: v, Writable: true, Enumerable: true, Configurable: true,
+		})
+	}
+	return nil
+}
+
 // applyReviver 递归应用 reviver 函数。
 // 规范 InternalizeJSONProperty (24.3.1.1): 数组路径 holder 是数组本身
 // (this = 数组, 用例靠 this[1] = proxy 注入后下一轮 Get 读取), 不是
@@ -248,10 +351,41 @@ func applyReviver(reviver object.Value, holder object.Value, key string) object.
 
 	if isArr {
 		if arr, ok := unwrapped.(*object.Array); ok {
-			// 数组路径: val 自身是 holder, reviver 返回 undefined 时
-			// 元素置 undefined (而非删除)。
-			for i := 0; i < len(arr.Elements); i++ {
-				k := strconv.Itoa(i)
+			// 规范 24.3.1.1 step 2.b.ii: len = ? ToLength(? Get(val, "length"))。
+			// Get 必须落在原值 val 上 (可能是 Proxy, get trap 抛错须传播),
+			// 再经 ToLength (valueOf 抛错同样传播)。
+			var lenVal object.Value
+			if _, isP := val.(*object.Proxy); isP {
+				res, handled, ev := proxyTrapDispatch(val, "get", object.NewString("length"), val)
+				if ev != nil {
+					return ev
+				}
+				if handled {
+					lenVal = res
+				} else {
+					lenVal, _ = arr.GetProperty("length")
+				}
+			} else {
+				lenVal, _ = val.GetProperty("length")
+			}
+			lenInt, lenErr := toIntegerOrInfinity(lenVal)
+			if lenErr != nil {
+				return lenErr
+			}
+			if lenInt < 0 {
+				lenInt = 0
+			}
+			if lenInt > 9007199254740991 {
+				lenInt = 9007199254740991
+			}
+			// 防御性上限: 密实表示下不可能有超长元素数组 (与 MaxDenseArrayElements
+			// 同量级), 防止代理谎报超大 length 让 Go 侧空转触发超时。
+			if lenInt > int64(len(arr.Elements))+object.MaxDenseArrayElements {
+				lenInt = int64(len(arr.Elements)) + object.MaxDenseArrayElements
+			}
+			n := lenInt
+			for i := int64(0); i < n; i++ {
+				k := strconv.FormatInt(i, 10)
 				childVal := applyReviver(reviver, arr, k)
 				// 子递归抛错 (如 revoked proxy 的 IsArray TypeError) 必须
 				// 原样向上传播, 不能被当成子值写回数组。
@@ -259,25 +393,36 @@ func applyReviver(reviver object.Value, holder object.Value, key string) object.
 					return err
 				}
 				if childVal == nil || childVal == object.UndefinedSingleton {
-					arr.Elements[i] = object.UndefinedSingleton
+					// 规范: val.[[Delete]](k) (在原值上做, 可能是 Proxy, 要
+					// 触发 deleteProperty trap 并传播其抛错)。
+					if derr := jsonReviverDelete(val, k); derr != nil {
+						return derr
+					}
 				} else {
-					arr.Elements[i] = childVal
+					if cerr := jsonReviverCreate(val, arr, k, childVal); cerr != nil {
+						return cerr
+					}
 				}
 			}
 		}
 	} else if obj, ok := unwrapped.(*object.Object); ok {
 		// 对象路径: 沿解包后的 target 对象递归; reviver 返回 undefined
 		// ⇒ 删除该属性 (含 InsertOrder 维护)。
-		for _, k := range obj.EnumerableKeys() {
+		keys := obj.EnumerableKeys()
+		for _, k := range keys {
 			childVal := applyReviver(reviver, obj, k)
 			// 同数组路径: 子递归的错误值原样向上传播。
 			if err, isErr := childVal.(*object.Error); isErr {
 				return err
 			}
 			if childVal == object.UndefinedSingleton {
-				obj.DeleteProperty(k)
+				if derr := jsonReviverDelete(val, k); derr != nil {
+					return derr
+				}
 			} else {
-				obj.SetProperty(k, childVal)
+				if cerr := jsonReviverCreate(val, obj, k, childVal); cerr != nil {
+					return cerr
+				}
 			}
 		}
 	}

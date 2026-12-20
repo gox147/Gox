@@ -110,12 +110,18 @@ type Error struct {
 	// Proto 是实例级 [[Prototype]] 覆盖 (new.target 原型 / super() 派生类
 	// 原型 / 跨 realm 构造)。nil 时回退 ErrorProtoOf 的注册表解析。
 	Proto Value
+	// SymbolProperties / symbolOrder: 实例自身的 Symbol 键自有属性槽
+	// (SymbolPropertyStore), 与字符串键空间隔离 —— `err[Symbol.toStringTag]=x`
+	// 等赋值需真实落地。
+	SymbolProperties map[uint64]PropertyDescriptor
+	symbolOrder      []*Symbol
 }
 
 var (
-	_ OwnPropertyStore = (*Error)(nil)
-	_ PropDeleter      = (*Error)(nil)
-	_ ExtensibleObject = (*Error)(nil)
+	_ OwnPropertyStore    = (*Error)(nil)
+	_ PropDeleter         = (*Error)(nil)
+	_ ExtensibleObject    = (*Error)(nil)
+	_ SymbolPropertyStore = (*Error)(nil)
 )
 
 func (e *Error) Type() ObjectType { return ERROR_OBJ }
@@ -288,7 +294,74 @@ func (e *Error) freezeProperties(freeze bool) {
 		}
 		e.PropDescs[k] = d
 	}
+	for id, d := range e.SymbolProperties {
+		d.Configurable = false
+		if freeze {
+			d.Writable = false
+		}
+		e.SymbolProperties[id] = d
+	}
 }
+
+// ===== Symbol 键自有属性 (SymbolPropertyStore) =====
+
+func (e *Error) GetSymbolProperty(sym *Symbol) (Value, bool) {
+	if e.SymbolProperties == nil {
+		return nil, false
+	}
+	desc, ok := e.SymbolProperties[sym.ID]
+	if !ok {
+		return nil, false
+	}
+	if desc.Value == nil {
+		return UndefinedSingleton, true
+	}
+	return desc.Value, true
+}
+
+func (e *Error) GetSymbolPropertyDescriptor(sym *Symbol) (PropertyDescriptor, bool) {
+	if e.SymbolProperties == nil {
+		return PropertyDescriptor{}, false
+	}
+	d, ok := e.SymbolProperties[sym.ID]
+	return d, ok
+}
+
+func (e *Error) SetSymbolProperty(sym *Symbol, val Value) {
+	if e.SymbolProperties == nil {
+		e.SymbolProperties = make(map[uint64]PropertyDescriptor)
+	}
+	if d, exists := e.SymbolProperties[sym.ID]; exists {
+		if acc, isAcc := d.Value.(*Accessor); isAcc {
+			if acc.Setter != nil && IsCallable(acc.Setter) {
+				CallFunction(acc.Setter, e, val)
+			}
+			return
+		}
+		if d.Writable {
+			d.Value = val
+			e.SymbolProperties[sym.ID] = d
+		}
+		return
+	}
+	if e.NonExtensible {
+		return
+	}
+	e.symbolOrder = append(e.symbolOrder, sym)
+	e.SymbolProperties[sym.ID] = DataProperty(val)
+}
+
+func (e *Error) DefineOwnSymbolProperty(sym *Symbol, desc PropertyDescriptor) {
+	if e.SymbolProperties == nil {
+		e.SymbolProperties = make(map[uint64]PropertyDescriptor)
+	}
+	if _, exists := e.SymbolProperties[sym.ID]; !exists {
+		e.symbolOrder = append(e.symbolOrder, sym)
+	}
+	e.SymbolProperties[sym.ID] = desc
+}
+
+func (e *Error) SymbolKeys() []*Symbol { return e.symbolOrder }
 
 // ===== 原型与属性访问 =====
 

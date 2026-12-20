@@ -424,29 +424,21 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 
 	// Reflect.setPrototypeOf(target, proto) — 设置原型
 	reflectObj.SetBuiltinProperty("setPrototypeOf", object.NewBuiltin("setPrototypeOf", func(args ...object.Value) object.Value {
-		if len(args) < 2 {
-			return object.NewBoolean(false)
+		if len(args) < 2 || !object.IsObjectValue(args[0]) {
+			return object.NewTypeError("Reflect.setPrototypeOf called on non-object")
 		}
-		target := args[0]
 		proto := args[1]
-		// proxy: setPrototypeOf trap 分发; 结果按 ToBoolean 返回
-		if res, handled, errVal := reflectProxyTrap(target, "setPrototypeOf", proto); errVal != nil {
+		if _, isNull := proto.(*object.Null); !isNull && !object.IsObjectValue(proto) {
+			return object.NewTypeError("Reflect.setPrototypeOf: proto must be an object or null")
+		}
+		if proto == nil || isNullValue(proto) {
+			proto = object.NullSingleton
+		}
+		status, errVal := setPrototypeViaInternal(args[0], proto)
+		if errVal != nil {
 			return errVal
-		} else if handled {
-			return object.NewBoolean(object.IsTruthyValue(res))
 		}
-		if p, ok := target.(*object.Proxy); ok {
-			target = p.Target
-		}
-		switch t := target.(type) {
-		case *object.Object:
-			t.Proto = proto
-			return object.TrueSingleton
-		case *object.Array:
-			t.SetProto(proto)
-			return object.TrueSingleton
-		}
-		return object.NewBoolean(false)
+		return object.NewBoolean(status)
 	}))
 
 	// Reflect.ownKeys(target) — 返回自有属性键数组

@@ -102,67 +102,52 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		return object.NewArray(result)
 	}))
 
-	// Object.assign(target, ...sources)
+	// Object.assign(target, ...sources) — 规范 19.1.2.1:
+	//   1. to = ? ToObject(target) (undefined/null → TypeError)
+	//   2. 对每个 source: undefined/null 跳过; from = ! ToObject(source);
+	//      keys = ? from.[[OwnPropertyKeys]](); 按序逐键:
+	//      desc = ? from.[[GetOwnProperty]](key) (Proxy trap 分发/抛错传播);
+	//      desc 存在且 enumerable → propValue = ? Get(from, key) →
+	//      ? Set(to, key, propValue, true) (写入失败 → TypeError)。
 	oAssign := object.NewBuiltin("assign", func(args ...object.Value) object.Value {
 		if len(args) == 0 {
 			return throwFromCtor(object.NewTypeError("Object.assign: target cannot be undefined"))
 		}
-		// RequireObjectCoercible(target): null/undefined → TypeError
-		// (19.1.2.1.1 Target-Null/Target-Undefined)。
-		if _, isUndef := args[0].(*object.Undefined); isUndef {
-			return throwFromCtor(object.NewTypeError("Object.assign called on non-object"))
-		}
-		if _, isNull := args[0].(*object.Null); isNull {
-			return throwFromCtor(object.NewTypeError("Object.assign called on non-object"))
-		}
-		target, ok := args[0].(*object.Object)
-		if !ok {
-			// 原始值 target: ToObject 后只有字符串包装带自有索引属性, 且
-			// 全部不可写 —— Set(key, value, true) → TypeError
-			// (assignment-to-readonly-property-of-target-*)。其余原始值包装
-			// 无自有属性, 属性全部写进包装对象 (丢弃, 不抛)。
-			if s, isStr := args[0].(*object.String); isStr && object.UTF16Len(s.Value) > 0 {
-				for i := 1; i < len(args); i++ {
-					src := args[i]
-					if src == object.UndefinedSingleton || src == object.NullSingleton {
-						continue
-					}
-					if store, ok2 := src.(object.OwnPropertyStore); ok2 && len(store.EnumerableOwnKeys()) > 0 {
-						for _, k := range store.EnumerableOwnKeys() {
-							if idx, err := strconv.Atoi(k); err == nil && idx >= 0 && idx < object.UTF16Len(s.Value) {
-								return throwFromCtor(object.NewTypeError("Cannot assign to read only property '%s' of string", k))
-							}
-						}
-					}
-				}
-			}
-			return args[0]
+		to, errVal := assignToObject(args[0])
+		if errVal != nil {
+			return throwFromCtor(errVal)
 		}
 		for i := 1; i < len(args); i++ {
-			// 规范 ToObject(source) 后复制可枚举自有属性; 函数类/数组等
-			// 走 OwnPropertyStore 统一接口, 不再只认 *object.Object。
 			src := args[i]
 			if src == object.UndefinedSingleton || src == object.NullSingleton {
 				continue
 			}
-			if store, ok2 := src.(object.OwnPropertyStore); ok2 {
-				for _, k := range store.EnumerableOwnKeys() {
-					// 规范 19.1.2.1: Get(from, nextKey) —— 必须经 GetProperty
-					// 调用访问器 (getter 抛错要向上传播, 见
-					// source-get-attr-error.js)。
-					val, _ := src.(interface {
-						GetProperty(string) (object.Value, bool)
-					}).GetProperty(k)
-					// Set(to, nextKey, propValue, true): 写失败 → TypeError
-					// (target-set-not-writable / target-is-frozen-* /
-					// target-is-non-extensible-* / target-is-sealed-* 族)。
-					if errVal := setOrThrow(target, k, val); errVal != nil {
-						return throwFromCtor(errVal)
-					}
+			from, ferr := assignToObject(src)
+			if ferr != nil {
+				return throwFromCtor(ferr)
+			}
+			keys, kerr := assignOwnPropertyKeys(from)
+			if kerr != nil {
+				return throwFromCtor(kerr)
+			}
+			for _, key := range keys {
+				enumerable, exists, derr := assignGetOwnPropertyEnumerable(from, key)
+				if derr != nil {
+					return throwFromCtor(derr)
+				}
+				if !exists || !enumerable {
+					continue
+				}
+				val, gerr := assignGetValue(from, key)
+				if gerr != nil {
+					return throwFromCtor(gerr)
+				}
+				if serr := assignSetValue(to, key, val); serr != nil {
+					return throwFromCtor(serr)
 				}
 			}
 		}
-		return target
+		return to
 	})
 	oAssign.ReturnIsValue = true
 	o.SetProperty("assign", oAssign)
@@ -802,89 +787,29 @@ func setupObjectGlobal() *object.BuiltinFunction {
 	oSetPrototypeOf := object.NewBuiltin("setPrototypeOf", func(args ...object.Value) object.Value {
 		// RequireObjectCoercible(O): undefined/null → TypeError
 		// (o-not-obj-coercible)。
-		if len(args) == 0 {
-			return throwFromCtor(object.NewTypeError("Object.setPrototypeOf called on null or undefined"))
-		}
-		if _, isUndef := args[0].(*object.Undefined); isUndef {
-			return throwFromCtor(object.NewTypeError("Object.setPrototypeOf called on null or undefined"))
-		}
-		if _, isNull := args[0].(*object.Null); isNull {
+		if len(args) == 0 || isUndefinedValue(args[0]) || isNullValue(args[0]) {
 			return throwFromCtor(object.NewTypeError("Object.setPrototypeOf called on null or undefined"))
 		}
 		// Type(proto) ∈ {Object, Null} 先校验 (proto-not-obj)。
-		if args[1] != nil {
-			if _, isNullP := args[1].(*object.Null); !isNullP && !object.IsObjectValue(args[1]) {
-				return throwFromCtor(object.NewTypeError("Object.setPrototypeOf: proto must be an object or null"))
-			}
+		protoArg := argOrNil(args, 1)
+		_, protoIsNull := protoArg.(*object.Null)
+		if !protoIsNull && !object.IsObjectValue(protoArg) {
+			return throwFromCtor(object.NewTypeError("Object.setPrototypeOf: proto must be an object or null"))
 		}
-		// proxy: setPrototypeOf trap 分发 (T5); falsy → TypeError, 成功返回 obj
-		if res, handled, errVal := proxyTrapDispatch(args[0], "setPrototypeOf", args[1]); errVal != nil {
+		// 非对象 O 直接原样返回 (规范 step 3)。
+		if !object.IsObjectValue(args[0]) {
+			return args[0]
+		}
+		proto := protoArg
+		if protoIsNull {
+			proto = object.NullSingleton
+		}
+		status, errVal := setPrototypeViaInternal(args[0], proto)
+		if errVal != nil {
 			return throwFromCtor(errVal)
-		} else if handled {
-			if !object.IsTruthyValue(res) {
-				return throwFromCtor(object.NewTypeError("'setPrototypeOf' trap returned false"))
-			}
-			// 不变式 (10.5.5 step 26): target 不可扩展且 proto 与 target 实际
-			// [[Prototype]] 不同 → TypeError。
-			if p, isP := args[0].(*object.Proxy); isP && p.Target != nil {
-				if ext, ev := targetIsExtensibleOf(p.Target); ev != nil {
-					return throwFromCtor(ev)
-				} else if !ext {
-					tp, ev2 := targetProtoOf(p.Target)
-					if ev2 != nil {
-						return throwFromCtor(ev2)
-					}
-					var want object.Value = object.NullSingleton
-					if args[1] != nil {
-						if _, isNullP := args[1].(*object.Null); !isNullP {
-							want = args[1]
-						}
-					}
-					if want != tp {
-						return throwFromCtor(object.NewTypeError("'setPrototypeOf' trap: proxy target is non-extensible but the prototype does not match the target's prototype"))
-					}
-				}
-			}
-			return args[0]
 		}
-		// 无 trap: 沿 target 链落地到最内层真实对象再走普通路径
-		// (setPrototypeOf/trap-is-null|undefined-target-is-proxy 族: 此前
-		// *Proxy 不满足 *object.Object 分支, 静默返回不转发)。
-		if _, isP := args[0].(*object.Proxy); isP {
-			args[0] = innermostTargetOf(args[0])
-		}
-		obj, ok := args[0].(*object.Object)
-		if !ok {
-			return args[0]
-		}
-		// OrdinarySetPrototypeOf (9.1.2.1): 同原型直接成功; 不可扩展 → 失败;
-		// 环检测 (proto 链中含 O) → 失败 —— 此前无环检测,
-		// Object.setPrototypeOf(Object.prototype, Array.prototype) 直接造成
-		// 全局属性查找栈溢出崩溃。
-		var newProto object.Value
-		if _, isNullP := args[1].(*object.Null); isNullP || args[1] == nil {
-			newProto = nil
-		} else {
-			newProto = args[1]
-		}
-		if !sameProto(obj.Proto, newProto) {
-			if !obj.Extensible {
-				return throwFromCtor(object.NewTypeError("Object.setPrototypeOf: object is not extensible"))
-			}
-			if newProto != nil {
-				cur := newProto
-				for {
-					if cur == args[0] {
-						return throwFromCtor(object.NewTypeError("Object.setPrototypeOf: prototype chain cycle detected"))
-					}
-					next, ok2 := cur.(*object.Object)
-					if !ok2 || next.Proto == nil {
-						break
-					}
-					cur = next.Proto
-				}
-			}
-			obj.Proto = newProto
+		if !status {
+			return throwFromCtor(object.NewTypeError("Object.setPrototypeOf: [[SetPrototypeOf]] returned false"))
 		}
 		return args[0]
 	})
@@ -1228,6 +1153,445 @@ func setOrThrow(target *object.Object, key string, val object.Value) object.Valu
 		return object.NewTypeError("Cannot add property '%s', object is not extensible", key)
 	}
 	target.DefineOwn(key, object.PropertyDescriptor{Value: val, Writable: true, Enumerable: true, Configurable: true})
+	return nil
+}
+
+// ===== Object.assign 规范辅助 (ToObject / OwnPropertyKeys / [[GetOwnProperty]]
+// / Get / Set(Throw=true) 的通用落点, 覆盖普通对象、数组、包装对象、
+// 类型化数组、函数类与 Proxy) =====
+
+// assignToObject 实现规范 ToObject: undefined/null → TypeError; 是对象
+// (含 Proxy/数组/函数/包装对象) 原样返回; 其余原始值包成对应包装对象。
+func assignToObject(v object.Value) (object.Value, object.Value) {
+	if v == nil || v == object.UndefinedSingleton || v == object.NullSingleton {
+		return nil, object.NewTypeError("Cannot convert undefined or null to object")
+	}
+	switch v.(type) {
+	case *object.Undefined, *object.Null:
+		return nil, object.NewTypeError("Cannot convert undefined or null to object")
+	}
+	return toObjectValue(v), nil
+}
+
+// assignOwnPropertyKeys 实现 from.[[OwnPropertyKeys]]():
+// Proxy 走 ownKeys trap + 不变式校验 (返回顺序与 trap 返回完全一致);
+// 其余类型按 OrdinaryOwnPropertyKeys: 字符串键 (整数索引升序 → 字符串创建序)
+// 由 OwnPropertyStore.OwnKeys 给出, 随后附 Symbol 键插入序。
+func assignOwnPropertyKeys(from object.Value) ([]object.Value, object.Value) {
+	if p, ok := from.(*object.Proxy); ok {
+		keys, errVal := proxyOwnKeysInvariant(p)
+		if errVal != nil {
+			return nil, errVal
+		}
+		return keys, nil
+	}
+	keys := []object.Value{}
+	if s, ok := from.(*object.String); ok {
+		// 防御: 未经 ToObject 的原始字符串按 UTF-16 索引展开。
+		n := object.UTF16Len(s.Value)
+		for i := 0; i < n; i++ {
+			keys = append(keys, object.NewString(strconv.Itoa(i)))
+		}
+	}
+	if store, ok := from.(object.OwnPropertyStore); ok {
+		for _, k := range store.OwnKeys() {
+			keys = append(keys, object.NewString(k))
+		}
+	}
+	if sp, ok := from.(object.SymbolPropertyStore); ok {
+		for _, sym := range sp.SymbolKeys() {
+			if sym != nil {
+				keys = append(keys, sym)
+			}
+		}
+	}
+	return keys, nil
+}
+
+// assignGetOwnPropertyEnumerable 实现 from.[[GetOwnProperty]](key) 的
+// enumerable 判定 (不存在按 false 返回)。Proxy 经 getOwnPropertyDescriptor
+// trap + 不变式校验, 每个键恰好调用一次 trap (source-own-prop-desc-missing);
+// trap 抛错原样作为错误值传播 (source-own-prop-error)。
+func assignGetOwnPropertyEnumerable(from, key object.Value) (enumerable bool, exists bool, errVal object.Value) {
+	if p, ok := from.(*object.Proxy); ok {
+		res := proxyGetOwnPropertyDescriptor(p, key)
+		if res == nil || res == object.UndefinedSingleton {
+			return false, false, nil
+		}
+		if e, isErr := res.(*object.Error); isErr {
+			return false, false, e
+		}
+		if !object.IsObjectValue(res) {
+			return false, false, nil
+		}
+		en := resDescBool(res, "enumerable")
+		if thrown := callbackThrown(); thrown != nil {
+			return false, false, thrown
+		}
+		return en, true, nil
+	}
+	if sym, ok := key.(*object.Symbol); ok {
+		sp, ok2 := from.(object.SymbolPropertyStore)
+		if !ok2 {
+			return false, false, nil
+		}
+		d, found := sp.GetSymbolPropertyDescriptor(sym)
+		if !found || d.Deleted {
+			return false, false, nil
+		}
+		return d.Enumerable, true, nil
+	}
+	s, ok := key.(*object.String)
+	if !ok {
+		return false, false, nil
+	}
+	store, ok := from.(object.OwnPropertyStore)
+	if !ok {
+		return false, false, nil
+	}
+	d, found := store.OwnDescriptor(s.Value)
+	if !found || d.Deleted {
+		return false, false, nil
+	}
+	return d.Enumerable, true, nil
+}
+
+// assignGetValue 实现 Get(from, key) (含原型链与访问器; Proxy 经 get trap)。
+// 访问器/trap 抛出的异常作为第二个返回值回传。
+func assignGetValue(from, key object.Value) (object.Value, object.Value) {
+	if p, ok := from.(*object.Proxy); ok {
+		res, handled, errVal := proxyTrapDispatch(p, "get", key, p)
+		if errVal != nil {
+			return nil, errVal
+		}
+		if handled {
+			if res == nil {
+				return object.UndefinedSingleton, nil
+			}
+			return res, nil
+		}
+		return assignGetValueOrdinary(innermostTargetOf(p), key, p)
+	}
+	return assignGetValueOrdinary(from, key, from)
+}
+
+func assignGetValueOrdinary(v, key, receiver object.Value) (object.Value, object.Value) {
+	if sym, ok := key.(*object.Symbol); ok {
+		desc, found := object.LookupSymbolPropertyDescriptorChain(v, sym)
+		if !found {
+			return object.UndefinedSingleton, nil
+		}
+		if acc, isAcc := desc.Value.(*object.Accessor); isAcc {
+			if acc.Getter != nil && object.IsCallable(acc.Getter) {
+				r := object.CallFunction(acc.Getter, receiver)
+				if thrown := callbackThrown(); thrown != nil {
+					return nil, thrown
+				}
+				if r == nil {
+					return object.UndefinedSingleton, nil
+				}
+				return r, nil
+			}
+			return object.UndefinedSingleton, nil
+		}
+		if desc.Value == nil {
+			return object.UndefinedSingleton, nil
+		}
+		return desc.Value, nil
+	}
+	s, ok := key.(*object.String)
+	if !ok {
+		return object.UndefinedSingleton, nil
+	}
+	var val object.Value
+	var found bool
+	if o, isObj := v.(*object.Object); isObj && receiver != o {
+		val, found = o.GetPropertyWithReceiver(s.Value, receiver)
+	} else {
+		// 走具体类型的 GetProperty: 包装对象的 String 虚拟索引字符/map 字段
+		// 由各自 GetProperty 实现 (Object.GetPropertyWithReceiver 只看普通
+		// Properties, 会漏掉 PrimitiveObject 的索引字符 → Source-String 失败)。
+		val, found = v.GetProperty(s.Value)
+	}
+	if thrown := callbackThrown(); thrown != nil {
+		return nil, thrown
+	}
+	if !found || val == nil {
+		return object.UndefinedSingleton, nil
+	}
+	return val, nil
+}
+
+// assignSetValue 实现 Set(to, key, value, true): 写入失败抛 TypeError;
+// 访问器/setter 抛出的异常原样传播。字符串键与 Symbol 键分流。
+func assignSetValue(to, key, val object.Value) object.Value {
+	if sym, ok := key.(*object.Symbol); ok {
+		return assignSetSymbol(to, sym, val)
+	}
+	s, ok := key.(*object.String)
+	if !ok {
+		return object.NewTypeError("Invalid property key")
+	}
+	if p, ok := to.(*object.Proxy); ok {
+		res, handled, errVal := proxyTrapDispatch(p, "set", s, val, p)
+		if errVal != nil {
+			return errVal
+		}
+		if handled {
+			if !object.IsTruthyValue(res) {
+				return object.NewTypeError("Cannot assign to property '%s' of proxy", s.Value)
+			}
+			return nil
+		}
+		inner := innermostTargetOf(p)
+		return assignOrdinarySetString(inner, s.Value, val, inner)
+	}
+	return assignOrdinarySetString(to, s.Value, val, to)
+}
+
+func assignSetSymbol(to object.Value, sym *object.Symbol, val object.Value) object.Value {
+	if p, ok := to.(*object.Proxy); ok {
+		res, handled, errVal := proxyTrapDispatch(p, "set", sym, val, p)
+		if errVal != nil {
+			return errVal
+		}
+		if handled {
+			if !object.IsTruthyValue(res) {
+				return object.NewTypeError("Cannot assign to read only symbol property of proxy")
+			}
+			return nil
+		}
+		inner := innermostTargetOf(p)
+		return assignOrdinarySetSymbol(inner, sym, val, inner)
+	}
+	return assignOrdinarySetSymbol(to, sym, val, to)
+}
+
+func assignOrdinarySetSymbol(o object.Value, sym *object.Symbol, val, receiver object.Value) object.Value {
+	sp, hasStore := o.(object.SymbolPropertyStore)
+	if hasStore {
+		if d, own := sp.GetSymbolPropertyDescriptor(sym); own && !d.Deleted {
+			if acc, isAcc := d.Value.(*object.Accessor); isAcc {
+				if acc.Setter == nil || !object.IsCallable(acc.Setter) {
+					return object.NewTypeError("Cannot set symbol property which has only a getter")
+				}
+				object.CallFunction(acc.Setter, receiver, val)
+				if thrown := callbackThrown(); thrown != nil {
+					return thrown
+				}
+				return nil
+			}
+			if !d.Writable {
+				return object.NewTypeError("Cannot assign to read only symbol property")
+			}
+			nd := d
+			nd.Value = val
+			if rsp, ok := receiver.(object.SymbolPropertyStore); ok {
+				rsp.DefineOwnSymbolProperty(sym, nd)
+			} else {
+				sp.DefineOwnSymbolProperty(sym, nd)
+			}
+			return nil
+		}
+	}
+	// 沿原型链查继承的 Symbol 访问器/数据属性。
+	proto := object.ProtoOf(o)
+	if proto != nil {
+		if pp, isP := proto.(*object.Proxy); isP {
+			res, handled, errVal := proxyTrapDispatch(pp, "set", sym, val, receiver)
+			if errVal != nil {
+				return errVal
+			}
+			if handled {
+				if !object.IsTruthyValue(res) {
+					return object.NewTypeError("Cannot assign to read only symbol property")
+				}
+				return nil
+			}
+			proto = innermostTargetOf(pp)
+		}
+		if d, found := object.LookupSymbolPropertyDescriptorChain(proto, sym); found {
+			if acc, isAcc := d.Value.(*object.Accessor); isAcc {
+				if acc.Setter == nil || !object.IsCallable(acc.Setter) {
+					return object.NewTypeError("Cannot set symbol property which has only a getter")
+				}
+				object.CallFunction(acc.Setter, receiver, val)
+				if thrown := callbackThrown(); thrown != nil {
+					return thrown
+				}
+				return nil
+			}
+			if !d.Writable {
+				return object.NewTypeError("Cannot assign to read only symbol property")
+			}
+		}
+	}
+	if !object.IsExtensible(o) {
+		return object.NewTypeError("Cannot add symbol property, object is not extensible")
+	}
+	if rsp, ok := receiver.(object.SymbolPropertyStore); ok {
+		rsp.DefineOwnSymbolProperty(sym, object.DataProperty(val))
+	} else if hasStore {
+		sp.DefineOwnSymbolProperty(sym, object.DataProperty(val))
+	}
+	return nil
+}
+
+// assignProtoChainSetString 沿原型链执行 OrdinarySet 的继承段:
+// 命中访问器 (调用 setter, 缺 setter → TypeError) 或不可写数据属性 →
+// 阻止在接收者新建自有属性。返回 (outcome, errVal): outcome 1 = 已处理完成,
+// 2 = 错误 (errVal 非 nil), 0 = 继续在接收者创建自有数据属性。
+func assignProtoChainSetString(proto object.Value, name string, val, receiver object.Value) (int, object.Value) {
+	for cur := proto; cur != nil; {
+		if pp, isP := cur.(*object.Proxy); isP {
+			res, handled, errVal := proxyTrapDispatch(pp, "set", object.NewString(name), val, receiver)
+			if errVal != nil {
+				return 2, errVal
+			}
+			if handled {
+				if !object.IsTruthyValue(res) {
+					return 2, object.NewTypeError("Cannot assign to read only property '%s'", name)
+				}
+				return 1, nil
+			}
+			cur = innermostTargetOf(pp)
+			if cur == nil {
+				return 0, nil
+			}
+		}
+		store, ok := cur.(object.OwnPropertyStore)
+		if !ok {
+			return 0, nil
+		}
+		if d, found := store.OwnDescriptor(name); found && !d.Deleted {
+			if acc, isAcc := d.Value.(*object.Accessor); isAcc {
+				if acc.Setter == nil || !object.IsCallable(acc.Setter) {
+					return 2, object.NewTypeError("Cannot set property '%s' which has only a getter", name)
+				}
+				object.CallFunction(acc.Setter, receiver, val)
+				if thrown := callbackThrown(); thrown != nil {
+					return 2, thrown
+				}
+				return 1, nil
+			}
+			if !d.Writable {
+				return 2, object.NewTypeError("Cannot assign to read only property '%s'", name)
+			}
+			return 0, nil
+		}
+		cur = object.ProtoOf(cur)
+	}
+	return 0, nil
+}
+
+func assignOrdinarySetString(o object.Value, name string, val, receiver object.Value) object.Value {
+	// 数组: length / 索引 / 显式描述符 / ExtraProps 的 exotic 语义。
+	if a, ok := o.(*object.Array); ok {
+		return assignArraySetString(a, name, val, receiver)
+	}
+	// 类型化数组: [[Set]] 走整数索引 exotic + OrdinarySet 自有路径。
+	if ta, ok := o.(*object.TypedArray); ok {
+		okSet, errv := ta.SetOwnE(name, val)
+		if errv != nil {
+			return errv
+		}
+		if !okSet {
+			return object.NewTypeError("Cannot assign to read only property '%s' of object", name)
+		}
+		return nil
+	}
+	store, ok := o.(object.OwnPropertyStore)
+	if !ok {
+		// 无自有属性接口的类型 (Map/Set/Date 等): 尽力写落, 无法表达 Throw。
+		o.SetProperty(name, val)
+		return nil
+	}
+	if d, own := store.OwnDescriptor(name); own && !d.Deleted {
+		if acc, isAcc := d.Value.(*object.Accessor); isAcc {
+			if acc.Setter == nil || !object.IsCallable(acc.Setter) {
+				return object.NewTypeError("Cannot set property '%s' which has only a getter", name)
+			}
+			object.CallFunction(acc.Setter, receiver, val)
+			if thrown := callbackThrown(); thrown != nil {
+				return thrown
+			}
+			return nil
+		}
+		if !d.Writable {
+			return object.NewTypeError("Cannot assign to read only property '%s' of object", name)
+		}
+		nd := d
+		nd.Value = val
+		store.DefineOwn(name, nd)
+		return nil
+	}
+	if outcome, errVal := assignProtoChainSetString(object.ProtoOf(o), name, val, receiver); outcome != 0 {
+		return errVal
+	}
+	if !object.IsExtensible(o) {
+		return object.NewTypeError("Cannot add property '%s', object is not extensible", name)
+	}
+	store.DefineOwn(name, object.DataProperty(val))
+	return nil
+}
+
+func assignArraySetString(a *object.Array, name string, val, receiver object.Value) object.Value {
+	if name == "length" {
+		if a.NonWritableLength {
+			return object.NewTypeError("Cannot assign to read only property 'length' of array")
+		}
+		a.SetProperty("length", val)
+		return nil
+	}
+	if d, ok := a.PropDescs[name]; ok && !d.Deleted {
+		if acc, isAcc := d.Value.(*object.Accessor); isAcc {
+			if acc.Setter == nil || !object.IsCallable(acc.Setter) {
+				return object.NewTypeError("Cannot set property '%s' which has only a getter", name)
+			}
+			object.CallFunction(acc.Setter, receiver, val)
+			if thrown := callbackThrown(); thrown != nil {
+				return thrown
+			}
+			return nil
+		}
+		if !d.Writable {
+			return object.NewTypeError("Cannot assign to read only property '%s' of array", name)
+		}
+		nd := d
+		nd.Value = val
+		a.DefineOwn(name, nd)
+		return nil
+	}
+	if object.IsArrayIndexKey(name) {
+		idx, _ := strconv.Atoi(name)
+		own := idx >= 0 && idx < len(a.Elements) && a.Elements[idx] != nil
+		if !own {
+			if a.NonExtensible {
+				return object.NewTypeError("Cannot add property '%s', array is not extensible", name)
+			}
+			for len(a.Elements) <= idx {
+				a.Elements = append(a.Elements, nil)
+			}
+		}
+		a.Elements[idx] = val
+		return nil
+	}
+	if a.ExtraProps != nil {
+		if _, exists := a.ExtraProps[name]; exists {
+			a.ExtraProps[name] = val
+			return nil
+		}
+	}
+	if outcome, errVal := assignProtoChainSetString(a.GetProto(), name, val, receiver); outcome != 0 {
+		return errVal
+	}
+	if a.NonExtensible {
+		return object.NewTypeError("Cannot add property '%s', array is not extensible", name)
+	}
+	if a.ExtraProps == nil {
+		a.ExtraProps = make(map[string]object.Value)
+	}
+	a.ExtraProps[name] = val
 	return nil
 }
 
@@ -2691,7 +3055,153 @@ func targetProtoOf(v object.Value) (object.Value, object.Value) {
 			return p, nil
 		}
 	}
+	if p := object.ProtoOf(v); p != nil {
+		return p, nil
+	}
 	return object.NullSingleton, nil
+}
+
+// setPrototypeViaInternal 实现规范的 [[SetPrototypeOf]](V):
+//   - Proxy: setPrototypeOf trap + 不变式 (10.5.5);
+//   - 不可变原型 exotic (%Object.prototype%, 9.4.7.1): 仅允许 V == current(null);
+//   - OrdinarySetPrototypeOf (9.1.2.1): 同原型成功; 不可扩展失败; 环检测失败。
+//
+// 返回 (status, errVal): errVal 非 nil 表示 trap 抛错或不变式 TypeError,
+// 调用方按各自的 API 口径处理 (Object.setPrototypeOf 抛 TypeError,
+// Reflect.setPrototypeOf 传播异常, __proto__ setter 抛 TypeError)。
+func setPrototypeViaInternal(target, proto object.Value) (bool, object.Value) {
+	if proto == nil || isNullValue(proto) {
+		proto = object.NullSingleton
+	}
+	if p, ok := target.(*object.Proxy); ok {
+		res, handled, errVal := proxyTrapDispatch(target, "setPrototypeOf", proto)
+		if errVal != nil {
+			return false, errVal
+		}
+		if handled {
+			if !object.IsTruthyValue(res) {
+				return false, nil
+			}
+			// 不变式 (10.5.5 step 26): target 不可扩展且 proto 与 target 实际
+			// [[Prototype]] 不同 → TypeError。
+			if p.Target != nil {
+				ext, ev := targetIsExtensibleOf(p.Target)
+				if ev != nil {
+					return false, ev
+				}
+				if !ext {
+					tp, ev2 := targetProtoOf(p.Target)
+					if ev2 != nil {
+						return false, ev2
+					}
+					if tp == nil {
+						tp = object.NullSingleton
+					}
+					if tp != proto {
+						return false, object.NewTypeError("'setPrototypeOf' trap: proxy target is non-extensible but the prototype does not match the target's prototype")
+					}
+				}
+			}
+			return true, nil
+		}
+		if p.Target == nil {
+			return false, nil
+		}
+		return setPrototypeViaInternal(p.Target, proto)
+	}
+	// 不可变原型 exotic object: %Object.prototype% 的 [[Prototype]] 恒为 null,
+	// [[SetPrototypeOf]] 仅当 V 与 current 相同才返回 true (9.4.7.1)。
+	if target == object.GetObjectPrototype() {
+		if isNullValue(proto) {
+			return true, nil
+		}
+		return false, nil
+	}
+	current, errVal := targetProtoOf(target)
+	if errVal != nil {
+		return false, errVal
+	}
+	if current == nil {
+		current = object.NullSingleton
+	}
+	if current == proto {
+		return true, nil
+	}
+	switch t := target.(type) {
+	case *object.Object:
+		if !t.Extensible {
+			return false, nil
+		}
+		if protoChainContains(proto, target) {
+			return false, nil
+		}
+		if isNullValue(proto) {
+			t.Proto = nil
+		} else {
+			t.Proto = proto
+		}
+		return true, nil
+	case *object.Array:
+		if t.NonExtensible {
+			return false, nil
+		}
+		if protoChainContains(proto, target) {
+			return false, nil
+		}
+		if isNullValue(proto) {
+			t.SetProto(nil)
+		} else {
+			t.SetProto(proto)
+		}
+		return true, nil
+	// 函数对象 (*Closure / *BuiltinFunction / *BuiltinMethod) 的
+	// [[SetPrototypeOf]] 同样是普通对象的语义: 改的是函数自身的
+	// FuncPrototype (与实例侧 .prototype 不同)。此前缺这三个分支, 导致
+	// Object.setPrototypeOf(fn, ...) 一律报 [[SetPrototypeOf]] returned false
+	// (Function/prototype/bind/instance-length-default-value.js)。
+	case *object.Closure:
+		if protoChainContains(proto, target) {
+			return false, nil
+		}
+		t.FuncPrototype = proto
+		return true, nil
+	case *object.BuiltinFunction:
+		if !t.IsExtensible() {
+			return false, nil
+		}
+		if protoChainContains(proto, target) {
+			return false, nil
+		}
+		t.FuncPrototype = proto
+		return true, nil
+	case *object.BuiltinMethod:
+		if protoChainContains(proto, target) {
+			return false, nil
+		}
+		t.FuncPrototype = proto
+		return true, nil
+	}
+	return false, nil
+}
+
+// protoChainContains 报告 proto 的原型链 (按普通 [[GetPrototypeOf]] 走) 中
+// 是否出现 target (OrdinarySetPrototypeOf 环检测)。遇到 Proxy (非普通
+// [[GetPrototypeOf]]) 即停止 —— 规范允许, 不视为环。
+func protoChainContains(start, target object.Value) bool {
+	cur := start
+	for i := 0; i < 4096; i++ {
+		if cur == nil || isNullValue(cur) {
+			return false
+		}
+		if cur == target {
+			return true
+		}
+		if _, isProxy := cur.(*object.Proxy); isProxy {
+			return false
+		}
+		cur = object.ProtoOf(cur)
+	}
+	return false
 }
 
 // targetIsExtensibleOf 取任意值的实际 [[Extensible]] (嵌套 proxy 沿 trap
