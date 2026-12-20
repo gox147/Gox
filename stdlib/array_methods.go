@@ -1050,9 +1050,6 @@ func setupArrayProto() *object.Object {
 		if errVal != nil {
 			return errVal
 		}
-		if mv := l.checkMutable(); mv != nil {
-			return mv
-		}
 		return specSort(l, compareFn)
 	}))
 
@@ -1597,25 +1594,89 @@ func arraySpeciesCreate(l *arrayLike, length int64) (object.Value, object.Value)
 // 之前对真实数组直接 sort.SliceStable(Elements, ...): 绕过访问器、把 nil
 // 洞当成 undefined、且自定义比较器下不把 undefined 挪到末尾 ——
 // precise-* / S15.4.4.11_* 族即因此失败。
+// specSetForSort 实现规范 sec-array.prototype.sort 回写所需的 [[Set]](O, Pk, V, true)。
+//
+// precise-* 族的根源：回写必须走完整 [[Set]] 语义 —— 自有访问器与原型链上的
+// 访问器 setter 都要被调用，且原型链只有 setter 时不得在自身新建属性。
+// *object.Array.SetProperty 只查自有 PropDescs 不查原型链，故这里显式分担；
+// 普通 *object.Object.SetProperty 已是完整 [[Set]]，直接委托即可。
+//
+// 返回回调抛出的 JS 错误值（nil 表示成功，或非严格模式下的静默失败）。
+func specSetForSort(obj object.Value, key string, val object.Value) object.Value {
+	if arr, ok := obj.(*object.Array); ok {
+		if d, exists := arr.OwnDescriptor(key); exists {
+			if acc, isAcc := d.Value.(*object.Accessor); isAcc {
+				if acc.Setter != nil && object.IsCallable(acc.Setter) {
+					object.CallFunction(acc.Setter, arr, val)
+					return callbackThrown()
+				}
+				return object.NewTypeError("Cannot set property %s of object which has only a getter", key)
+			}
+			if !d.Writable {
+				return object.NewTypeError("Cannot assign to read only property %s of object", key)
+			}
+			arr.SetProperty(key, val)
+			return callbackThrown()
+		}
+		// 自有属性缺失: 查原型链上的访问器 setter / 不可写数据属性。
+		if d, found := object.LookupProtoDescriptor(obj, key); found {
+			if acc, isAcc := d.Value.(*object.Accessor); isAcc {
+				if acc.Setter != nil && object.IsCallable(acc.Setter) {
+					object.CallFunction(acc.Setter, obj, val)
+					return callbackThrown()
+				}
+				return object.NewTypeError("Cannot set property %s of object which has only a getter", key)
+			}
+			if !d.Writable {
+				return object.NewTypeError("Cannot assign to read only property %s of object", key)
+			}
+		}
+		arr.SetProperty(key, val)
+		return callbackThrown()
+	}
+	obj.SetProperty(key, val)
+	return callbackThrown()
+}
+
 func specSort(l *arrayLike, compareFn object.Value) object.Value {
 	n := int(l.n)
-	// 步骤 1: 读外部元素 (索引 < n 且存在者), 洞与 undefined 记下不参与排序。
-	vals := make([]object.Value, 0, n)
-	undefIdx := make([]int, 0)
-	holeIdx := make([]int, 0)
-	for i := 0; i < n; i++ {
-		if !l.has(int64(i)) {
-			holeIdx = append(holeIdx, i)
-		} else {
-			v := l.get(int64(i))
+	// 规范 sec-array.prototype.sort 第 4 步: length ≤ 1 直接返回 obj,
+	// 不得读/写任何索引 (precise-length-1-no-access)。
+	if n <= 1 {
+		return l.obj
+	}
+	// 写索引的检查延后到确认 length > 1: 空/单元素接收者 (含 String 包装)
+	// 不写任何索引, 不该被 checkMutable 误伤 (call-with-primitive)。
+	if mv := l.checkMutable(); mv != nil {
+		return mv
+	}
+
+	// 步骤 1 (SortIndexedProperties): 只收集"存在"的属性值 (洞跳过),
+	// undefined 作为真实值保留。getter 引发的副作用 (增删元素/改 length)
+	// 在此阶段自然发生; l.n 是进入时的 length 快照, 后续回写仍按它遍历。
+	//
+	// 存在性判定必须避免 getter 副作用: 规范 HasProperty(O,Pk) 不调用 getter,
+	// 而 l.has 对数组走 arr.Has → 原型链用 GetProperty 会触发 getter, 导致
+	// precise-prototype-accessors / comparefn-throws 的 getter 被读两次。
+	// 用自有描述符 + 原型链描述符 (均只读描述符) 判定存在性。
+	presentAt := func(i int64) bool {
+		key := arrayIndexKey(i)
+		if _, ok := l.ownDescriptor(key); ok {
+			return true
+		}
+		if _, found := object.LookupProtoDescriptor(l.obj, key); found {
+			return true
+		}
+		return false
+	}
+	items := make([]object.Value, 0, n)
+	for k := 0; k < n; k++ {
+		if presentAt(int64(k)) {
+			v := l.get(int64(k))
 			if l.err != nil {
 				return l.err
 			}
-			if isUndefinedValue(v) {
-				undefIdx = append(undefIdx, i)
-			} else {
-				vals = append(vals, v)
-			}
+			items = append(items, v)
 		}
 	}
 
@@ -1623,6 +1684,13 @@ func specSort(l *arrayLike, compareFn object.Value) object.Value {
 	less := func(a, b object.Value) bool {
 		if sortThrown != nil {
 			return false
+		}
+		// SortCompare: undefined 恒排末尾且不交给 comparefn (与原实现
+		// "剔除 undefined 后排序" 的行为一致, 保证 comparefn 只见真实值)。
+		au := isUndefinedValue(a)
+		bu := isUndefinedValue(b)
+		if au || bu {
+			return !au && bu
 		}
 		var r float64
 		if compareFn != nil {
@@ -1647,24 +1715,22 @@ func specSort(l *arrayLike, compareFn object.Value) object.Value {
 		}
 		return r < 0
 	}
-	sort.SliceStable(vals, func(i, j int) bool { return less(vals[i], vals[j]) })
+	sort.SliceStable(items, func(i, j int) bool { return less(items[i], items[j]) })
 	if sortThrown != nil {
 		return sortThrown
 	}
 
-	// 步骤 2: 回写 —— 排序值在前, 随后 undefined, 最后洞。
-	idx := 0
-	for _, v := range vals {
-		l.set(int64(idx), v)
-		idx++
-	}
-	for range undefIdx {
-		l.set(int64(idx), object.UndefinedSingleton)
-		idx++
-	}
-	if o, ok := l.obj.(*object.Object); ok {
-		for _, i := range holeIdx {
-			o.DeleteProperty(arrayIndexKey(int64(i)))
+	// 步骤 2 (压缩回写): k < itemCount 走 [[Set]] 写回排序值 (触发访问器);
+	// 其余索引走 DeletePropertyOrThrow —— 真正删除多余槽位成为洞。
+	itemCount := len(items)
+	for k := 0; k < n; k++ {
+		key := arrayIndexKey(int64(k))
+		if k < itemCount {
+			if thrown := specSetForSort(l.obj, key, items[k]); thrown != nil {
+				return thrown
+			}
+		} else if thrown := l.deleteOrThrow(int64(k)); thrown != nil {
+			return thrown
 		}
 	}
 	return l.obj

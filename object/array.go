@@ -220,7 +220,10 @@ func (a *Array) SetProperty(name string, val Value) {
 					return
 				}
 				for len(a.Elements) < newLen {
-					a.Elements = append(a.Elements, UndefinedSingleton)
+					// 规范 ArraySetLength: 增长 length 新增的是"洞"(nil), 不是
+					// undefined 元素 —— `'8' in array` 必须随之返回 false。
+					// setLenOrThrow 的同类路径早已用 nil, 这里保持一致。
+					a.Elements = append(a.Elements, nil)
 				}
 			}
 		}

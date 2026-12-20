@@ -39,11 +39,21 @@ func (vm *VM) inOperator(obj, key object.Value) object.Value {
 		return object.NewBoolean(false)
 	}
 
-	// 数组索引需检查是否真正存在: 越界索引不算属性存在 (GetProperty 对越界
-	// 返回 Undefined+found=true, 用于 arr[i] 取 undefined, 但 in 语义要求 false)。
+	// 数组索引需检查是否真正存在: 越界索引与"洞"都不算属性存在 (GetProperty
+	// 对越界/洞返回 Undefined+found=true, 用于 arr[i] 取 undefined, 但 in 语义
+	// 要求 false)。洞是 Elements[idx]==nil —— sort 把多余槽位删成洞后,
+	// `'7' in array` 必须随之返回 false (precise-* 族)。
 	if arr, ok := obj.(*object.Array); ok {
 		if idx, err := strconv.Atoi(k); err == nil {
-			return object.NewBoolean(idx >= 0 && idx < len(arr.Elements))
+			if idx < 0 || idx >= len(arr.Elements) || arr.Elements[idx] == nil {
+				// 洞/越界: 自有属性不成立, 但原型链上可能有同名索引
+				// (Array.prototype[1] = 1 时 `1 in [,,]` 应为 true)。
+				if p := arr.GetProto(); p != nil {
+					return object.NewBoolean(object.HasPropertyOf(p, k))
+				}
+				return object.FalseSingleton
+			}
+			return object.TrueSingleton
 		}
 	}
 
