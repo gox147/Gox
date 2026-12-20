@@ -248,17 +248,34 @@ func concatStrings(a, b string) (string, error) {
 	return a + b, nil
 }
 
+// unwrapPrimitiveObject 拆开 Object(primitive) 包装对象 (ToPrimitive 的
+// 原语捷径: 包装对象的 @@toPrimitive/valueOf 默认返回内部原语 —— Boolean/
+// Number/String/BigInt/Symbol 包装都如此)。算术/比较的 ToNumeric 与
+// BigInt 混合运算判定必须先看到内部原语, 否则 Object(1n) + 1 会被当成
+// 普通对象走到 toNumber→NaN 而漏掉 TypeError。
+func unwrapPrimitiveObject(v object.Value) object.Value {
+	if w, ok := v.(*object.PrimitiveObject); ok && w.Primitive != nil {
+		return w.Primitive
+	}
+	return v
+}
+
 func (vm *VM) addValues(a, b object.Value) (object.Value, error) {
 	// T3-4 热点优化六: 数字+数字快路径。热循环 (fib28 的 add/递归求和) 两个
 	// 操作数恒为 *Number，直接 double 相加返回，跳过下方 String×2 / Array /
 	// BigInt×2 的类型断言链与 toNumber 的类型分派 (pprof: toNumber + 断言链
 	// 合计 ~6% CPU)。Number+Number 的结果与走下方通用路径逐位一致
 	// (toNumber(*Number) 就是取 .Value)，无语义差。
+	// 快路径必须在 unwrapPrimitiveObject 之前: 包装对象不是 *Number 不会
+	// 命中, 裸 Number 不需为两次解包断言付代价 (fib28 A/B 实测 ~3%)。
 	if an, ok := a.(*object.Number); ok {
 		if bn, ok := b.(*object.Number); ok {
 			return object.NewNumber(an.Value + bn.Value), nil
 		}
 	}
+	// ToNumeric/ToPrimitive 前先拆 Object(primitive) 包装（BigInt 混合运算等）。
+	a = unwrapPrimitiveObject(a)
+	b = unwrapPrimitiveObject(b)
 	// 字符串拼接
 	if aStr, ok := a.(*object.String); ok {
 		s, err := concatStrings(aStr.Value, toJSString(b))
@@ -1078,6 +1095,8 @@ func safeKeyForError(index object.Value) string {
 // looseEquals 实现 JavaScript 的 == (宽松相等)。
 
 func looseEquals(a, b object.Value) bool {
+	a = unwrapPrimitiveObject(a)
+	b = unwrapPrimitiveObject(b)
 	// 同类型直接比较
 	if a.Type() == b.Type() {
 		return strictEquals(a, b)

@@ -1959,6 +1959,12 @@ func (c *Compiler) compileObjectLiteral(node *ast.ObjectLiteral) error {
 				} else {
 					c.emitter.EmitNoOperand(bytecode.OP_SET_SETTER_DYN)
 				}
+				// OP_SET_GETTER_DYN/SET_SETTER_DYN 弹 key 与 fn 并保留栈顶 obj
+				// (与编译器前面的 DUP 对应, 栈上仍留 [obj, obj]); 必须 POP 掉
+				// 重复对象恢复 [obj] —— 否则数组字面量 / 嵌套表达式栈失衡,
+				// 后续元素的属性串位 (对象字面量内含 get [sym]() 时前置对象
+				// 变空对象, Iterator/zip abrupt 测试的 badIterators 即此)。
+				c.emitter.EmitNoOperand(bytecode.OP_POP)
 				continue
 			}
 			// 计算键值/方法: [expr]: value / [expr]() {}

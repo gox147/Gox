@@ -459,6 +459,13 @@ func protoObjectOf(v object.Value) *object.Object {
 		return nil
 	case *object.Generator:
 		return asObj(object.GetGeneratorPrototype())
+	case *object.JSIterator:
+		// helper 实例的 @@toStringTag 落在 %IteratorHelperPrototype% 上;
+		// 普通内建迭代器走该原型链也找不到字符串 tag, 回落 builtinTag。
+		if o := asObj(t.GetProto()); o != nil {
+			return o
+		}
+		return nil
 	case *object.AsyncGenerator:
 		if t.Proto != nil {
 			return asObj(t.Proto)
@@ -524,6 +531,12 @@ func builtinTagFor(v object.Value) string {
 	case *object.DataView:
 		return "DataView"
 	case *object.JSIterator:
+		if t.IsHelper {
+			// 规范没有 "Iterator Helper Iterator" 这类内建标签; helper
+			// 的标签来自 %IteratorHelperPrototype%[@@toStringTag], 删除后
+			// 回落 "[object Object]"。
+			return "Object"
+		}
 		if t.Name != "" {
 			return t.Name + " Iterator"
 		}

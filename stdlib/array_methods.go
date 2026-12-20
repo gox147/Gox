@@ -1426,6 +1426,7 @@ func isConstructorValue(v object.Value) bool {
 //   - isConcatSpreadable 把带 @@isConcatSpreadable=true 的 TypedArray/RegExp
 //     误判为原始值, 整条 @@isConcatSpreadable 分支被跳过;
 //   - ArraySpeciesCreate 把 TypedArray 构造器/species 结果误判为非对象。
+//
 // object.IsObjectValue 是与 instanceof 同源的完整对象判定 (含 Temporal exotic),
 // 四个调用点 (isConcatSpreadable / ArraySpeciesCreate×2 / species 结果校验)
 // 的规范语义都是 "Type is Object", 换成它既能补齐漏判又不改变既有命中集。
@@ -2136,6 +2137,12 @@ func toObjectValue(v object.Value) object.Value {
 		return object.NewPrimitiveObject(p, object.GetStringProto())
 	case *object.Symbol:
 		return object.NewPrimitiveObject(p, object.GetSymbolProto())
+	case *object.BigInt:
+		// Object(123n) 依规范 ToObject 必须产生 BigInt 包装对象 (typeof
+		// "object", 原型 BigInt.prototype); 此前漏分支导致返回原始 bigint,
+		// 包装对象上的原型属性 (如测试给 BigInt.prototype 挂的 @@iterator)
+		// 读不到, Iterator.concat 也会按非 Object 拒绝。
+		return object.NewPrimitiveObject(p, object.GetBigIntProto())
 	}
 	return v
 }

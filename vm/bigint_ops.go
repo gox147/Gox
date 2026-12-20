@@ -56,6 +56,7 @@ func isTemporalValue(v object.Value) bool {
 func (vm *VM) binaryArithmetic(op bytecode.Opcode, a, b object.Value) (object.Value, error) {
 	// T3-4 热点优化六: 数字+数字快路径 (与 addValues 同型)。跳过 BigInt
 	// 断言 ×2 与 toNumber 类型分派 ×2，Number+Number 结果与通用路径逐位一致。
+	// 快路径置于解包之前: 裸 Number 不必付两次包装断言, 包装对象走下方解包。
 	if an, aIsNum := a.(*object.Number); aIsNum {
 		if bn, bIsNum := b.(*object.Number); bIsNum {
 			av, bv := an.Value, bn.Value
@@ -99,6 +100,8 @@ func (vm *VM) binaryArithmetic(op bytecode.Opcode, a, b object.Value) (object.Va
 			return object.UndefinedSingleton, nil
 		}
 	}
+	a = unwrapPrimitiveObject(a)
+	b = unwrapPrimitiveObject(b)
 
 	aBig, aIsBig := a.(*object.BigInt)
 	bBig, bIsBig := b.(*object.BigInt)
@@ -214,6 +217,7 @@ func bigIntBinary(op bytecode.Opcode, a, b *object.BigInt) (object.Value, error)
 
 // unaryArithmetic 处理一元 - 与 ~。
 func (vm *VM) unaryArithmetic(op bytecode.Opcode, a object.Value) (object.Value, error) {
+	a = unwrapPrimitiveObject(a)
 	if b, ok := a.(*object.BigInt); ok {
 		switch op {
 		case bytecode.OP_NEG:
@@ -236,6 +240,7 @@ func (vm *VM) unaryArithmetic(op bytecode.Opcode, a object.Value) (object.Value,
 //
 // BigInt 不参与隐式数值转换，一元 + 对其抛 TypeError。
 func toNumberValue(v object.Value) (object.Value, error) {
+	v = unwrapPrimitiveObject(v)
 	if _, ok := v.(*object.BigInt); ok {
 		return nil, &jsThrow{"TypeError", "Cannot convert a BigInt value to a number"}
 	}
@@ -265,6 +270,8 @@ func relationalCompare(op bytecode.Opcode, a, b object.Value) (bool, error) {
 			}
 		}
 	}
+	a = unwrapPrimitiveObject(a)
+	b = unwrapPrimitiveObject(b)
 	// Temporal 对象的 valueOf 无条件抛 TypeError (spec: 各 Temporal 类的
 	// prototype.valueOf), 关系运算的 ToPrimitive(number) 因此必抛。
 	if isTemporalValue(a) || isTemporalValue(b) {

@@ -333,7 +333,7 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 				return errVal
 			}
 			var it *JSIterator
-			it = &JSIterator{Name: "Iterator " + name, NextFn: func() (Value, bool) {
+			it = &JSIterator{Name: "Iterator " + name, IsHelper: true, NextFn: func() (Value, bool) {
 				for {
 					// completed-after-abrupt-completion: 终态后不再步进底层。
 					if it.exhausted {
@@ -469,7 +469,7 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 			}
 			count := 0.0
 			var it *JSIterator
-			it = &JSIterator{Name: "Iterator " + name, NextFn: func() (Value, bool) {
+			it = &JSIterator{Name: "Iterator " + name, IsHelper: true, NextFn: func() (Value, bool) {
 				// completed-after-abrupt-completion: step 异常或限额触顶后
 				// helper 进入终态 (done 恒 true, 底层不再步进, return 不转发)。
 				if it.exhausted {
@@ -582,7 +582,7 @@ func IteratorHelperMethod(name string) *BuiltinMethod {
 			}
 			buf := make([]Value, 0, prealloc)
 			var it *JSIterator
-			it = &JSIterator{Name: "Iterator " + name, NextFn: func() (Value, bool) {
+			it = &JSIterator{Name: "Iterator " + name, IsHelper: true, NextFn: func() (Value, bool) {
 				for {
 					if it.exhausted {
 						return UndefinedSingleton, true

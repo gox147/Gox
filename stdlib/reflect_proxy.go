@@ -161,6 +161,31 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if p, ok := target.(*object.Proxy); ok {
 			target = p.Target
 		}
+		// Symbol 键: GetProperty 只接受字符串键, 必须走符号链查找
+		// (LookupSymbolPropertyDescriptorChain), 否则 Reflect.get(obj, Symbol.iterator)
+		// 会按 "Symbol(Symbol.iterator)" 字符串查不到而返回 undefined ——
+		// proxy get trap 中 Reflect.get(target, propKey, receiver) 的常规写法
+		// 会因此把 Symbol 属性全部读丢 (Iterator/zipKeyed iterables-iteration 等)。
+		if sym, isSym := args[1].(*object.Symbol); isSym {
+			desc, found := object.LookupSymbolPropertyDescriptorChain(target, sym)
+			if !found || desc.Value == nil {
+				return object.UndefinedSingleton
+			}
+			if acc, isAcc := desc.Value.(*object.Accessor); isAcc {
+				if acc.Getter != nil && object.IsCallable(acc.Getter) {
+					v := object.CallFunction(acc.Getter, receiver)
+					if thr := callbackThrown(); thr != nil {
+						return thr
+					}
+					if v == nil {
+						return object.UndefinedSingleton
+					}
+					return v
+				}
+				return object.UndefinedSingleton
+			}
+			return desc.Value
+		}
 		var val object.Value
 		var found bool
 		if gr, ok := target.(interface {

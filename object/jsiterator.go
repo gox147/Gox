@@ -37,6 +37,13 @@ type JSIterator struct {
 	// helper 迭代器借此把错误从 NextFn (无错误通道) 带出。
 	PendingErr Value
 
+	// IsHelper 标记该实例是否 ES2025/ES2026 Iterator Helper 派生迭代器
+	// (map/filter/take/drop/... 与 Iterator.concat/zip 的返回值)。这类
+	// 实例的 [[Prototype]] 是 %IteratorHelperPrototype%, 共享同一个
+	// next/return 方法对象与 @@toStringTag "Iterator Helper"; Iterator.from
+	// 的包装迭代器虽然也有 ReturnHook, 但不是 helper。
+	IsHelper bool
+
 	// genState 模拟 %IteratorHelperPrototype% 的 GeneratorState（规范
 	// 27.1.2.1 / 27.5.3）。仅 helper 派生迭代器（ReturnHook != nil）使用,
 	// 驱动 suspended-start / suspended-yield / executing / completed 的重入
@@ -62,11 +69,23 @@ var IteratorInstanceProto Value
 // SetIteratorInstanceProto 注册迭代器实例的直接原型。
 func SetIteratorInstanceProto(p Value) { IteratorInstanceProto = p }
 
+// IteratorHelperProto 是 %IteratorHelperPrototype% (23/27): helper 派生
+// 迭代器与 Iterator.concat/zip 返回值的直接原型, 其 [[Prototype]] 为
+// %Iterator.prototype%, 自己持有 next / return 与 @@toStringTag =
+// "Iterator Helper"。
+var IteratorHelperProto Value
+
+// SetIteratorHelperProto 注册 %IteratorHelperPrototype%。
+func SetIteratorHelperProto(p Value) { IteratorHelperProto = p }
+
 // GetProto 返回实例 [[Prototype]]。经鸭子类型入口参与
 // Object.getPrototypeOf / 原型链查找 —— 此前缺失导致
 // StringIteratorPrototype/ancestry.js 一族退化为 null === null 假通过
 // (getPrototypeOf(null) 现按规范抛 TypeError 后暴露, T5/B8 夜批)。
 func (it *JSIterator) GetProto() Value {
+	if it.IsHelper && IteratorHelperProto != nil {
+		return IteratorHelperProto
+	}
 	if IteratorInstanceProto != nil {
 		return IteratorInstanceProto
 	}
@@ -110,6 +129,9 @@ func (it *JSIterator) GetProperty(name string) (Value, bool) {
 		// 规范 %Iterator.prototype%.next 有 [[Call]] 品牌检查: this 不是
 		// 拥有对应内部槽的迭代器对象时抛 TypeError。测试面:
 		// MapIteratorPrototype/next/does-not-have-mapiterator-internal-slots-map。
+		if it.IsHelper {
+			return IteratorHelperNextMethod(), true
+		}
 		return NewBuiltinMethod("next", func(this Value, args ...Value) Value {
 			if !sameSlots(this) {
 				return NewTypeError("Method Iterator.prototype.next called on incompatible receiver")
@@ -168,6 +190,9 @@ func (it *JSIterator) GetProperty(name string) (Value, bool) {
 		if it.ReturnHook == nil {
 			return nil, false
 		}
+		if it.IsHelper {
+			return IteratorHelperReturnMethod(), true
+		}
 		return NewBuiltinMethod("return", func(this Value, args ...Value) Value {
 			if !sameSlots(this) {
 				return NewTypeError("Method Iterator.prototype.return called on incompatible receiver")
@@ -223,6 +248,103 @@ func (it *JSIterator) GetProperty(name string) (Value, bool) {
 	return nil, false
 }
 
+// iteratorHelperNextImpl 实现 %IteratorHelperPrototype%.next 的
+// GeneratorResume 流程 (品牌校验由调用方完成)。
+func iteratorHelperNextImpl(it *JSIterator) Value {
+	if it.ReturnHook != nil {
+		if it.genState == genExecuting {
+			return NewTypeError("Generator is already executing")
+		}
+		if it.genState == genCompleted {
+			return NewIteratorResult(UndefinedSingleton, true)
+		}
+	}
+	if it.PendingErr != nil {
+		err := it.PendingErr
+		it.PendingErr = nil
+		return err
+	}
+	if it.ReturnHook != nil {
+		it.genState = genExecuting
+	}
+	v, done := it.Next()
+	if it.ReturnHook != nil {
+		if done {
+			it.genState = genCompleted
+		} else {
+			it.genState = genSuspendedYield
+		}
+	}
+	if it.PendingErr != nil {
+		err := it.PendingErr
+		it.PendingErr = nil
+		return err
+	}
+	if ev := TakeThrownValue(); ev != UndefinedSingleton {
+		return ev
+	}
+	return NewIteratorResult(v, done)
+}
+
+// iteratorHelperReturnImpl 实现 %IteratorHelperPrototype%.return。
+func iteratorHelperReturnImpl(it *JSIterator) Value {
+	if it.genState == genExecuting {
+		return NewTypeError("Generator is already executing")
+	}
+	if it.genState == genCompleted || it.exhausted || it.closed {
+		return NewIteratorResult(UndefinedSingleton, true)
+	}
+	if it.genState == genSuspendedYield {
+		it.genState = genExecuting
+		ev := it.ReturnHook()
+		it.genState = genCompleted
+		it.closed = true
+		if ev != nil {
+			return ev
+		}
+	} else {
+		it.genState = genCompleted
+		ev := it.ReturnHook()
+		it.closed = true
+		if ev != nil {
+			return ev
+		}
+	}
+	return NewIteratorResult(UndefinedSingleton, true)
+}
+
+var iteratorHelperNextFn *BuiltinMethod
+var iteratorHelperReturnFn *BuiltinMethod
+
+// IteratorHelperNextMethod 返回共享的 %IteratorHelperPrototype%.next 方法
+// 对象 (同一 realm 内所有 helper 实例与原型共享同一函数对象)。
+func IteratorHelperNextMethod() *BuiltinMethod {
+	if iteratorHelperNextFn == nil {
+		iteratorHelperNextFn = NewBuiltinMethod("next", func(this Value, args ...Value) Value {
+			it, ok := this.(*JSIterator)
+			if !ok || !it.IsHelper {
+				return NewTypeError("Method Iterator Helper.prototype.next called on incompatible receiver")
+			}
+			return iteratorHelperNextImpl(it)
+		})
+	}
+	return iteratorHelperNextFn
+}
+
+// IteratorHelperReturnMethod 返回共享的 %IteratorHelperPrototype%.return。
+func IteratorHelperReturnMethod() *BuiltinMethod {
+	if iteratorHelperReturnFn == nil {
+		iteratorHelperReturnFn = NewBuiltinMethod("return", func(this Value, args ...Value) Value {
+			it, ok := this.(*JSIterator)
+			if !ok || !it.IsHelper {
+				return NewTypeError("Method Iterator Helper.prototype.return called on incompatible receiver")
+			}
+			return iteratorHelperReturnImpl(it)
+		})
+	}
+	return iteratorHelperReturnFn
+}
+
 func (it *JSIterator) SetProperty(name string, val Value) {
 	BagSetProperty(&it.bag, &it.nonExtensible, it, name, val)
 }
@@ -251,7 +373,12 @@ func (it *JSIterator) IsExhausted() bool { return it.exhausted }
 
 // NewIteratorResult 构造迭代器协议的结果对象 {value, done}。
 func NewIteratorResult(v Value, done bool) *Object {
-	o := NewObject()
+	// CreateIterResultObject (ECMA-262 7.4.8): OrdinaryObjectCreate(%Object.prototype%)
+	// + CreateDataPropertyOrThrow value/done —— [[Prototype]] 必须是
+	// Object.prototype (不是 null proto), 属性描述符全 true。
+	// 测试面: Iterator/zip|zipKeyed 的 assertIteratorResult (getPrototypeOf
+	// === Object.prototype, ownKeys === ["value","done"])。
+	o := NewPlainObject()
 	o.SetProperty("value", v)
 	o.SetProperty("done", NewBoolean(done))
 	return o

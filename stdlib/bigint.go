@@ -14,10 +14,23 @@ import (
 // 规范类型是 BigInt (纳秒 epoch 约 1.7e18，超出 double 的安全整数范围)。
 func setupBigInt(env *runtime.Environment, reg *object.RealmRegistry) {
 	proto := object.NewObject()
+	// this 可为 BigInt 原始值或 Object(bigint) 包装对象 (规范 ThisBigIntValue):
+	// 包装对象须拆内部 slot, 否则 Object(0n).valueOf() 误抛 TypeError。
+	asBigIntThis := func(this object.Value) (*object.BigInt, bool) {
+		if bi, ok := this.(*object.BigInt); ok {
+			return bi, true
+		}
+		if w, ok := this.(*object.PrimitiveObject); ok {
+			if bi, ok2 := w.Primitive.(*object.BigInt); ok2 {
+				return bi, true
+			}
+		}
+		return nil, false
+	}
 
 	// ===== BigInt.prototype =====
 	proto.SetBuiltinProperty("toString", object.NewBuiltinMethod("toString", func(this object.Value, args ...object.Value) object.Value {
-		bi, ok := this.(*object.BigInt)
+		bi, ok := asBigIntThis(this)
 		if !ok {
 			return object.NewErrorWithName("TypeError", "BigInt.prototype.toString requires that 'this' be a BigInt")
 		}
@@ -34,7 +47,7 @@ func setupBigInt(env *runtime.Environment, reg *object.RealmRegistry) {
 
 	// 本运行时没有 Intl，toLocaleString 退化为 toString。
 	proto.SetBuiltinProperty("toLocaleString", object.NewBuiltinMethod("toLocaleString", func(this object.Value, args ...object.Value) object.Value {
-		bi, ok := this.(*object.BigInt)
+		bi, ok := asBigIntThis(this)
 		if !ok {
 			return object.NewErrorWithName("TypeError", "BigInt.prototype.toLocaleString requires that 'this' be a BigInt")
 		}
@@ -42,7 +55,7 @@ func setupBigInt(env *runtime.Environment, reg *object.RealmRegistry) {
 	}))
 
 	proto.SetBuiltinProperty("valueOf", object.NewBuiltinMethod("valueOf", func(this object.Value, args ...object.Value) object.Value {
-		bi, ok := this.(*object.BigInt)
+		bi, ok := asBigIntThis(this)
 		if !ok {
 			return object.NewErrorWithName("TypeError", "BigInt.prototype.valueOf requires that 'this' be a BigInt")
 		}

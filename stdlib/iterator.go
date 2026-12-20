@@ -125,38 +125,112 @@ func setupIteratorGlobal(reg *object.RealmRegistry) *object.BuiltinFunction {
 	fromFn.NotConstructable = true // from/non-constructible: Iterator.from 无 [[Construct]]
 	fn.SetProperty("from", fromFn)
 
-	// ES2026 Iterator.concat(...iterables) — 顺序拼接
-	fn.SetProperty("concat", object.NewBuiltin("concat", func(args ...object.Value) object.Value {
-		concats, ok := collectIterables(object.NewArray(args))
-		if !ok {
-			return object.NewTypeError("Iterator.concat: arguments must be iterables")
+	// ES2026 Iterator.concat(...iterables) — 顺序拼接（规范 27.1.3.1）：
+	// 调用时只校验每个实参是 Object 并 GetMethod(@@iterator)（不调用、不打开
+	// 迭代器）；步进到某个 iterable 时才调用其 [[OpenMethod]] 创建内部迭代器，
+	// 内部迭代器 done 后再推进下一个；步进抛错不关闭当前迭代器，立即完成。
+	type concatRec struct {
+		iterable   object.Value
+		openMethod object.Value
+	}
+	concatFn := object.NewBuiltin("concat", func(args ...object.Value) object.Value {
+		sym := object.GetGlobalSymbol("Symbol.iterator")
+		if sym == nil {
+			return object.NewTypeError("Iterator.concat: Symbol.iterator unavailable")
+		}
+		recs := make([]concatRec, 0, len(args))
+		for _, item := range args {
+			if item == nil || !object.IsObjectLike(item) {
+				return object.NewTypeError("Iterator.concat: argument is not an object")
+			}
+			method, errv := zipGetSymbolMethod(item, sym)
+			if errv != nil {
+				return errv
+			}
+			if method == nil {
+				return object.NewTypeError("Iterator.concat: argument is not iterable")
+			}
+			recs = append(recs, concatRec{iterable: item, openMethod: method})
 		}
 		idx := 0
-		started := false
+		var inner object.Value
+		var innerNext object.Value
 		var it *object.JSIterator
-		it = &object.JSIterator{NextFn: func() (object.Value, bool) {
+		fail := func(errv object.Value) (object.Value, bool) {
+			it.PendingErr = errv
+			return object.UndefinedSingleton, true
+		}
+		it = &object.JSIterator{Name: "Iterator Helper", IsHelper: true, NextFn: func() (object.Value, bool) {
 			for {
-				if idx >= len(concats) {
-					it.MarkExhausted()
-					return object.UndefinedSingleton, true
+				if inner == nil {
+					if idx >= len(recs) {
+						it.MarkExhausted()
+						return object.UndefinedSingleton, true
+					}
+					rec := recs[idx]
+					iter := object.CallFunction(rec.openMethod, rec.iterable)
+					if thr := callbackThrown(); thr != nil {
+						return fail(thr)
+					}
+					if iter == nil || !object.IsObjectLike(iter) {
+						return fail(object.NewTypeError("Iterator.concat: @@iterator must return an object"))
+					}
+					nextV, errv := zipGetStrProp(iter, "next")
+					if errv != nil {
+						return fail(errv)
+					}
+					inner = iter
+					innerNext = nextV
 				}
-				started = true
-				if v, done := concats[idx].next(); !done {
-					return v, false
+				if !object.IsCallable(innerNext) {
+					return fail(object.NewTypeError("Iterator.concat: next is not a function"))
 				}
-				idx++
+				res := object.CallFunction(innerNext, inner)
+				if thr := callbackThrown(); thr != nil {
+					return fail(thr)
+				}
+				if res == nil || !object.IsObjectLike(res) {
+					return fail(object.NewTypeError("Iterator.concat: next() must return an object"))
+				}
+				doneV, errv := zipGetStrProp(res, "done")
+				if errv != nil {
+					return fail(errv)
+				}
+				if doneV != nil && doneV.IsTruthy() {
+					inner = nil
+					innerNext = nil
+					idx++
+					continue
+				}
+				val, errv := zipGetStrProp(res, "value")
+				if errv != nil {
+					return fail(errv)
+				}
+				if val == nil {
+					val = object.UndefinedSingleton
+				}
+				return val, false
 			}
 		}}
-		// return 转发语义 (concat/return-is-* 族): 已耗尽或尚未开始步进时
-		// 不转发; 否则关闭当前底层迭代器一次。
+		// return() 转发语义：只转发到当前正在使用的内部迭代器一次；
+		// 未开始/已耗尽/已因 abrupt completion 完成时不转发。
 		it.ReturnHook = func() object.Value {
-			if it.IsExhausted() || !started || idx >= len(concats) {
+			if inner == nil {
 				return nil
 			}
-			return object.CloseIterator(concats[idx].iter)
+			rec := &zipIterRec{obj: inner, nextFn: innerNext}
+			inner = nil
+			innerNext = nil
+			tv, isT := zipCloseOne(rec, nil, false)
+			if isT {
+				return tv
+			}
+			return nil
 		}
 		return it
-	}))
+	})
+	concatFn.NotConstructable = true
+	fn.SetProperty("concat", concatFn)
 
 	setupZipMethods(fn)
 
@@ -214,6 +288,21 @@ func setupIteratorGlobal(reg *object.RealmRegistry) *object.BuiltinFunction {
 		object.SetIteratorInstanceProto(instanceProto)
 	}
 
+	// %IteratorHelperPrototype% (规范 27.1.2.1): Iterator helper 与
+	// Iterator.concat/zip 返回值的直接原型, [[Prototype]] 为
+	// Iterator.prototype, 自带 next/return 与 @@toStringTag "Iterator Helper"。
+	helperProto := object.NewObject()
+	helperProto.Proto = proto
+	helperProto.SetBuiltinProperty("next", object.IteratorHelperNextMethod())
+	helperProto.SetBuiltinProperty("return", object.IteratorHelperReturnMethod())
+	if helperTagSym := object.GetGlobalSymbol("Symbol.toStringTag"); helperTagSym != nil {
+		helperProto.DefineOwnSymbolProperty(helperTagSym, object.PropertyDescriptor{
+			Value:        object.NewString("Iterator Helper"),
+			Configurable: true,
+		})
+	}
+	object.SetIteratorHelperProto(helperProto)
+
 	// helper 方法: 规范语义工厂 (object.IteratorHelperMethod)。
 	for _, name := range object.IteratorHelperNames() {
 		proto.SetBuiltinProperty(name, object.IteratorHelperMethod(name))
@@ -267,33 +356,6 @@ func setupIteratorGlobal(reg *object.RealmRegistry) *object.BuiltinFunction {
 	}
 
 	return fn
-}
-
-// iterRec 记录 concat 每个成员的迭代器对象与 next 闭包 (return 转发需要
-// 迭代器本体做 IteratorClose)。
-type iterRec struct {
-	iter object.Value
-	next func() (object.Value, bool)
-}
-
-// collectIterables 把一组可迭代值转换为 (迭代器对象, next 闭包) 列表。
-func collectIterables(v object.Value) ([]iterRec, bool) {
-	next, ok := object.Iterate(v)
-	if !ok {
-		return nil, false
-	}
-	var out []iterRec
-	for {
-		item, done := next()
-		if done {
-			return out, true
-		}
-		itemNext, iok := object.Iterate(item)
-		if !iok {
-			return nil, false
-		}
-		out = append(out, iterRec{iter: item, next: itemNext})
-	}
 }
 
 // setupWeakRefGlobals 注册 WeakRef 与 FinalizationRegistry。
