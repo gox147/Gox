@@ -64,7 +64,9 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_BASELINE = os.path.join(ROOT, "docs", "test262-baseline.json")
@@ -419,8 +421,11 @@ def main():
         return 0  # 首次不算失败：没有"上一次"可比
 
     base = load(base_path)
-    regressions, notes, rows = judge(dict(base, source=os.path.relpath(base_path, ROOT)),
-                                     cur, suite)
+    # 显式关键字参数：2026-11-19 这里曾按位置写成 judge(dict(base…), cur)，
+    # 与 judge(cur, base) 的签名相反 —— 上升报成回归、下跌反被放绿，自检只
+    # 调 judge 不经过 main() 所以没抓住。关键字钉死参数顺序。
+    regressions, notes, rows = judge(
+        cur=cur, base=dict(base, source=os.path.relpath(base_path, ROOT)), suite=suite)
 
     print("test262 合规率闸门：%s" % os.path.relpath(cur_path, ROOT))
     print("  基线：%.4f%%（%d/%d）@ %s"
@@ -567,6 +572,38 @@ def self_test():
         print("FAIL [地板] 只升不降被破坏：低批次的水平把地板拉低到了 %.4f" % new_floor)
     else:
         print("ok  [地板] 只升不降：低批次的水平不会拉低已有地板")
+
+    # 端到端：直接跑脚本主入口，钉住 main() 里 judge 调用点的参数顺序。
+    # 2026-11-19 d8ba9921 把 judge(cur, base) 写成了 judge(base, cur)：只跑
+    # judge 的自检全绿，真实入口却把「上升」报成回归、「下跌」放绿。必须
+    # 经过 main() 跑一遍上升/下跌两个方向，并核对输出里的基线与现值方向。
+    with tempfile.TemporaryDirectory() as td:
+        def write_case(name, doc):
+            p = os.path.join(td, name)
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(doc, f)
+            return p
+        base_ep = write_case("base.json", dict(res(80.0, 8000, 10000), suite="language"))
+        ep_cases = [
+            ("端到端：上升必须绿", dict(res(81.0, 8100, 10000), suite="language"),
+             0, ["上升", "80.0000% → 81.0000%"]),
+            ("端到端：下跌必须红", dict(res(79.0, 7900, 10000), suite="language"),
+             1, ["合规率从 80.0000% 跌到 79.0000%"]),
+        ]
+        for name, cur_doc, want_rc, kws in ep_cases:
+            cur_ep = write_case("cur.json", cur_doc)
+            r = subprocess.run(
+                [sys.executable, os.path.abspath(__file__),
+                 "--current", cur_ep, "--baseline", base_ep],
+                capture_output=True, text=True)
+            out = r.stdout + r.stderr
+            missing = [k for k in kws if k not in out]
+            if r.returncode != want_rc or missing:
+                ok = False
+                print("FAIL [%s]：rc=%d（期望 %d），缺 %r\n%s"
+                      % (name, r.returncode, want_rc, missing, out))
+            else:
+                print("ok  [%s]" % name)
     return 0 if ok else 1
 
 
