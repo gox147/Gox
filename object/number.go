@@ -173,11 +173,29 @@ func ParseJSNumber(s string) float64 {
 			}
 		}
 	}
-	// 十六进制整数字面量: 0x1F -> 31
-	if len(t) > 2 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X') {
-		if v, err := strconv.ParseInt(t[2:], 16, 64); err == nil {
-			return float64(v)
+	// 非十进制整数字面量: 0x/0X 十六进制, 0b/0B 二进制, 0o/0O 八进制。
+	if len(t) > 2 && t[0] == '0' {
+		switch t[1] {
+		case 'x', 'X':
+			if v, err := strconv.ParseInt(t[2:], 16, 64); err == nil {
+				return float64(v)
+			}
+			return math.NaN()
+		case 'b', 'B':
+			if v, err := strconv.ParseInt(t[2:], 2, 64); err == nil {
+				return float64(v)
+			}
+			return math.NaN()
+		case 'o', 'O':
+			if v, err := strconv.ParseInt(t[2:], 8, 64); err == nil {
+				return float64(v)
+			}
+			return math.NaN()
 		}
+	}
+	// ECMAScript StringNumericLiteral 不接受数字分隔符 `_` (Go 的
+	// ParseFloat 会接受 "1_0" 并返回 10): 一律 NaN。
+	if strings.IndexByte(t, '_') >= 0 {
 		return math.NaN()
 	}
 	f, err := strconv.ParseFloat(t, 64)
@@ -187,16 +205,17 @@ func ParseJSNumber(s string) float64 {
 	return f
 }
 
-// jsTrimSpace 去除 ECMAScript 定义的空白字符 (StrWhiteSpace):
-// \t \n \v \f \r 空格 U+00A0 U+FEFF。
-// 按 rune 解码扫描, 多字节空白整段跳过。
+// jsTrimSpace 去除 ECMAScript 定义的空白字符 (StrWhiteSpace + LineTerminator):
+// \t \n \v \f \r 空格 U+00A0 U+1680 U+2000..U+200A U+2028 U+2029 U+202F
+// U+205F U+3000 U+FEFF。按 rune 解码扫描, 多字节空白整段跳过。
 func jsTrimSpace(s string) string {
 	isWS := func(r rune) bool {
 		switch r {
-		case '\t', '\n', '\v', '\f', '\r', ' ', 0x00A0, 0xFEFF:
+		case '\t', '\n', '\v', '\f', '\r', ' ', 0x00A0, 0x1680,
+			0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF:
 			return true
 		}
-		return false
+		return r >= 0x2000 && r <= 0x200A
 	}
 	start := 0
 	for start < len(s) {

@@ -823,7 +823,7 @@ func computeCapturePrefixLen(ins bytecode.Instructions, baseSlot int, consts *by
 	for off := 0; off+bytecode.InstructionSize <= len(ins); off += bytecode.InstructionSize {
 		op, operand := bytecode.ReadInstruction(ins, off)
 		switch op {
-		case bytecode.OP_LOAD, bytecode.OP_STORE, bytecode.OP_STORE_CONST, bytecode.OP_DECLARE_VAR:
+		case bytecode.OP_LOAD, bytecode.OP_STORE, bytecode.OP_STORE_CONST, bytecode.OP_STORE_LEXICAL, bytecode.OP_DECLARE_VAR:
 			if int(operand) < baseSlot && int(operand)+1 > maxRef {
 				maxRef = int(operand) + 1
 			}

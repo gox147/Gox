@@ -34,14 +34,16 @@ type RealmRegistry struct {
 	GeneratorProto              Value // %GeneratorPrototype%
 
 	// ===== 基础类型原型 =====
-	ArrayProto    Value
-	StringProto   Value
-	NumberProto   Value
-	BooleanProto  Value
-	SymbolProto   Value
-	BigIntProto   Value
-	DateProto     Value
-	DataViewProto Value
+	ArrayProto             Value
+	StringProto            Value
+	NumberProto            Value
+	BooleanProto           Value
+	SymbolProto            Value
+	BigIntProto            Value
+	DateProto              Value
+	DataViewProto          Value
+	ArrayBufferProto       Value
+	SharedArrayBufferProto Value
 
 	// ===== 迭代与异步 =====
 	IteratorProto       Value
@@ -139,22 +141,24 @@ func (r *RealmRegistry) SetAsyncFunctionPrototype(v Value)     { r.AsyncFunction
 func (r *RealmRegistry) SetAsyncGeneratorFunctionPrototype(v Value) {
 	r.AsyncGeneratorFunctionProto = v
 }
-func (r *RealmRegistry) SetGeneratorPrototype(v Value)  { r.GeneratorProto = v }
-func (r *RealmRegistry) SetArrayProto(p Value)          { r.ArrayProto = p }
-func (r *RealmRegistry) SetStringProto(p Value)         { r.StringProto = p }
-func (r *RealmRegistry) SetNumberProto(p Value)         { r.NumberProto = p }
-func (r *RealmRegistry) SetBooleanProto(p Value)        { r.BooleanProto = p }
-func (r *RealmRegistry) SetSymbolProto(p Value)         { r.SymbolProto = p }
-func (r *RealmRegistry) SetBigIntProto(p Value)         { r.BigIntProto = p }
-func (r *RealmRegistry) SetDateProto(p Value)           { r.DateProto = p }
-func (r *RealmRegistry) SetDataViewProto(p Value)       { r.DataViewProto = p }
-func (r *RealmRegistry) SetIteratorProto(p Value)       { r.IteratorProto = p }
-func (r *RealmRegistry) SetAsyncIteratorProto(v Value)  { r.AsyncIteratorProto = v }
-func (r *RealmRegistry) SetAsyncGeneratorProto(v Value) { r.AsyncGeneratorProto = v }
-func (r *RealmRegistry) SetPromiseProto(p Value)        { r.PromiseProto = p }
-func (r *RealmRegistry) SetRegExpProto(p Value)         { r.RegExpProto = p }
-func (r *RealmRegistry) SetMapProto(p Value)            { r.MapProto = p }
-func (r *RealmRegistry) SetSetProto(p Value)            { r.SetProto = p }
+func (r *RealmRegistry) SetGeneratorPrototype(v Value)     { r.GeneratorProto = v }
+func (r *RealmRegistry) SetArrayProto(p Value)             { r.ArrayProto = p }
+func (r *RealmRegistry) SetStringProto(p Value)            { r.StringProto = p }
+func (r *RealmRegistry) SetNumberProto(p Value)            { r.NumberProto = p }
+func (r *RealmRegistry) SetBooleanProto(p Value)           { r.BooleanProto = p }
+func (r *RealmRegistry) SetSymbolProto(p Value)            { r.SymbolProto = p }
+func (r *RealmRegistry) SetBigIntProto(p Value)            { r.BigIntProto = p }
+func (r *RealmRegistry) SetDateProto(p Value)              { r.DateProto = p }
+func (r *RealmRegistry) SetDataViewProto(p Value)          { r.DataViewProto = p }
+func (r *RealmRegistry) SetArrayBufferProto(p Value)       { r.ArrayBufferProto = p }
+func (r *RealmRegistry) SetSharedArrayBufferProto(p Value) { r.SharedArrayBufferProto = p }
+func (r *RealmRegistry) SetIteratorProto(p Value)          { r.IteratorProto = p }
+func (r *RealmRegistry) SetAsyncIteratorProto(v Value)     { r.AsyncIteratorProto = v }
+func (r *RealmRegistry) SetAsyncGeneratorProto(v Value)    { r.AsyncGeneratorProto = v }
+func (r *RealmRegistry) SetPromiseProto(p Value)           { r.PromiseProto = p }
+func (r *RealmRegistry) SetRegExpProto(p Value)            { r.RegExpProto = p }
+func (r *RealmRegistry) SetMapProto(p Value)               { r.MapProto = p }
+func (r *RealmRegistry) SetSetProto(p Value)               { r.SetProto = p }
 
 func (r *RealmRegistry) GetObjectPrototype() Value            { return r.ObjectProto }
 func (r *RealmRegistry) GetFunctionPrototype() Value          { return r.FunctionProto }
@@ -163,22 +167,24 @@ func (r *RealmRegistry) GetAsyncFunctionPrototype() Value     { return r.AsyncFu
 func (r *RealmRegistry) GetAsyncGeneratorFunctionPrototype() Value {
 	return r.AsyncGeneratorFunctionProto
 }
-func (r *RealmRegistry) GetGeneratorPrototype() Value  { return r.GeneratorProto }
-func (r *RealmRegistry) GetArrayProto() Value          { return r.ArrayProto }
-func (r *RealmRegistry) GetStringProto() Value         { return r.StringProto }
-func (r *RealmRegistry) GetNumberProto() Value         { return r.NumberProto }
-func (r *RealmRegistry) GetBooleanProto() Value        { return r.BooleanProto }
-func (r *RealmRegistry) GetSymbolProto() Value         { return r.SymbolProto }
-func (r *RealmRegistry) GetBigIntProto() Value         { return r.BigIntProto }
-func (r *RealmRegistry) GetDateProto() Value           { return r.DateProto }
-func (r *RealmRegistry) GetDataViewProto() Value       { return r.DataViewProto }
-func (r *RealmRegistry) GetIteratorProto() Value       { return r.IteratorProto }
-func (r *RealmRegistry) GetAsyncIteratorProto() Value  { return r.AsyncIteratorProto }
-func (r *RealmRegistry) GetAsyncGeneratorProto() Value { return r.AsyncGeneratorProto }
-func (r *RealmRegistry) GetPromiseProto() Value        { return r.PromiseProto }
-func (r *RealmRegistry) GetRegExpProto() Value         { return r.RegExpProto }
-func (r *RealmRegistry) GetMapProto() Value            { return r.MapProto }
-func (r *RealmRegistry) GetSetProto() Value            { return r.SetProto }
+func (r *RealmRegistry) GetGeneratorPrototype() Value     { return r.GeneratorProto }
+func (r *RealmRegistry) GetArrayProto() Value             { return r.ArrayProto }
+func (r *RealmRegistry) GetStringProto() Value            { return r.StringProto }
+func (r *RealmRegistry) GetNumberProto() Value            { return r.NumberProto }
+func (r *RealmRegistry) GetBooleanProto() Value           { return r.BooleanProto }
+func (r *RealmRegistry) GetSymbolProto() Value            { return r.SymbolProto }
+func (r *RealmRegistry) GetBigIntProto() Value            { return r.BigIntProto }
+func (r *RealmRegistry) GetDateProto() Value              { return r.DateProto }
+func (r *RealmRegistry) GetDataViewProto() Value          { return r.DataViewProto }
+func (r *RealmRegistry) GetArrayBufferProto() Value       { return r.ArrayBufferProto }
+func (r *RealmRegistry) GetSharedArrayBufferProto() Value { return r.SharedArrayBufferProto }
+func (r *RealmRegistry) GetIteratorProto() Value          { return r.IteratorProto }
+func (r *RealmRegistry) GetAsyncIteratorProto() Value     { return r.AsyncIteratorProto }
+func (r *RealmRegistry) GetAsyncGeneratorProto() Value    { return r.AsyncGeneratorProto }
+func (r *RealmRegistry) GetPromiseProto() Value           { return r.PromiseProto }
+func (r *RealmRegistry) GetRegExpProto() Value            { return r.RegExpProto }
+func (r *RealmRegistry) GetMapProto() Value               { return r.MapProto }
+func (r *RealmRegistry) GetSetProto() Value               { return r.SetProto }
 
 // ===== 包级 realm 感知 getter（此前只有 SetX 无 GetX 的槽位）=====
 //
@@ -212,6 +218,20 @@ func GetDataViewProto() Value {
 		return r.DataViewProto
 	}
 	return DataViewProto
+}
+
+func GetArrayBufferProto() Value {
+	if r := CurrentRealm(); r != nil && r.ArrayBufferProto != nil {
+		return r.ArrayBufferProto
+	}
+	return ArrayBufferProto
+}
+
+func GetSharedArrayBufferProto() Value {
+	if r := CurrentRealm(); r != nil && r.SharedArrayBufferProto != nil {
+		return r.SharedArrayBufferProto
+	}
+	return SharedArrayBufferProto
 }
 
 func GetMapProto() Value {

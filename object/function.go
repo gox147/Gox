@@ -419,6 +419,12 @@ type BuiltinFunction struct {
 	// 合法。VM 在用 `new` 调用内建时经 EnterConstructCall 置位,
 	// 构造器体以 object.IsConstructCall() 读取。
 	RequiresNew bool
+	// ResolvesNewTargetProto 标记该内建构造器在自身构造流程里按规范顺序
+	// 解析 newTarget.prototype (OrdinaryCreateFromConstructor)。Reflect.construct
+	// 对这类构造器不得抢先读取 newTarget.prototype —— 否则参数/内部槽校验
+	// 本应优先抛出的错误 (如 ArrayBuffer 的 RangeError) 会被原型 getter
+	// 的异常掩盖。目前由 ArrayBuffer / SharedArrayBuffer 置位。
+	ResolvesNewTargetProto bool
 	// IsTypedArrayCtor 标记本内建函数是某个 TypedArray 构造器
 	// (Uint8Array 等)。VM 据此识别派生类 super(...) 的父构造器调用,
 	// 把返回的 TypedArray 实例回填为派生构造器帧的 this (super() 走
@@ -443,7 +449,7 @@ type BuiltinFunction struct {
 
 // IsExtensible / PreventExtensions / freezeProperties 让 *BuiltinFunction 满足
 // extensibility / ExtensibleObject 接口（Object.freeze/seal/isFrozen 路径）。
-func (b *BuiltinFunction) IsExtensible() bool  { return !b.NonExtensible }
+func (b *BuiltinFunction) IsExtensible() bool { return !b.NonExtensible }
 func (b *BuiltinFunction) PreventExtensions() { b.NonExtensible = true }
 
 func (b *BuiltinFunction) freezeProperties(freeze bool) {

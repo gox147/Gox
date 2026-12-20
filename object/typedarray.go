@@ -64,7 +64,8 @@ type ArrayBuffer struct {
 	Data   []byte
 	Detach bool
 	// MaxByteLength 为 resizable ArrayBuffer (ES2024) 的容量上限;
-	// -1 表示非 resizable。
+	// -1 表示非 resizable。Detach 后仍保留该值 (resizable 访问器据此
+	// 判定, 规范里 resizable 只看是否存在 [[ArrayBufferMaxByteLength]])。
 	MaxByteLength int
 	// Immutable 为 ES2026 immutable ArrayBuffer (transferToImmutable /
 	// sliceToImmutable 的结果): 分离操作 (transfer 系列) 与一切写入
@@ -73,104 +74,21 @@ type ArrayBuffer struct {
 	// Shared 标记该 buffer 由 SharedArrayBuffer 构造 (Gox 单线程下与
 	// ArrayBuffer 同构, 但规范 Wait/Notify 要求 SharedArrayBuffer)。
 	Shared bool
+	// Proto 是实例级 [[Prototype]] 覆盖 (GetPrototypeFromConstructor /
+	// 跨 realm 构造)。nil 时回退包级/realm 注册的默认原型。
+	Proto Value
+	// PropDescs / propOrder / NonExtensible 实现 OwnPropertyStore
+	// (user 赋值 ab.constructor = speciesConstructor 等需要落库)。
+	PropDescs     map[string]PropertyDescriptor
+	propOrder     []string
+	NonExtensible bool
 }
 
 func (b *ArrayBuffer) Type() ObjectType { return OBJECT_OBJ }
 func (b *ArrayBuffer) Inspect() string {
 	return fmt.Sprintf("ArrayBuffer(%d)", len(b.Data))
 }
-func (b *ArrayBuffer) IsTruthy() bool            { return true }
-func (b *ArrayBuffer) SetProperty(string, Value) {}
-
-func (b *ArrayBuffer) GetProperty(name string) (Value, bool) {
-	switch name {
-	case "byteLength":
-		if b.Detach {
-			return NewInt(0), true
-		}
-		return NewInt(int64(len(b.Data))), true
-	case "detached":
-		return NewBoolean(b.Detach), true
-	case "resizable":
-		return NewBoolean(b.MaxByteLength >= 0), true
-	case "maxByteLength":
-		if b.Detach {
-			return NewInt(0), true
-		}
-		if b.MaxByteLength >= 0 {
-			return NewInt(int64(b.MaxByteLength)), true
-		}
-		return NewInt(int64(len(b.Data))), true
-	case "resize":
-		return NewBuiltinMethod("resize", func(this Value, args ...Value) Value {
-			buf, ok := this.(*ArrayBuffer)
-			if !ok {
-				buf = b
-			}
-			if buf.Immutable {
-				return NewTypeError("ArrayBuffer.prototype.resize: buffer is immutable")
-			}
-			return buf.Resize(argOr(args, 0))
-		}), true
-	case "transfer", "transferToFixedLength", "transferToImmutable":
-		fixed := name == "transferToFixedLength"
-		immutable := name == "transferToImmutable"
-		return NewBuiltinMethod(name, func(this Value, args ...Value) Value {
-			buf, ok := this.(*ArrayBuffer)
-			if !ok {
-				buf = b
-			}
-			nb, err := buf.Transfer(argOr(args, 0), fixed)
-			if err != nil {
-				return err
-			}
-			if immutable {
-				nb.Immutable = true
-			}
-			return nb
-		}), true
-	case "sliceToImmutable":
-		return NewBuiltin("sliceToImmutable", func(args ...Value) Value {
-			if b.Detach {
-				return NewTypeError("ArrayBuffer is detached")
-			}
-			start, end := 0, len(b.Data)
-			if len(args) > 0 {
-				start = clampByteIndex(toF64Value(args[0]), len(b.Data))
-			}
-			if len(args) > 1 && !isUndef(args[1]) {
-				end = clampByteIndex(toF64Value(args[1]), len(b.Data))
-			}
-			if end < start {
-				end = start
-			}
-			cp := make([]byte, end-start)
-			copy(cp, b.Data[start:end])
-			return &ArrayBuffer{Data: cp, MaxByteLength: -1, Immutable: true}
-		}), true
-	case "slice":
-		return NewBuiltin("slice", func(args ...Value) Value {
-			if b.Detach {
-				return NewTypeError("ArrayBuffer is detached")
-			}
-			start, end := 0, len(b.Data)
-			if len(args) > 0 {
-				start = clampByteIndex(toF64Value(args[0]), len(b.Data))
-			}
-			if len(args) > 1 && !isUndef(args[1]) {
-				end = clampByteIndex(toF64Value(args[1]), len(b.Data))
-			}
-			if end < start {
-				end = start
-			}
-			cp := make([]byte, end-start)
-			copy(cp, b.Data[start:end])
-			return &ArrayBuffer{Data: cp, MaxByteLength: -1}
-		}), true
-	}
-	return nil, false
-}
-
+func (b *ArrayBuffer) IsTruthy() bool { return true }
 func NewArrayBuffer(n int) *ArrayBuffer {
 	return &ArrayBuffer{Data: make([]byte, n), MaxByteLength: -1}
 }
@@ -188,19 +106,26 @@ func NewResizableArrayBuffer(n, max int) *ArrayBuffer {
 }
 
 // Resize 实现 ArrayBuffer.prototype.resize (ES2024):
-// 新长度不得超过 maxByteLength, 扩容部分零填充, 缩容直接截断。
+// 顺序: 内部槽/immutable 检查 (先于读 newLength) → ToIntegerOrInfinity
+// (可触发用户代码) → detached 检查 → 上下界 → 扩容/缩容。
 func (b *ArrayBuffer) Resize(lenArg Value) Value {
-	if b.Detach {
-		return NewTypeError("ArrayBuffer.prototype.resize: buffer is detached")
-	}
 	if b.Immutable {
 		return NewTypeError("ArrayBuffer.prototype.resize: buffer is immutable")
 	}
 	if b.MaxByteLength < 0 {
 		return NewTypeError("ArrayBuffer.prototype.resize: buffer is not resizable")
 	}
-	f := toF64Value(lenArg)
-	if math.IsNaN(f) || f < 0 || f > float64(b.MaxByteLength) || f != float64(int64(f)) {
+	f, errv := ToIntegerOrInfinity(lenArg)
+	if errv != nil {
+		return errv
+	}
+	if b.Detach {
+		return NewTypeError("ArrayBuffer.prototype.resize: buffer is detached")
+	}
+	if math.IsNaN(f) {
+		f = 0
+	}
+	if f < 0 || f > float64(b.MaxByteLength) || math.IsInf(f, 0) {
 		return NewRangeError("ArrayBuffer.prototype.resize: invalid new length")
 	}
 	n := int(f)
@@ -215,51 +140,66 @@ func (b *ArrayBuffer) Resize(lenArg Value) Value {
 }
 
 // DetachNow 分离缓冲区 (test262 $262.detachArrayBuffer 的宿主实现)。
-// 分离后 Data 置空、Detach 置真; 任何已存在的 TypedArray/DataView 视图
-// 再访问即抛 TypeError (由各自的边界检查负责)。
+// 分离后 Data 置空、Detach 置真; MaxByteLength 保留 (resizable 访问器
+// 只看是否 resizable, 规范要求 detached resizable buffer 仍报 true)。
 func (b *ArrayBuffer) DetachNow() {
 	b.Detach = true
 	b.Data = nil
-	b.MaxByteLength = -1
 }
 
-// Transfer 实现 ArrayBuffer.prototype.transfer / transferToFixedLength (ES2024) 的公共核心。
-// fixed=true 对应 transferToFixedLength（结果恒为 fixed-length）；
-// fixed=false 对应 transfer：newLength 省略且源为 resizable 时，结果保持 resizable 且 max 不变。
-// 成功返回新 buffer 并分离旧 buffer（DetachNow）。
-func (b *ArrayBuffer) Transfer(newLenArg Value, fixed bool) (*ArrayBuffer, *Error) {
+// MaxArrayBufferAllocBytes 是分配上限 (超过即 RangeError, 等价规范
+// CreateByteDataBlock 的实现限制; 必须先检查再 make 避免 Go panic/OOM)。
+const MaxArrayBufferAllocBytes = 1 << 30
+
+// Transfer 实现 ArrayBuffer.prototype.transfer / transferToFixedLength /
+// transferToImmutable 的公共核心 (ArrayBufferCopyAndDetach):
+//   - 先 ToIndex(newLength) (undefined 表示沿用当前长度), 再检查
+//     detached / immutable (test262 this-is-immutable-arraybuffer 依赖);
+//   - fixed=true 结果固定长度; fixed=false 且源 resizable 时结果保持
+//     resizable 且 maxByteLength 不变 (无论是否传入 newLength);
+//   - immutable=true 结果不可变且固定长度;
+//   - 超分配上限抛 RangeError; 成功返回新 buffer 并分离旧 buffer。
+func (b *ArrayBuffer) Transfer(newLenArg Value, fixed, immutable bool) (*ArrayBuffer, Value) {
+	newByteLen := len(b.Data)
+	if !isUndef(newLenArg) {
+		idx, errv := dvToIndex(newLenArg)
+		if errv != nil {
+			return nil, errv
+		}
+		newByteLen = int(idx)
+	}
 	if b.Detach {
 		return nil, NewTypeError("ArrayBuffer.prototype.transfer: buffer is detached")
 	}
 	if b.Immutable {
 		return nil, NewTypeError("ArrayBuffer.prototype.transfer: buffer is not detachable")
 	}
-	newByteLen := len(b.Data)
-	resizable := !fixed && b.MaxByteLength >= 0 && isUndef(newLenArg)
-	if !isUndef(newLenArg) {
-		f := toF64Value(newLenArg)
-		if math.IsInf(f, 0) {
-			return nil, NewRangeError("ArrayBuffer.prototype.transfer: invalid length")
+	if math.IsNaN(float64(newByteLen)) || newByteLen < 0 || newByteLen > MaxArrayBufferAllocBytes {
+		return nil, NewRangeError("ArrayBuffer.prototype.transfer: invalid length")
+	}
+	resizable := !fixed && !immutable && b.MaxByteLength >= 0
+	maxLen := -1
+	if resizable {
+		maxLen = b.MaxByteLength
+		if newByteLen > maxLen {
+			return nil, NewRangeError("ArrayBuffer.prototype.transfer: new length exceeds maxByteLength")
 		}
-		if math.IsNaN(f) {
-			f = 0
-		}
-		if f < 0 || f != float64(int64(f)) {
-			return nil, NewRangeError("ArrayBuffer.prototype.transfer: invalid length")
-		}
-		newByteLen = int(f)
 	}
 	var nb *ArrayBuffer
 	if resizable {
-		nb = &ArrayBuffer{Data: make([]byte, newByteLen), MaxByteLength: b.MaxByteLength}
+		nb = &ArrayBuffer{Data: make([]byte, newByteLen), MaxByteLength: maxLen}
 	} else {
 		nb = &ArrayBuffer{Data: make([]byte, newByteLen), MaxByteLength: -1}
+	}
+	if immutable {
+		nb.Immutable = true
 	}
 	n := len(b.Data)
 	if n > newByteLen {
 		n = newByteLen
 	}
 	copy(nb.Data[:n], b.Data[:n])
+	nb.Proto = GetArrayBufferProto()
 	b.DetachNow()
 	return nb, nil
 }
@@ -330,46 +270,7 @@ func toF64Value(v Value) float64 {
 // 早期只认 *Error 返回值的写法漏判了所有用户回调抛错。
 // err 非 nil 时调用方必须立即返回该错误值。
 func toF64E(v Value) (float64, Value) {
-	switch v.(type) {
-	case *Number, *Boolean, *String, *Null:
-		return toF64Value(v), nil
-	}
-	if v == nil || v == UndefinedSingleton {
-		return math.NaN(), nil
-	}
-	if _, ok := v.(*Symbol); ok {
-		return 0, NewTypeError("Cannot convert a Symbol value to a number")
-	}
-	if vo, ok := v.GetProperty("valueOf"); ok && IsCallable(vo) {
-		r := CallFunction(vo, v)
-		if ev := TakeThrownValue(); ev != UndefinedSingleton {
-			return 0, ev
-		}
-		if err, isErr := r.(*Error); isErr {
-			return 0, err
-		}
-		switch r.(type) {
-		case *Number, *Boolean, *String, *Null:
-			return toF64Value(r), nil
-		}
-	}
-	if ts, ok := v.GetProperty("toString"); ok && IsCallable(ts) {
-		r := CallFunction(ts, v)
-		if ev := TakeThrownValue(); ev != UndefinedSingleton {
-			return 0, ev
-		}
-		if err, isErr := r.(*Error); isErr {
-			return 0, err
-		}
-		if s, isStr := r.(*String); isStr {
-			return ParseJSNumber(s.Value), nil
-		}
-		switch r.(type) {
-		case *Number, *Boolean, *Null:
-			return toF64Value(r), nil
-		}
-	}
-	return math.NaN(), nil
+	return toNumberFull(v)
 }
 
 // ===== TypedArray =====

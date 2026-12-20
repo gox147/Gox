@@ -562,14 +562,25 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		// 旧实现直接 new Object()，丢失了原型绑定，且把构造器返回值
 		// 原样返回 (构造器不返回对象时应返回新对象)，导致结果为 undefined。
 		obj := object.NewObject()
-		if proto, found := newTarget.GetProperty("prototype"); found && proto != nil {
-			obj.Proto = proto
+		// 自解析原型的 RequiresNew 构造器 (ArrayBuffer/SharedArrayBuffer) 在
+		// 构造器体内按规范顺序处理: 先做参数/内部槽校验, 再由
+		// OrdinaryCreateFromConstructor 按 newTarget 解析原型。若在此处抢先
+		// Get(newTarget, "prototype"), 本应优先抛出的 RangeError 会被原型
+		// getter 的异常掩盖 (options-maxbytelength-compared-before-object-creation)。
+		skipPreProto := false
+		if bfn, isBuiltin := fn.(*object.BuiltinFunction); isBuiltin && bfn.ResolvesNewTargetProto {
+			skipPreProto = true
 		}
-		// GetPrototypeFromConstructor 的 Get(newTarget, "prototype") 若其
-		// getter 抛出 (get-prototype-from-constructor-throws 族), 须在调用
-		// 构造器前把该异常原样抛出 —— 否则会被构造器的其它错误掩盖。
-		if thrown := callbackThrown(); thrown != nil {
-			return throwFromCtor(thrown)
+		if !skipPreProto {
+			if proto, found := newTarget.GetProperty("prototype"); found && proto != nil {
+				obj.Proto = proto
+			}
+			// GetPrototypeFromConstructor 的 Get(newTarget, "prototype") 若其
+			// getter 抛出 (get-prototype-from-constructor-throws 族), 须在调用
+			// 构造器前把该异常原样抛出 —— 否则会被构造器的其它错误掩盖。
+			if thrown := callbackThrown(); thrown != nil {
+				return throwFromCtor(thrown)
+			}
 		}
 
 		// 2) 以新对象为 this 调用构造器

@@ -97,6 +97,32 @@ func (s *funcSymStore) DefineOwnSymbolProperty(sym *Symbol, desc PropertyDescrip
 // SymbolKeys 按插入顺序返回自身 Symbol 键。
 func (s *funcSymStore) SymbolKeys() []*Symbol { return s.order }
 
+// DeleteSymbolProperty 实现函数类 (Closure/BuiltinFunction/BuiltinMethod) 的
+// Symbol 键删除 (OrdinaryDelete 语义): 不存在 → true; 不可配置 → false;
+// 可配置 → 移除并 true。此前函数类未实现该接口, VM 的 delete 分支对
+// `delete ArrayBuffer[Symbol.species]` 直接返回 true 却不删除, 导致
+// verifyConfigurable 的 isConfigurable 判失败。
+func (s *funcSymStore) DeleteSymbolProperty(sym *Symbol) bool {
+	if s.props == nil {
+		return true
+	}
+	d, ok := s.props[sym.ID]
+	if !ok {
+		return true
+	}
+	if !d.Configurable {
+		return false
+	}
+	delete(s.props, sym.ID)
+	for i, k := range s.order {
+		if k == sym || (k != nil && k.ID == sym.ID) {
+			s.order = append(s.order[:i], s.order[i+1:]...)
+			break
+		}
+	}
+	return true
+}
+
 // LookupSymbolPropertyDescriptorChain 沿原型链查找 Symbol 键属性描述符,
 // 同时支持 *Object (SymbolProperties) 与实现 SymbolPropertyStore 的非 *Object
 // 类型 (数组 / 类型化数组)。与 LookupSymbolPropertyDescriptor 的差别: 后者

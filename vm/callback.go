@@ -298,6 +298,20 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 				if f := vm.currentFrame(); f != nil {
 					f.This = errObj
 				}
+			} else if ab, isAB := result.(*object.ArrayBuffer); isAB {
+				// class D extends ArrayBuffer/SharedArrayBuffer: super(...)
+				// 返回内建 ArrayBuffer 实例; 规范里它就是派生构造器的 this,
+				// [[Prototype]] 取派生类 prototype (c tor 已按 new.target 设置,
+				// 此处再兜底覆盖)。否则派生实例只是普通对象, byteLength 等
+				// 内建访问器的接收者校验全部失败。
+				if nt, ok := vm.pendingNewTarget.(*object.Closure); ok {
+					if pv, found := nt.GetProperty("prototype"); found && pv != nil {
+						ab.Proto = pv
+					}
+				}
+				if f := vm.currentFrame(); f != nil {
+					f.This = ab
+				}
 			} else if o, isObj := result.(*object.Object); isObj {
 				// class D extends Iterator (及一切返回普通对象的内建基类):
 				// super() 走 [[Construct]], 返回的普通对象按

@@ -2,6 +2,7 @@ package stdlib
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/14752222/Gox/object"
 	"github.com/14752222/Gox/runtime"
@@ -64,14 +65,14 @@ func taGlobalNames() []string {
 
 // linkTypedArrayProtos 把家族各构造器的 .prototype 链回 %Object.prototype%
 // (SetupGlobals 末尾 linkBuiltinPrototypes 对惰性根跳过部分的补做)。
-// 名单与 linkBuiltinPrototypes 保持一致: ArrayBuffer / DataView + 十种具体
-// 构造器 (%TypedArray% 与 SharedArrayBuffer 不在原名单，行为不变)。
+// SharedArrayBuffer.prototype 是独立原型对象 (不继承 ArrayBuffer.prototype),
+// 与 ArrayBuffer / DataView / 十种具体构造器同列入链。
 func linkTypedArrayProtos(env *runtime.Environment, reg *object.RealmRegistry) {
 	objProto := realmObjProto(reg)
 	if objProto == nil {
 		return
 	}
-	names := []string{"ArrayBuffer", "DataView"}
+	names := []string{"ArrayBuffer", "SharedArrayBuffer", "DataView"}
 	for _, k := range object.TAKindList() {
 		names = append(names, k.Name)
 	}
@@ -89,148 +90,134 @@ func linkTypedArrayProtos(env *runtime.Environment, reg *object.RealmRegistry) {
 // buildTypedArrayGlobals 构造 TypedArray 家族并 Declare 到全局
 // (惰性工厂主体，原 setupTypedArrays 装配体)。
 func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry) {
-	// ----- ArrayBuffer -----
-	abFn := object.NewBuiltin("ArrayBuffer", func(args ...object.Value) object.Value {
-		n := 0
-		if len(args) > 0 {
-			f := toFloat(args[0])
-			if f < 0 || f != float64(int(f)) {
-				return object.NewRangeError("ArrayBuffer: invalid length")
-			}
-			n = int(f)
-		}
-		// ES2024: new ArrayBuffer(n, {maxByteLength}) → resizable
-		max := -1
-		if len(args) > 1 && !isUndefinedValue(args[1]) {
-			if mv, ok := args[1].GetProperty("maxByteLength"); ok && !isUndefinedValue(mv) {
-				f := toFloat(mv)
-				if f < 0 || f != float64(int(f)) || int(f) < n {
-					return object.NewRangeError("ArrayBuffer: invalid maxByteLength")
-				}
-				max = int(f)
-			}
-		}
-		if max >= 0 {
-			return object.NewResizableArrayBuffer(n, max)
-		}
-		return object.NewArrayBuffer(n)
-	})
-	// ArrayBuffer.prototype: 让 ArrayBuffer.prototype.resize / .slice 及
-	// 访问器 (byteLength/resizable/maxByteLength/detached) 可被反射访问。
+	// ----- ArrayBuffer / SharedArrayBuffer -----
+	// 两者原型是独立的规范对象 (SharedArrayBuffer.prototype 不继承
+	// ArrayBuffer.prototype), 均链回 %Object.prototype%。
 	abProto := object.NewObject()
-	abThis := func(this object.Value) (*object.ArrayBuffer, *object.Error) {
-		buf, ok := this.(*object.ArrayBuffer)
-		if !ok {
-			return nil, object.NewTypeError("ArrayBuffer.prototype method: receiver must be an ArrayBuffer")
+	sabProto := object.NewObject()
+	abFn := object.NewBuiltin("ArrayBuffer", func(args ...object.Value) object.Value {
+		n, maxLen, proto, errv := arrayBufferCtorArgs(args, "ArrayBuffer", abProto)
+		if errv != nil {
+			return errv
 		}
-		return buf, nil
-	}
-	abProto.SetBuiltinProperty("resize", object.NewBuiltinMethod("resize", func(this object.Value, args ...object.Value) object.Value {
-		buf, err := abThis(this)
-		if err != nil {
-			return err
-		}
-		return buf.Resize(argOrV(args, 0))
-	}))
-	abProto.SetBuiltinProperty("transfer", object.NewBuiltinMethod("transfer", func(this object.Value, args ...object.Value) object.Value {
-		buf, err := abThis(this)
-		if err != nil {
-			return err
-		}
-		nb, aerr := buf.Transfer(argOrV(args, 0), false)
-		if aerr != nil {
-			return aerr
-		}
-		return nb
-	}))
-	abProto.SetBuiltinProperty("transferToFixedLength", object.NewBuiltinMethod("transferToFixedLength", func(this object.Value, args ...object.Value) object.Value {
-		buf, err := abThis(this)
-		if err != nil {
-			return err
-		}
-		nb, aerr := buf.Transfer(argOrV(args, 0), true)
-		if aerr != nil {
-			return aerr
-		}
-		return nb
-	}))
-	abProto.SetBuiltinProperty("slice", object.NewBuiltinMethod("slice", func(this object.Value, args ...object.Value) object.Value {
-		buf, err := abThis(this)
-		if err != nil {
-			return err
-		}
-		m, _ := buf.GetProperty("slice")
-		return object.CallFunction(m, buf, args...)
-	}))
-	// ES2026 immutable ArrayBuffer: transferToImmutable / sliceToImmutable。
-	// 结果 buffer 标记 Immutable (Resize/Transfer/元素写/DataView set 全抛
-	// TypeError), 挂载见 object/typedarray.go 的 GetProperty 分派。
-	abProto.SetBuiltinProperty("transferToImmutable", object.NewBuiltinMethod("transferToImmutable", func(this object.Value, args ...object.Value) object.Value {
-		buf, err := abThis(this)
-		if err != nil {
-			return err
-		}
-		m, _ := buf.GetProperty("transferToImmutable")
-		return object.CallFunction(m, buf, args...)
-	}))
-	abProto.SetBuiltinProperty("sliceToImmutable", object.NewBuiltinMethod("sliceToImmutable", func(this object.Value, args ...object.Value) object.Value {
-		buf, err := abThis(this)
-		if err != nil {
-			return err
-		}
-		m, _ := buf.GetProperty("sliceToImmutable")
-		return object.CallFunction(m, buf, args...)
-	}))
-	// 规范: ArrayBuffer.isView(arg) —— arg 是 TypedArray / DataView 时 true。
-	abFn.SetProperty("isView", func() object.Value {
-		b := object.NewBuiltin("isView", func(args ...object.Value) object.Value {
-			if len(args) == 0 {
-				return object.FalseSingleton
+		return &object.ArrayBuffer{Data: make([]byte, n), MaxByteLength: maxLen, Proto: proto}
+	})
+	abFn.RequiresNew = true
+	abFn.ResolvesNewTargetProto = true
+	speciesGetter := func() object.Value {
+		return object.NewBuiltinMethod("get [Symbol.species]", func(this object.Value, args ...object.Value) object.Value {
+			if this == nil {
+				return object.UndefinedSingleton
 			}
-			switch args[0].(type) {
-			case *object.TypedArray, *object.DataView:
-				return object.TrueSingleton
-			}
-			return object.FalseSingleton
+			return this
 		})
-		b.SetFunctionLength(1)
-		return b
-	}())
-	abProto.DefineAccessor("byteLength", object.NewBuiltinMethod("get byteLength", func(this object.Value, args ...object.Value) object.Value {
-		buf, err := abThis(this)
-		if err != nil {
-			return err
+	}
+	object.SetWellKnownSymbolAccessor(abFn, object.GetGlobalSymbol("Symbol.species"), speciesGetter())
+	abAcc := func(name string, get func(b *object.ArrayBuffer) object.Value) object.Value {
+		return object.NewBuiltinMethod("get "+name, func(this object.Value, args ...object.Value) object.Value {
+			b, errv := abReceiver(this, false, "ArrayBuffer.prototype."+name)
+			if errv != nil {
+				return errv
+			}
+			return get(b)
+		})
+	}
+	abProto.DefineBuiltinAccessor("byteLength", abAcc("byteLength", func(b *object.ArrayBuffer) object.Value {
+		if b.Detach {
+			return object.NewInt(0)
 		}
-		v, _ := buf.GetProperty("byteLength")
-		return v
+		return object.NewInt(int64(len(b.Data)))
 	}), nil)
-	abProto.DefineAccessor("resizable", object.NewBuiltinMethod("get resizable", func(this object.Value, args ...object.Value) object.Value {
-		buf, err := abThis(this)
-		if err != nil {
-			return err
+	abProto.DefineBuiltinAccessor("resizable", abAcc("resizable", func(b *object.ArrayBuffer) object.Value {
+		return object.NewBoolean(b.MaxByteLength >= 0)
+	}), nil)
+	abProto.DefineBuiltinAccessor("maxByteLength", abAcc("maxByteLength", func(b *object.ArrayBuffer) object.Value {
+		if b.Detach {
+			return object.NewInt(0)
 		}
-		v, _ := buf.GetProperty("resizable")
-		return v
-	}), nil)
-	abProto.DefineAccessor("maxByteLength", object.NewBuiltinMethod("get maxByteLength", func(this object.Value, args ...object.Value) object.Value {
-		buf, err := abThis(this)
-		if err != nil {
-			return err
+		if b.MaxByteLength >= 0 {
+			return object.NewInt(int64(b.MaxByteLength))
 		}
-		v, _ := buf.GetProperty("maxByteLength")
-		return v
+		return object.NewInt(int64(len(b.Data)))
 	}), nil)
-	abProto.DefineAccessor("detached", object.NewBuiltinMethod("get detached", func(this object.Value, args ...object.Value) object.Value {
-		buf, err := abThis(this)
-		if err != nil {
-			return err
+	abProto.DefineBuiltinAccessor("detached", abAcc("detached", func(b *object.ArrayBuffer) object.Value {
+		return object.NewBoolean(b.Detach)
+	}), nil)
+	abProto.DefineBuiltinAccessor("immutable", abAcc("immutable", func(b *object.ArrayBuffer) object.Value {
+		return object.NewBoolean(b.Immutable)
+	}), nil)
+	resizeMethod := object.NewBuiltinMethod("resize", func(this object.Value, args ...object.Value) object.Value {
+		b, errv := abReceiver(this, false, "ArrayBuffer.prototype.resize")
+		if errv != nil {
+			return errv
 		}
-		v, _ := buf.GetProperty("detached")
-		return v
-	}), nil)
-	// ArrayBuffer.prototype.constructor 回引 (规范 25.1.5.2): 此前缺失,
-	// ArrayBuffer/prototype/constructor.js 断言 === ArrayBuffer 失败
-	// (B8 rm4Zcc)。
+		return b.Resize(argOrV(args, 0))
+	})
+	resizeMethod.SetFunctionLength(1)
+	abProto.SetBuiltinProperty("resize", resizeMethod)
+	transferMethod := object.NewBuiltinMethod("transfer", func(this object.Value, args ...object.Value) object.Value {
+		b, errv := abReceiver(this, false, "ArrayBuffer.prototype.transfer")
+		if errv != nil {
+			return errv
+		}
+		nb, aerr := b.Transfer(argOrV(args, 0), false, false)
+		if aerr != nil {
+			return aerr
+		}
+		return nb
+	})
+	transferMethod.SetFunctionLength(0)
+	abProto.SetBuiltinProperty("transfer", transferMethod)
+	transferFixedMethod := object.NewBuiltinMethod("transferToFixedLength", func(this object.Value, args ...object.Value) object.Value {
+		b, errv := abReceiver(this, false, "ArrayBuffer.prototype.transferToFixedLength")
+		if errv != nil {
+			return errv
+		}
+		nb, aerr := b.Transfer(argOrV(args, 0), true, false)
+		if aerr != nil {
+			return aerr
+		}
+		return nb
+	})
+	transferFixedMethod.SetFunctionLength(0)
+	abProto.SetBuiltinProperty("transferToFixedLength", transferFixedMethod)
+	// ES2026 immutable ArrayBuffer: transferToImmutable / sliceToImmutable。
+	transferImmMethod := object.NewBuiltinMethod("transferToImmutable", func(this object.Value, args ...object.Value) object.Value {
+		b, errv := abReceiver(this, false, "ArrayBuffer.prototype.transferToImmutable")
+		if errv != nil {
+			return errv
+		}
+		nb, aerr := b.Transfer(argOrV(args, 0), false, true)
+		if aerr != nil {
+			return aerr
+		}
+		return nb
+	})
+	transferImmMethod.SetFunctionLength(0)
+	abProto.SetBuiltinProperty("transferToImmutable", transferImmMethod)
+	sliceMethod := object.NewBuiltinMethod("slice", func(this object.Value, args ...object.Value) object.Value {
+		return arrayBufferSlice(this, args, false, false, abFn, abProto)
+	})
+	sliceMethod.SetFunctionLength(2)
+	abProto.SetBuiltinProperty("slice", sliceMethod)
+	sliceImmMethod := object.NewBuiltinMethod("sliceToImmutable", func(this object.Value, args ...object.Value) object.Value {
+		return arrayBufferSlice(this, args, false, true, nil, abProto)
+	})
+	sliceImmMethod.SetFunctionLength(2)
+	abProto.SetBuiltinProperty("sliceToImmutable", sliceImmMethod)
+	// 规范: ArrayBuffer.isView(arg) —— arg 是 TypedArray / DataView (含派生类
+	// 实例) 时 true。
+	isViewFn := object.NewBuiltin("isView", func(args ...object.Value) object.Value {
+		if len(args) > 0 && arrayBufferIsView(args[0]) {
+			return object.TrueSingleton
+		}
+		return object.FalseSingleton
+	})
+	isViewFn.SetFunctionLength(1)
+	abFn.SetProperty("isView", isViewFn)
+	// Symbol.toStringTag: { writable:false, enumerable:false, configurable:true }
+	abProto.SetBuiltinSymbolProperty(object.GetGlobalSymbol("Symbol.toStringTag"), object.NewString("ArrayBuffer"))
+	// ArrayBuffer.prototype.constructor 回引 (规范 25.1.5.2)。
 	abProto.SetBuiltinProperty("constructor", abFn)
 	setCtorPrototype(abFn, abProto)
 	env.Declare("ArrayBuffer", abFn, false)
@@ -238,17 +225,71 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 	// 同构实现 (共享语义无从观测, 视图/拷贝逻辑与 ArrayBuffer 完全一致),
 	// 使 features:[SharedArrayBuffer] 的用例可运行而非 ReferenceError。
 	sabFn := object.NewBuiltin("SharedArrayBuffer", func(args ...object.Value) object.Value {
-		n := 0
-		if len(args) > 0 {
-			f := toFloat(args[0])
-			if f < 0 || f != float64(int(f)) {
-				return object.NewRangeError("SharedArrayBuffer: invalid length")
-			}
-			n = int(f)
+		n, maxLen, proto, errv := arrayBufferCtorArgs(args, "SharedArrayBuffer", sabProto)
+		if errv != nil {
+			return errv
 		}
-		return object.NewSharedArrayBuffer(n)
+		return &object.ArrayBuffer{Data: make([]byte, n), MaxByteLength: maxLen, Shared: true, Proto: proto}
 	})
-	setCtorPrototype(sabFn, abProto)
+	sabFn.RequiresNew = true
+	sabFn.ResolvesNewTargetProto = true
+	object.SetWellKnownSymbolAccessor(sabFn, object.GetGlobalSymbol("Symbol.species"), speciesGetter())
+	sabAcc := func(name string, get func(b *object.ArrayBuffer) object.Value) object.Value {
+		return object.NewBuiltinMethod("get "+name, func(this object.Value, args ...object.Value) object.Value {
+			b, errv := abReceiver(this, true, "SharedArrayBuffer.prototype."+name)
+			if errv != nil {
+				return errv
+			}
+			return get(b)
+		})
+	}
+	sabProto.DefineBuiltinAccessor("byteLength", sabAcc("byteLength", func(b *object.ArrayBuffer) object.Value {
+		return object.NewInt(int64(len(b.Data)))
+	}), nil)
+	sabProto.DefineBuiltinAccessor("maxByteLength", sabAcc("maxByteLength", func(b *object.ArrayBuffer) object.Value {
+		if b.MaxByteLength >= 0 {
+			return object.NewInt(int64(b.MaxByteLength))
+		}
+		return object.NewInt(int64(len(b.Data)))
+	}), nil)
+	sabProto.DefineBuiltinAccessor("growable", sabAcc("growable", func(b *object.ArrayBuffer) object.Value {
+		return object.NewBoolean(b.MaxByteLength >= 0)
+	}), nil)
+	growMethod := object.NewBuiltinMethod("grow", func(this object.Value, args ...object.Value) object.Value {
+		b, errv := abReceiver(this, true, "SharedArrayBuffer.prototype.grow")
+		if errv != nil {
+			return errv
+		}
+		if b.MaxByteLength < 0 {
+			return object.NewTypeError("SharedArrayBuffer.prototype.grow: buffer is not growable")
+		}
+		f, aerr := object.ToIntegerOrInfinity(argOrV(args, 0))
+		if aerr != nil {
+			return aerr
+		}
+		if f < 0 || math.IsInf(f, 0) || f > float64(b.MaxByteLength) {
+			return object.NewRangeError("SharedArrayBuffer.prototype.grow: invalid new length")
+		}
+		n := int(f)
+		if n > len(b.Data) {
+			nd := make([]byte, n)
+			copy(nd, b.Data)
+			b.Data = nd
+		}
+		return object.UndefinedSingleton
+	})
+	growMethod.SetFunctionLength(1)
+	sabProto.SetBuiltinProperty("grow", growMethod)
+	sabSlice := object.NewBuiltinMethod("slice", func(this object.Value, args ...object.Value) object.Value {
+		return arrayBufferSlice(this, args, true, false, sabFn, sabProto)
+	})
+	sabSlice.SetFunctionLength(2)
+	sabProto.SetBuiltinProperty("slice", sabSlice)
+	sabProto.SetBuiltinProperty("constructor", sabFn)
+	sabProto.SetBuiltinSymbolProperty(object.GetGlobalSymbol("Symbol.toStringTag"), object.NewString("SharedArrayBuffer"))
+	setCtorPrototype(sabFn, sabProto)
+	setRealmArrayBufferProto(reg, abProto)
+	setRealmSharedArrayBufferProto(reg, sabProto)
 	env.Declare("SharedArrayBuffer", sabFn, false)
 
 	// ----- 十种 TypedArray 构造器 -----
@@ -648,6 +689,244 @@ func argOrV(args []object.Value, i int) object.Value {
 		return args[i]
 	}
 	return object.UndefinedSingleton
+}
+
+// abReceiver 校验 ArrayBuffer / SharedArrayBuffer 内建方法接收者:
+// 必须是目标种类 (Shared 标记一致) 的 *object.ArrayBuffer, 否则 TypeError。
+func abReceiver(this object.Value, shared bool, method string) (*object.ArrayBuffer, object.Value) {
+	b, ok := this.(*object.ArrayBuffer)
+	if !ok || b.Shared != shared {
+		if shared {
+			return nil, object.NewTypeError("%s: receiver must be a SharedArrayBuffer", method)
+		}
+		return nil, object.NewTypeError("%s: receiver must be an ArrayBuffer", method)
+	}
+	return b, nil
+}
+
+// arrayBufferCtorArgs 实现 ArrayBuffer/SharedArrayBuffer 构造器公共参数处理
+// (规范顺序):
+//
+//	NewTarget 检查 → ToIndex(length)
+//	→ GetArrayBufferMaxByteLengthOption(options) (仅对象取 maxByteLength)
+//	→ byteLength > maxByteLength → RangeError (先于对象创建)
+//	→ OrdinaryCreateFromConstructor(newTarget) (读 prototype, 可抛错)
+//	→ 分配上限检查 (RangeError, 先于 make 防 panic/OOM)
+func arrayBufferCtorArgs(args []object.Value, ctorName string, defaultProto object.Value) (int, int, object.Value, object.Value) {
+	if !object.IsConstructCall() {
+		return 0, 0, nil, object.NewTypeError("%s constructor requires 'new'", ctorName)
+	}
+	n, errv := object.ToIndexValue(argOrV(args, 0))
+	if errv != nil {
+		return 0, 0, nil, throwFromCtor(errv)
+	}
+	maxLen := int64(-1)
+	if len(args) > 1 && isObjectLikeValue(args[1]) {
+		mv, found := args[1].GetProperty("maxByteLength")
+		if thr := callbackThrown(); thr != nil {
+			return 0, 0, nil, throwFromCtor(thr)
+		}
+		if found && !isUndefinedValue(mv) {
+			mvIdx, errv2 := object.ToIndexValue(mv)
+			if errv2 != nil {
+				return 0, 0, nil, throwFromCtor(errv2)
+			}
+			maxLen = mvIdx
+		}
+	}
+	if maxLen >= 0 && n > maxLen {
+		return 0, 0, nil, object.NewRangeError("%s: byteLength exceeds maxByteLength", ctorName)
+	}
+	proto, perr := errorNewTargetProto(object.PendingConstructTarget(), ctorName, defaultProto)
+	if perr != nil {
+		return 0, 0, nil, throwFromCtor(perr)
+	}
+	if n > int64(object.MaxArrayBufferAllocBytes) || maxLen > int64(object.MaxArrayBufferAllocBytes) {
+		return 0, 0, nil, object.NewRangeError("%s: allocation size exceeds implementation limit", ctorName)
+	}
+	return int(n), int(maxLen), proto, nil
+}
+
+// arrayBufferIsView 实现 ArrayBuffer.isView: TypedArray / DataView 实例以及
+// 其派生类实例 (派生类实例在 Gox 中可能是原型链上挂着 DataView.prototype
+// 的普通对象) 返回 true。
+func arrayBufferIsView(v object.Value) bool {
+	switch v.(type) {
+	case *object.TypedArray, *object.DataView:
+		return true
+	}
+	o, ok := v.(*object.Object)
+	if !ok {
+		return false
+	}
+	dvProto := object.GetDataViewProto()
+	if dvProto == nil {
+		return false
+	}
+	for p := o.Proto; p != nil && p != object.NullSingleton; {
+		if p == dvProto {
+			return true
+		}
+		po, isObj := p.(*object.Object)
+		if !isObj {
+			break
+		}
+		p = po.Proto
+	}
+	return false
+}
+
+// resolveSliceIndex 实现 ResolveBounds 的单侧索引解析:
+// ToIntegerOrInfinity(v) (undefined 且为 end 时取 length);
+// -∞→0; 负数 → max(length + rel, 0); 其余 → min(rel, length)。
+func resolveSliceIndex(v object.Value, length int, isEnd bool) (int, object.Value) {
+	var rel float64
+	if isEnd && isUndefinedValue(v) {
+		rel = float64(length)
+	} else {
+		f, errv := object.ToIntegerOrInfinity(v)
+		if errv != nil {
+			return 0, errv
+		}
+		rel = f
+	}
+	if math.IsInf(rel, -1) {
+		return 0, nil
+	}
+	if rel < 0 {
+		r := float64(length) + rel
+		if r <= 0 {
+			return 0, nil
+		}
+		return int(math.Trunc(r)), nil
+	}
+	if rel >= float64(length) {
+		return length, nil
+	}
+	return int(math.Trunc(rel)), nil
+}
+
+// speciesConstructorOrDefault 实现 SpeciesConstructor(O, defaultCtor):
+// Get(O, "constructor") → undefined 用默认值; 非对象 TypeError;
+// Get(C, @@species) → null/undefined 用默认值; 不可构造 TypeError。
+// 返回 (ctor, errVal); errVal 非 nil 时调用方须以异常返回。
+func speciesConstructorOrDefault(o object.Value, defaultCtor object.Value) (object.Value, object.Value) {
+	ctorVal, found := o.GetProperty("constructor")
+	if thr := callbackThrown(); thr != nil {
+		return nil, thr
+	}
+	if !found || ctorVal == nil || isUndefinedValue(ctorVal) {
+		return defaultCtor, nil
+	}
+	if !isObjectLikeValue(ctorVal) {
+		return nil, object.NewTypeError("SpeciesConstructor: constructor is not an object")
+	}
+	sym := object.GetGlobalSymbol("Symbol.species")
+	var species object.Value
+	if desc, ok := object.LookupSymbolPropertyDescriptorChain(ctorVal, sym); ok {
+		if acc, isAcc := desc.Value.(*object.Accessor); isAcc {
+			if acc.Getter != nil && object.IsCallable(acc.Getter) {
+				species = object.CallFunction(acc.Getter, ctorVal)
+				if thr := callbackThrown(); thr != nil {
+					return nil, thr
+				}
+			} else {
+				species = object.UndefinedSingleton
+			}
+		} else {
+			species = desc.Value
+		}
+	}
+	if species == nil || isUndefinedValue(species) || isNullValue(species) {
+		return defaultCtor, nil
+	}
+	if !object.IsConstructor(species) {
+		return nil, object.NewTypeError("SpeciesConstructor: species is not a constructor")
+	}
+	return species, nil
+}
+
+// arrayBufferSlice 实现 ArrayBuffer.prototype.slice / SharedArrayBuffer.prototype.slice
+// (immutable=false, 走 SpeciesConstructor) 与 ArrayBuffer.prototype.sliceToImmutable
+// (immutable=true, 规范固定以 %ArrayBuffer% 分配不可变 buffer, 不经 species)。
+func arrayBufferSlice(this object.Value, args []object.Value, shared, immutable bool, defaultCtor, defaultProto object.Value) object.Value {
+	method := "ArrayBuffer.prototype.slice"
+	if shared {
+		method = "SharedArrayBuffer.prototype.slice"
+	} else if immutable {
+		method = "ArrayBuffer.prototype.sliceToImmutable"
+	}
+	buf, errv := abReceiver(this, shared, method)
+	if errv != nil {
+		return errv
+	}
+	if buf.Detach {
+		return object.NewTypeError("%s: buffer is detached", method)
+	}
+	length := len(buf.Data)
+	first, errv := resolveSliceIndex(argOrV(args, 0), length, false)
+	if errv != nil {
+		return errv
+	}
+	final, errv := resolveSliceIndex(argOrV(args, 1), length, true)
+	if errv != nil {
+		return errv
+	}
+	newLen := final - first
+	if newLen < 0 {
+		newLen = 0
+	}
+	var nb *object.ArrayBuffer
+	if immutable {
+		// sliceToImmutable: 规范步骤 (ResolveBounds 之后) 先复查分离, 再查
+		// 源是否缩到 final 以下 (RangeError), 最后分配不可变 buffer。
+		if buf.Detach {
+			return object.NewTypeError("%s: buffer became detached", method)
+		}
+		if len(buf.Data) < final {
+			return object.NewRangeError("%s: buffer shrank below resolved end", method)
+		}
+		nb = &object.ArrayBuffer{
+			Data:          make([]byte, newLen),
+			MaxByteLength: -1,
+			Immutable:     true,
+			Proto:         defaultProto,
+		}
+		copy(nb.Data, buf.Data[first:first+newLen])
+		return nb
+	}
+	ctor, cerr := speciesConstructorOrDefault(buf, defaultCtor)
+	if cerr != nil {
+		return throwFromCtor(cerr)
+	}
+	newVal := object.ConstructFunction(ctor, object.NewInt(int64(newLen)))
+	if thr := callbackThrown(); thr != nil {
+		return throwFromCtor(thr)
+	}
+	nb, ok := newVal.(*object.ArrayBuffer)
+	if !ok || nb.Shared != shared {
+		return object.NewTypeError("%s: species constructor did not return an ArrayBuffer", method)
+	}
+	if nb.Immutable {
+		return object.NewTypeError("%s: species constructor returned an immutable ArrayBuffer", method)
+	}
+	if nb == buf {
+		return object.NewTypeError("%s: species constructor returned the same ArrayBuffer", method)
+	}
+	if nb.Detach {
+		return object.NewTypeError("%s: species constructor returned a detached ArrayBuffer", method)
+	}
+	if len(nb.Data) < newLen {
+		return object.NewTypeError("%s: species constructor returned a too-small ArrayBuffer", method)
+	}
+	if buf.Detach {
+		return object.NewTypeError("%s: buffer became detached", method)
+	}
+	if len(buf.Data) < final {
+		return object.NewRangeError("%s: buffer shrank below resolved end", method)
+	}
+	copy(nb.Data[:newLen], buf.Data[first:first+newLen])
+	return nb
 }
 
 // constructTypedArray 实现 new XxxArray(...) 的分支逻辑。

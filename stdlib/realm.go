@@ -368,3 +368,19 @@ func realmDirect(reg *object.RealmRegistry, fromReg func(*object.RealmRegistry) 
 	}
 	return pkg()
 }
+
+func setRealmArrayBufferProto(reg *object.RealmRegistry, p object.Value) {
+	if reg != nil {
+		reg.SetArrayBufferProto(p)
+		return
+	}
+	object.SetArrayBufferProto(p)
+}
+
+func setRealmSharedArrayBufferProto(reg *object.RealmRegistry, p object.Value) {
+	if reg != nil {
+		reg.SetSharedArrayBufferProto(p)
+		return
+	}
+	object.SetSharedArrayBufferProto(p)
+}

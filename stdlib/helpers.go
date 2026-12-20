@@ -97,11 +97,28 @@ func stringToNumber(s string) float64 {
 	case "-Infinity":
 		return math.Inf(-1)
 	}
-	// 十六进制整数字面量: 0x1F -> 31
-	if len(t) > 2 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X') {
-		if v, err := strconv.ParseInt(t[2:], 16, 64); err == nil {
-			return float64(v)
+	// 非十进制整数字面量: 0x 十六进制 / 0b 二进制 / 0o 八进制
+	if len(t) > 2 && t[0] == '0' {
+		switch t[1] {
+		case 'x', 'X':
+			if v, err := strconv.ParseInt(t[2:], 16, 64); err == nil {
+				return float64(v)
+			}
+			return math.NaN()
+		case 'b', 'B':
+			if v, err := strconv.ParseInt(t[2:], 2, 64); err == nil {
+				return float64(v)
+			}
+			return math.NaN()
+		case 'o', 'O':
+			if v, err := strconv.ParseInt(t[2:], 8, 64); err == nil {
+				return float64(v)
+			}
+			return math.NaN()
 		}
+	}
+	// ECMAScript StringNumericLiteral 不接受数字分隔符 `_`, 拒绝。
+	if strings.IndexByte(t, '_') >= 0 {
 		return math.NaN()
 	}
 	// 拒绝 Go 特有的 inf/nan 拼写 (ECMAScript 不识别)
@@ -129,11 +146,18 @@ func startsWithInfOrNaN(t string) bool {
 	return c == 'i' || c == 'I' || c == 'n' || c == 'N'
 }
 
-// trimJSSpace 去除 ECMAScript 定义的空白字符 (StrWhiteSpace)。
-// 比 strings.TrimSpace 更严格: 只处理 JS 认可的空白，避免把
-// Unicode 空白 (如 U+00A0) 也吃掉。
+// trimJSSpace 去除 ECMAScript 定义的空白字符 (StrWhiteSpace + LineTerminator):
+// \t \n \v \f \r 空格 U+00A0 U+1680 U+2000..U+200A U+2028 U+2029 U+202F
+// U+205F U+3000 U+FEFF。
 func trimJSSpace(s string) string {
-	return strings.Trim(s, "\t\n\v\f\r \u00a0\ufeff")
+	return strings.TrimFunc(s, func(r rune) bool {
+		switch r {
+		case '\t', '\n', '\v', '\f', '\r', ' ', 0x00A0, 0x1680,
+			0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF:
+			return true
+		}
+		return r >= 0x2000 && r <= 0x200A
+	})
 }
 
 // toInt 将任意 object.Value 转换为 int64。

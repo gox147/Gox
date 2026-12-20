@@ -11,9 +11,31 @@ import (
 // 内建构造器直接调用; 闭包先以 fn.prototype 为原型建 this, 返回对象则用之。
 func (vm *VM) constructValue(fn object.Value, args []object.Value) (object.Value, error) {
 	if b, ok := fn.(*object.BuiltinFunction); ok {
+		// 与 OP_NEW 内建分支同口径: 置位构造调用窗口与 new.target, 供
+		// RequiresNew 构造器 (ArrayBuffer/SharedArrayBuffer 等) 判定
+		// IsConstructCall()/PendingConstructTarget(); 返回 *Error 时按
+		// 抛出信号转成 error (回调桥据此设置异常, 如 species 构造失败)。
+		prevTarget := object.PendingConstructTarget()
+		if b.RequiresNew {
+			object.EnterConstructCall()
+			object.SetPendingConstructTarget(fn)
+		} else {
+			object.SetPendingConstructTarget(nil)
+		}
 		r := b.Fn(args...)
+		if b.RequiresNew {
+			object.LeaveConstructCall()
+		}
+		object.SetPendingConstructTarget(prevTarget)
 		if r == nil {
 			return object.UndefinedSingleton, nil
+		}
+		if errObj, isErr := r.(*object.Error); isErr && (!b.ReturnIsValue || errObj.ForceThrow) {
+			var thrownVal object.Value = errObj
+			if errObj.Original != nil {
+				thrownVal = errObj.Original
+			}
+			return nil, &ThrowError{Value: thrownVal}
 		}
 		return r, nil
 	}
