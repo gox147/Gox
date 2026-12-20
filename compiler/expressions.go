@@ -1493,6 +1493,18 @@ func (c *Compiler) compileCallExpression(node *ast.CallExpression) error {
 			keyIdx := c.constants.AddConstant(object.NewString(propName))
 			c.emitter.Emit(bytecode.OP_GET_PROP, keyIdx) // [fn]
 			c.emitter.EmitNoOperand(bytecode.OP_THIS)    // [fn, this]
+			// super.method(...args): 与普通方法调用 / 计算成员调用同形,
+			// spread 实参必须收进数组走 OP_CALL_METHOD_SPREAD。此前该分支
+			// 逐个 compileExpression, SpreadElement 落到 default 报
+			// "unsupported expression type: *ast.SpreadElement", 使所有
+			// super.size(...rest) / super.has(...rest) 一族用例整族失败。
+			if hasSpreadArgs(node.Arguments) {
+				if err := c.compileArgumentsArray(node.Arguments); err != nil {
+					return err
+				} // [fn, this, argsArray]
+				c.emitter.EmitNoOperand(bytecode.OP_CALL_METHOD_SPREAD)
+				return nil
+			}
 			for _, arg := range node.Arguments {
 				if err := c.compileExpression(arg); err != nil {
 					return err

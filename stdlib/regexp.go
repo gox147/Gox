@@ -573,46 +573,10 @@ func setupRegExpProto(regexpCtor object.Value) *object.Object {
 		return object.NewArray(out)
 	}))
 
-	// [Symbol.matchAll](string): %RegExp.prototype%[@@matchAll] ——
-	// 返回 %RegExp String Iterator%。规范要点:
-	//   - 非全局正则直接 TypeError（matchAll-requires-global 族）;
-	//   - 先 Set(rx,"lastIndex",0,true)，之后每轮 RegExpExec 推进;
-	//   - 迭代器 next() 每次 yield 一个 exec 结果数组。
-	// 此前引擎没有这个方法，String.prototype.matchAll 派发落空后走
-	// 字符串侧数组快路径，返回的不是迭代器（named-groups matchall 族
-	// 的 compareIterator 断言因此失败）。
+	// [Symbol.matchAll](string): 规范 sec-regexp.prototype-%symbol.matchall%
+	// 的完整实现，抽到 regExpSymbolMatchAll 与 @@split 同形。
 	p.SetBuiltinProperty(object.NewSymbol("Symbol.matchAll").Inspect(), object.NewBuiltinMethod("[Symbol.matchAll]", func(this object.Value, args ...object.Value) object.Value {
-		if this == nil || !object.IsObjectValue(this) {
-			return object.NewTypeError("RegExp.prototype method called on incompatible receiver")
-		}
-		rx := this
-		input := ""
-		if len(args) > 0 {
-			input = toStr(args[0])
-		}
-		// 规范: global = ToBoolean(Get(rx, "global")) —— 属性读而非内部槽,
-		// 覆写 global 的 getter 抛错要原样传播 (species-regexp-get-global-throws 族)。
-		gv, _ := rx.GetProperty("global")
-		if !toBool(gv) {
-			return object.NewTypeError("matchAll requires a global regular expression")
-		}
-		if !regExpSetLastIndexStrict(rx, 0) {
-			return lastIndexTypeError()
-		}
-		var it *object.JSIterator
-		it = &object.JSIterator{Name: "RegExp String Iterator", NextFn: func() (object.Value, bool) {
-			res := regExpExecGeneric(rx, input)
-			if isErrorResult(res) {
-				it.PendingErr = res
-				return object.UndefinedSingleton, true
-			}
-			if isNullishExecResult(res) {
-				it.MarkExhausted()
-				return object.UndefinedSingleton, true
-			}
-			return res, false
-		}}
-		return it
+		return regExpSymbolMatchAll(this, args, regexpCtor)
 	}))
 
 	// [Symbol.replace](string, replacement): 用于 String.prototype.replace
@@ -888,6 +852,97 @@ func splitAdvanceStringIndex(s string, idx int, unicode bool) int {
 }
 
 // regExpSymbolSplit 实现规范 23.2.4.4 RegExp.prototype[@@split]。
+// regExpSymbolMatchAll 实现规范 sec-regexp.prototype-%symbol.matchall%:
+//  1. rx 必须是 Object，否则 TypeError。
+//  2. S = ToString(string)。
+//  3. C = SpeciesConstructor(rx, %RegExp%)。
+//  4. flags = ToString(Get(rx, "flags"))；matcher = Construct(C, «rx, flags»)。
+//  5. global = ToBoolean(Get(matcher, "global"))，unicode = ToBoolean(Get(matcher,"unicode"))
+//     —— 两次属性读的 getter 抛错原样传播 (species-regexp-get-global-throws 族)。
+//  6. Set(matcher, "lastIndex", 0, true)。
+//  7. 返回 %RegExp String Iterator%: global 时每轮 RegExpExec 推进；非 global
+//     时只 exec 一次即 done (现行规范已移除 "要求 g flag" 的约束，检查挪到
+//     String.prototype.matchAll；直接调 @@matchAll 允许非全局正则)。
+//
+// 与 @@split 共用 speciesConstructorOrDefault / splitSpecGet / splitSpecToString /
+// ConstructFunction 一套原语，保证属性读写的抛错语义逐条对齐。
+func regExpSymbolMatchAll(rx object.Value, args []object.Value, defaultCtor object.Value) object.Value {
+	if rx == nil || !object.IsObjectValue(rx) {
+		return object.NewTypeError("RegExp.prototype method called on incompatible receiver")
+	}
+	var strArg object.Value = object.UndefinedSingleton
+	if len(args) > 0 {
+		strArg = args[0]
+	}
+	S, errv := splitSpecToString(strArg)
+	if errv != nil {
+		return errv
+	}
+	C, errv := speciesConstructorOrDefault(rx, defaultCtor)
+	if errv != nil {
+		return errv
+	}
+	fv, errv := splitSpecGet(rx, "flags")
+	if errv != nil {
+		return errv
+	}
+	flagsStr, errv := splitSpecToString(fv)
+	if errv != nil {
+		return errv
+	}
+	// Construct(C, «rx, flags») —— 注意 flags 原样传入，不追加 'g'：
+	// species 构造器自行决定新正则的 flags (species-constructor.js 断言
+	// callArgs == [rx, 'u'])。
+	matcher := object.ConstructFunction(C, rx, object.NewString(flagsStr))
+	if thr := callbackThrown(); thr != nil {
+		return thr
+	}
+	if matcher == nil {
+		matcher = object.UndefinedSingleton
+	}
+	gv, errv := splitSpecGet(matcher, "global")
+	if errv != nil {
+		return errv
+	}
+	global := toBool(gv)
+	// unicode 在现行 @@matchAll 主流程中不参与判定，但规范要求读取该属性
+	// (覆写 getter 抛错要传播)，保留这次读取以对齐可观察行为。
+	if _, errv := splitSpecGet(matcher, "unicode"); errv != nil {
+		return errv
+	}
+	if !regExpSetLastIndexStrict(matcher, 0) {
+		if thr := callbackThrown(); thr != nil {
+			return thr
+		}
+		return lastIndexTypeError()
+	}
+	var it *object.JSIterator
+	done := false
+	it = &object.JSIterator{Name: "RegExp String Iterator", NextFn: func() (object.Value, bool) {
+		if done {
+			return object.UndefinedSingleton, true
+		}
+		res := regExpExecGeneric(matcher, S)
+		if isErrorResult(res) {
+			it.PendingErr = res
+			done = true
+			return object.UndefinedSingleton, true
+		}
+		if isNullishExecResult(res) {
+			it.MarkExhausted()
+			done = true
+			return object.UndefinedSingleton, true
+		}
+		// 非 global: exec 一次后即完成 (next-iteration.js 的第二次 next)。
+		if !global {
+			it.MarkExhausted()
+			done = true
+		}
+		return res, false
+	}}
+	return it
+}
+
 func regExpSymbolSplit(rx object.Value, args []object.Value, defaultCtor object.Value) object.Value {
 	if rx == nil || !object.IsObjectValue(rx) {
 		return object.NewTypeError("RegExp.prototype method called on incompatible receiver")
