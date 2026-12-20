@@ -2,6 +2,7 @@ package stdlib
 
 import (
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/14752222/Gox/object"
@@ -10,9 +11,6 @@ import (
 
 // setupRegExp 设置 RegExp 构造器。
 func setupRegExp(env *runtime.Environment, reg *object.RealmRegistry) {
-	regexpProto := setupRegExpProto()
-	setRealmRegExpProto(reg, regexpProto)
-
 	// RegExp 作为函数/构造器
 	regexpFn := object.NewBuiltin("RegExp", func(args ...object.Value) object.Value {
 		pattern := ""
@@ -38,6 +36,11 @@ func setupRegExp(env *runtime.Environment, reg *object.RealmRegistry) {
 		}
 		return re
 	})
+
+	// 原型需要拿到 %RegExp% 构造器作为 @@split 里 SpeciesConstructor 的默认值,
+	// 故在构造器创建之后再装配原型。
+	regexpProto := setupRegExpProto(regexpFn)
+	setRealmRegExpProto(reg, regexpProto)
 
 	// %RegExp.prototype% 必须挂到构造器上 —— 此前 setupRegExpProto() 的产物
 	// 只塞进了 object.RegExpProto (链式查找的事实来源), 却没写成构造器的
@@ -354,15 +357,14 @@ func regExpExec(re *object.RegExp, input string) object.Value {
 // 本体 —— 是则不必绕 CallFunction（理由见 regExpExec 注释），直接走内建
 // 快路径。
 func isBuiltinRegExpExec(v object.Value) bool {
-	proto, ok := object.RegExpProto.(*object.Object)
-	if !ok {
-		return false
+	// 必须按「值本身是不是内建 exec 方法」判定, 不能取 proto.GetProperty("exec")
+	// 再做动态比对 —— 用户覆写 RegExp.prototype.exec 之后两边读到同一个新函数,
+	// 会被误认成内建 exec, 于是 RegExpExec 跳过用户 exec 直接走 RE2 匹配
+	// (last-index-exceeds-str-size / 覆写 exec 的 @@split 用例因此结果错)。
+	if bm, ok := v.(*object.BuiltinMethod); ok && bm.Name == "exec" {
+		return true
 	}
-	builtin, ok := proto.GetProperty("exec")
-	if !ok {
-		return false
-	}
-	return v == builtin
+	return false
 }
 
 // isNullishExecResult 判断 exec 结果是否为「未匹配」(null / undefined)。
@@ -472,7 +474,7 @@ func collectExecResults(rx object.Value, input string) ([]object.Value, object.V
 	return results, nil
 }
 
-func setupRegExpProto() *object.Object {
+func setupRegExpProto(regexpCtor object.Value) *object.Object {
 	p := object.NewObject()
 
 	// exec(string): 执行匹配
@@ -684,28 +686,15 @@ func setupRegExpProto() *object.Object {
 		return object.NewInt(-1)
 	}))
 
-	// [Symbol.split](string, limit): 用于 String.prototype.split
+	// [Symbol.split](string, limit): 规范 23.2.4.4 的完整实现。
+	// 要点: S=ToString(string) → SpeciesConstructor(rx,%RegExp%) →
+	// flags=ToString(Get(rx,"flags")) → Construct(C, «rx, newFlags») →
+	// 逐位 Set(splitter,"lastIndex",q,true)+RegExpExec 循环, 全部属性读/写
+	// 分支都可抛错 (getter/toString/setter 陷阱)。旧实现直接对 this 做
+	// FindAllStringSubmatchIndex: 一律要求 this 是 *RegExp (泛化 receiver
+	// 全挂)、无视 species、不读 flags/lastIndex/exec, 更丢空匹配推进语义。
 	p.SetBuiltinProperty(object.NewSymbol("Symbol.split").Inspect(), object.NewBuiltinMethod("[Symbol.split]", func(this object.Value, args ...object.Value) object.Value {
-		re, errVal := regExpThis(this)
-		if errVal != nil {
-			return errVal
-		}
-		input := ""
-		if len(args) > 0 {
-			input = toStr(args[0])
-		}
-		// 规范 @@split: lim = limit undefined ? 2^32-1 : ToUint32(limit);
-		// lim==0 返回空数组。旧代码把缺省 limit 当 -1 传给 regExpSplit,
-		// 新实现按规范把 <=0 视为空数组, 必须先在此完成缺省归一。
-		lim := int64(4294967295)
-		if len(args) > 1 && !isUndefinedValue(args[1]) {
-			f, errv := toFloatE(args[1])
-			if errv != nil {
-				return errv
-			}
-			lim = int64(toUint32Float(f))
-		}
-		return regExpSplit(re, input, int(lim))
+		return regExpSymbolSplit(this, args, regexpCtor)
 	}))
 
 	// ===== B7: 内建方法 length 规范值 =====
@@ -819,6 +808,218 @@ func namedGroupsOfResult(res object.Value) map[string]string {
 		}
 	}
 	return named
+}
+
+// splitSpecToString 是 @@split 路径上的 ToString: Symbol 直接 TypeError,
+// 普通对象按 ToPrimitive(string) 顺序 (toString→valueOf), 钩子抛错原样传播。
+func splitSpecToString(v object.Value) (string, object.Value) {
+	if v == nil {
+		v = object.UndefinedSingleton
+	}
+	u := object.UnwrapPrimitive(v)
+	if _, isSym := u.(*object.Symbol); isSym {
+		return "", object.NewTypeError("Cannot convert a Symbol value to a string")
+	}
+	if obj, ok := u.(*object.Object); ok {
+		pv, errv := ordinaryToPrimitiveString(obj)
+		if errv != nil {
+			return "", errv
+		}
+		return object.ToString(pv), nil
+	}
+	return object.ToString(u), nil
+}
+
+// splitSpecToNumber 是规范 ToNumber: Symbol 抛 TypeError, 对象走
+// ToPrimitive(number) 并传播钩子异常。
+func splitSpecToNumber(v object.Value) (float64, object.Value) {
+	if v == nil {
+		v = object.UndefinedSingleton
+	}
+	u := object.UnwrapPrimitive(v)
+	if _, isSym := u.(*object.Symbol); isSym {
+		return 0, object.NewTypeError("Cannot convert a Symbol value to a number")
+	}
+	return toFloatE(v)
+}
+
+// splitSpecGet 读属性并把 getter/proxy 抛出的异常原样带回。
+func splitSpecGet(o object.Value, key string) (object.Value, object.Value) {
+	v, found := o.GetProperty(key)
+	if thr := callbackThrown(); thr != nil {
+		return nil, thr
+	}
+	if !found || v == nil {
+		return object.UndefinedSingleton, nil
+	}
+	return v, nil
+}
+
+// splitSpecToLength 把浮点转 ToLength (NaN/负→0, 封顶 2^53-1)。
+func splitSpecToLength(f float64) int {
+	const maxSafe = int64(1<<53 - 1)
+	if math.IsNaN(f) || f <= 0 {
+		return 0
+	}
+	if math.IsInf(f, 1) || f >= float64(maxSafe) {
+		return int(maxSafe)
+	}
+	return int(math.Trunc(f))
+}
+
+// splitAdvanceStringIndex 是规范 AdvanceStringIndex(S, index, unicodeMatching)。
+func splitAdvanceStringIndex(s string, idx int, unicode bool) int {
+	if !unicode {
+		return idx + 1
+	}
+	n := object.UTF16Len(s)
+	if idx+1 >= n {
+		return idx + 1
+	}
+	first, _ := object.CharCodeAtUTF16(s, idx)
+	if first < 0xD800 || first > 0xDBFF {
+		return idx + 1
+	}
+	second, _ := object.CharCodeAtUTF16(s, idx+1)
+	if second < 0xDC00 || second > 0xDFFF {
+		return idx + 1
+	}
+	return idx + 2
+}
+
+// regExpSymbolSplit 实现规范 23.2.4.4 RegExp.prototype[@@split]。
+func regExpSymbolSplit(rx object.Value, args []object.Value, defaultCtor object.Value) object.Value {
+	if rx == nil || !object.IsObjectValue(rx) {
+		return object.NewTypeError("RegExp.prototype method called on incompatible receiver")
+	}
+	var strArg object.Value = object.UndefinedSingleton
+	if len(args) > 0 {
+		strArg = args[0]
+	}
+	S, errv := splitSpecToString(strArg)
+	if errv != nil {
+		return errv
+	}
+	C, errv := speciesConstructorOrDefault(rx, defaultCtor)
+	if errv != nil {
+		return errv
+	}
+	fv, errv := splitSpecGet(rx, "flags")
+	if errv != nil {
+		return errv
+	}
+	flagsStr, errv := splitSpecToString(fv)
+	if errv != nil {
+		return errv
+	}
+	unicode := strings.Contains(flagsStr, "u") || strings.Contains(flagsStr, "v")
+	newFlags := flagsStr
+	if !strings.Contains(flagsStr, "y") {
+		newFlags = flagsStr + "y"
+	}
+	splitter := object.ConstructFunction(C, rx, object.NewString(newFlags))
+	if thr := callbackThrown(); thr != nil {
+		return thr
+	}
+	if splitter == nil {
+		splitter = object.UndefinedSingleton
+	}
+	lim := int64(4294967295)
+	if len(args) > 1 && !isUndefinedValue(args[1]) {
+		f, errv := splitSpecToNumber(args[1])
+		if errv != nil {
+			return errv
+		}
+		lim = int64(toUint32Float(f))
+	}
+	out := make([]object.Value, 0, 8)
+	if lim == 0 {
+		return object.NewArray(out)
+	}
+	if S == "" {
+		z := regExpExecGeneric(splitter, S)
+		if thr := callbackThrown(); thr != nil {
+			return thr
+		}
+		if isErrorResult(z) {
+			return z
+		}
+		if !isNullishExecResult(z) {
+			return object.NewArray(out)
+		}
+		return object.NewArray([]object.Value{object.NewString(S)})
+	}
+	size := object.UTF16Len(S)
+	p := 0
+	q := 0
+	for q < size {
+		if !regExpSetLastIndexStrict(splitter, q) {
+			if thr := callbackThrown(); thr != nil {
+				return thr
+			}
+			return lastIndexTypeError()
+		}
+		if thr := callbackThrown(); thr != nil {
+			return thr
+		}
+		z := regExpExecGeneric(splitter, S)
+		if thr := callbackThrown(); thr != nil {
+			return thr
+		}
+		if isErrorResult(z) {
+			return z
+		}
+		if isNullishExecResult(z) {
+			q = splitAdvanceStringIndex(S, q, unicode)
+			continue
+		}
+		lv, errv := splitSpecGet(splitter, "lastIndex")
+		if errv != nil {
+			return errv
+		}
+		lf, errv := splitSpecToNumber(lv)
+		if errv != nil {
+			return errv
+		}
+		e := splitSpecToLength(lf)
+		if e > size {
+			e = size
+		}
+		if e == p {
+			q = splitAdvanceStringIndex(S, q, unicode)
+			continue
+		}
+		out = append(out, object.NewString(object.SliceUTF16(S, p, q)))
+		if int64(len(out)) == lim {
+			return object.NewArray(out)
+		}
+		p = e
+		lenv, errv := splitSpecGet(z, "length")
+		if errv != nil {
+			return errv
+		}
+		lf2, errv := splitSpecToNumber(lenv)
+		if errv != nil {
+			return errv
+		}
+		numCap := int64(splitSpecToLength(lf2)) - 1
+		if numCap < 0 {
+			numCap = 0
+		}
+		for i := int64(1); i <= numCap; i++ {
+			cv, errv := splitSpecGet(z, strconv.FormatInt(i, 10))
+			if errv != nil {
+				return errv
+			}
+			out = append(out, cv)
+			if int64(len(out)) == lim {
+				return object.NewArray(out)
+			}
+		}
+		q = p
+	}
+	out = append(out, object.NewString(object.SliceUTF16(S, p, size)))
+	return object.NewArray(out)
 }
 
 // regExpSplit 是规范 RegExp.prototype[Symbol.split] 的实现体，供内建
