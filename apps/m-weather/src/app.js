@@ -5,8 +5,6 @@ import { colors, space, font } from "./theme.js";
 import { city, setCity, data, online } from "./store.js";
 import { cityNames, tempPoints } from "./lib/weather.js";
 
-const insets = useInsets();
-
 // CurrentCard: 当前天气大卡。
 const CurrentCard = () => {
   return (
@@ -63,7 +61,7 @@ const DailyRow = (p) => {
 export function App() {
   return (
     <column background={colors.bg}>
-      <rect width={390} height={() => insets().top} background={colors.bg} />
+      <rect width={390} height={() => useInsets().top} background={colors.bg} />
       <view show={() => !online()}>
         <row padding={space.sm} background={colors.warnBg}>
           <text font={font.sm} color={colors.warnText}>当前离线，展示的是缓存数据</text>

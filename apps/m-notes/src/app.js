@@ -5,8 +5,6 @@ import { colors, space, font } from "./theme.js";
 import { kw, draft, shown, setKw, setDraft, add, remove } from "./store.js";
 import { fmtDate } from "./lib/filter.js";
 
-const insets = useInsets();
-
 // NoteRow: 一条笔记，长按删除。
 const NoteRow = (p) => {
   const n = p.note;
@@ -28,7 +26,7 @@ export function App() {
   return (
     <column background={colors.bg}>
       {/* 顶部安全区垫片 */}
-      <rect width={390} height={() => insets().top} background={colors.bar} />
+      <rect width={390} height={() => useInsets().top} background={colors.bar} />
       <column gap={space.sm} padding={space.sm} background={colors.bar}>
         <text font={font.xl} color={colors.text}>记事</text>
         <search
@@ -53,7 +51,7 @@ export function App() {
       <row
         gap={space.sm}
         padding={space.sm}
-        paddingBottom={() => space.sm + insets().bottom}
+        paddingBottom={() => space.sm + useInsets().bottom}
         background={colors.bar}
         alignItems="center"
       >

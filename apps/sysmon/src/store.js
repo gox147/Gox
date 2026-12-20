@@ -20,8 +20,6 @@ const tick = tickP[0];
 
 // 设备信息（一次性读）+ 电池/网络订阅（宿主不支持时给空对象的降级由 gx/device 保证）。
 const info = deviceInfo() || {};
-const battery = useBattery();
-const network = useNetwork();
 
 let lastCpu = 30;
 let lastMem = 45;
@@ -49,25 +47,25 @@ const infoLine = () => {
 
 // batteryText / batteryLevel：useBattery 返回取值函数，形状 {level, charging}。
 const batteryText = () => {
-  const b = battery() || {};
+  const b = useBattery() || {};
   const lv = typeof b.level === "number" ? Math.round(b.level * 100) + "%" : "--";
   return (b.charging ? "⚡ 充电中 " : "") + lv;
 }
 
 const batteryOk = () => {
-  const b = battery() || {};
+  const b = useBattery() || {};
   return typeof b.level === "number" && b.level > 0.2;
 }
 
 // networkText：{type, online}。
 const networkText = () => {
-  const n = network() || {};
+  const n = useNetwork() || {};
   if (n.online === false) return "离线";
   return n.type ? String(n.type) : "在线";
 }
 
 const networkOk = () => {
-  const n = network() || {};
+  const n = useNetwork() || {};
   return n.online !== false;
 }
 
