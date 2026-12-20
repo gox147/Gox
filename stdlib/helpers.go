@@ -60,6 +60,24 @@ func toFloat(v object.Value) float64 {
 	return math.NaN()
 }
 
+// globalToNumber 是全局数字转换函数 (isNaN / isFinite / Number) 共用的规范
+// ToNumber (sec-tonumber): Symbol 抛 TypeError, 对象走 ToPrimitive(number
+// hint) → ToNumber 且用户钩子抛错原样传播; 原始值与 toFloat 语义一致。
+//
+// 此前这些全局函数直接调 toFloat: 对象参数 (valueOf/toString/@@toPrimitive)
+// 被静默忽略返回 NaN、Symbol 参数不抛错 —— test262 的
+// isNaN/isFinite/Number 的 toprimitive-* / return-abrupt-* 族因此成片失败。
+// (持续攻坚 round22 根因簇)
+func globalToNumber(v object.Value) (float64, object.Value) {
+	if v == nil {
+		v = object.UndefinedSingleton
+	}
+	if _, isSym := object.UnwrapPrimitive(v).(*object.Symbol); isSym {
+		return 0, object.NewTypeError("Cannot convert a Symbol value to a number")
+	}
+	return toFloatE(v)
+}
+
 // toFloatE 是带错误通道的规范 ToNumber: 对象型值走 ToPrimitive(number
 // hint) → ToNumber (先 valueOf 后 toString), 用户钩子抛错原样传播。
 // 原始值与 toFloat 语义一致。

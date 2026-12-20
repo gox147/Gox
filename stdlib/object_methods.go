@@ -2299,7 +2299,10 @@ func setupNumberFunctions(env *runtime.Environment) {
 		if len(args) == 0 {
 			return object.NewBoolean(true)
 		}
-		v := toFloat(args[0])
+		v, errVal := globalToNumber(args[0])
+		if errVal != nil {
+			return errVal
+		}
 		return object.NewBoolean(v != v)
 	}), false)
 
@@ -2307,7 +2310,10 @@ func setupNumberFunctions(env *runtime.Environment) {
 		if len(args) == 0 {
 			return object.NewBoolean(false)
 		}
-		v := toFloat(args[0])
+		v, errVal := globalToNumber(args[0])
+		if errVal != nil {
+			return errVal
+		}
 		// NaN 与 ±Infinity 都不是有限数
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			return object.NewBoolean(false)
@@ -2392,7 +2398,13 @@ func setupGlobalFunctions(env *runtime.Environment, reg *object.RealmRegistry) {
 		if bi, ok := object.UnwrapPrimitive(args[0]).(*object.BigInt); ok {
 			return object.NewNumber(bi.ToFloat64())
 		}
-		return object.NewNumber(toFloat(args[0]))
+		// 规范 ToNumber: 对象走 ToPrimitive(number) 且钩子抛错原样传播,
+		// Symbol 抛 TypeError (return-abrupt-tonumber-* 族, round22)。
+		f, errVal := globalToNumber(args[0])
+		if errVal != nil {
+			return errVal
+		}
+		return object.NewNumber(f)
 	})
 	numFn.SetProperty("name", object.NewString("Number"))
 	numFn.DefineOwn("MAX_SAFE_INTEGER", object.PropertyDescriptor{Value: object.NewNumber(9007199254740991), Writable: false, Enumerable: false, Configurable: false})
