@@ -1,0 +1,66 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-20T13:20:52Z",
+  "label": "round29: ProtoOf-JSIterator + species/description accessor",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 6,
+  "base": {
+    "rev": "HEAD",
+    "commit": "67b2b6b",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "67b2b6b",
+    "dirty": true
+  },
+  "ns_per_op": {
+    "base_median": 140620171.5,
+    "candidate_median": 139415821.0,
+    "gain_pct": 0.8564564295101859
+  },
+  "b_per_op": {
+    "base_median": 10744614.5,
+    "candidate_median": 10745278.5
+  },
+  "allocs_per_op": {
+    "base_median": 402944.0,
+    "candidate_median": 402951.0
+  },
+  "rounds_candidate_faster": 3,
+  "rounds_counted": 6,
+  "outlier": "drop",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      140892866.0,
+      138337431.0,
+      139161588.0,
+      140347477.0,
+      145367989.0,
+      153594044.0
+    ],
+    "candidate": [
+      147266291.0,
+      142665119.0,
+      139276951.0,
+      136863335.0,
+      139554691.0,
+      136964739.0
+    ]
+  }
+}
