@@ -1,0 +1,66 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-21T22:27:32Z",
+  "label": "",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 6,
+  "base": {
+    "rev": "c981f11",
+    "commit": "c981f11",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "c5a6f43",
+    "dirty": false
+  },
+  "ns_per_op": {
+    "base_median": 137318841.5,
+    "candidate_median": 138307709.5,
+    "gain_pct": -0.7201255044086575
+  },
+  "b_per_op": {
+    "base_median": 10742339.5,
+    "candidate_median": 10741929.5
+  },
+  "allocs_per_op": {
+    "base_median": 402950.0,
+    "candidate_median": 402950.0
+  },
+  "rounds_candidate_faster": 1,
+  "rounds_counted": 6,
+  "outlier": "keep",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      140422078.0,
+      137336249.0,
+      137301434.0,
+      137265923.0,
+      137467994.0,
+      137246575.0
+    ],
+    "candidate": [
+      136591891.0,
+      137509590.0,
+      138543075.0,
+      138696069.0,
+      138072344.0,
+      140839263.0
+    ]
+  }
+}
