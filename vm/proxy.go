@@ -505,31 +505,41 @@ func descFromValue(v object.Value) (object.PropertyDescriptor, bool) {
 // proxySet 处理对代理的属性写入。
 
 func (vm *VM) proxySet(proxy *object.Proxy, key string, val, receiver object.Value) error {
+	_, err := vm.proxySetResult(proxy, key, val, receiver)
+	return err
+}
+
+// proxySetResult 同 proxySet, 但额外报告 [[Set]] 是否成功 (trap 返回 falsy
+// 时严格模式赋值须抛 TypeError, 见 SetMutableBinding / 严格模式 PutValue)。
+func (vm *VM) proxySetResult(proxy *object.Proxy, key string, val, receiver object.Value) (bool, error) {
 	res, handled, err := vm.proxyTrap(proxy, "set", []object.Value{proxy.Target, object.NewString(key), val, receiver})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !handled {
 		// 无 trap: 转发到目标
-		return vm.proxyForwardSet(proxy.Target, key, val, receiver)
+		if err := vm.proxyForwardSet(proxy.Target, key, val, receiver); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	// 有 trap: falsy → 静默失败; true 后须做 [[Set]] 不变量校验
 	// (10.5.6 step 20-23):
 	//   - target 访问器且不可配置且 setter 缺失 (receiver != target) → TypeError;
 	//   - target 数据且不可配置不可写且 V 与 target 值不同 → TypeError。
 	if !object.IsTruthyValue(res) {
-		return nil
+		return false, nil
 	}
 	if td, found := proxyTargetDescOf(proxy, key); found {
 		if acc, isAcc := td.Value.(*object.Accessor); isAcc {
 			if !td.Configurable && (acc.Setter == nil || !object.IsCallable(acc.Setter)) && !strictEquals(receiver, proxy.Target) {
-				return typeErrorThrow("proxy 'set': non-configurable accessor property without a setter on a different receiver")
+				return true, typeErrorThrow("proxy 'set': non-configurable accessor property without a setter on a different receiver")
 			}
 		} else if !td.Configurable && !td.Writable && !strictEquals(val, td.Value) {
-			return typeErrorThrow("proxy 'set': non-configurable non-writable target property cannot be changed")
+			return true, typeErrorThrow("proxy 'set': non-configurable non-writable target property cannot be changed")
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // proxyForwardHas 无 has trap 时对 target 转发 [[HasProperty]]。

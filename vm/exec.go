@@ -2766,93 +2766,151 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			if ref == nil {
 				return fmt.Errorf("VM: WITH_LOAD expects *WithRef constant at %d", operand)
 			}
-			_, val, found, werr := vm.withResolve(frame, ref)
-			if werr != nil {
-				if terr := vm.rethrowBridgeError(werr); terr != nil {
+			owner, matched, rerr := vm.withResolveSlot(frame, ref)
+			if rerr != nil {
+				if terr := vm.rethrowBridgeError(rerr); terr != nil {
 					return terr
 				}
 				continue
 			}
-			if found {
+			if matched {
+				val, gerr := vm.withGetBindingValue(owner, ref)
+				if gerr != nil {
+					if terr := vm.rethrowBridgeError(gerr); terr != nil {
+						return terr
+					}
+					continue
+				}
 				vm.stack.Push(val)
 				continue
 			}
 			// 未命中: 按回退语义取值。
-			if !ref.LocalFallback {
-				if gv, ok := vm.globals.Get(ref.Name); ok {
-					vm.stack.Push(gv)
-				} else if err := vm.throwNamedError("ReferenceError", "%s is not defined", ref.Name); err != nil {
-					return err
+			gv, ferr := vm.withFallbackLoad(frame, ref)
+			if ferr != nil {
+				if terr := vm.rethrowBridgeError(ferr); terr != nil {
+					return terr
 				}
 				continue
 			}
-			if ref.FallbackSlot < len(frame.Locals) && frame.Locals[ref.FallbackSlot] != nil {
-				vm.stack.Push(frame.Locals[ref.FallbackSlot])
-			} else if err := vm.throwNamedError("ReferenceError",
-				"Cannot access lexical declaration '%s' before initialization", ref.Name); err != nil {
-				return err
+			vm.stack.Push(gv)
+		case bytecode.OP_WITH_RESOLVE:
+			// ResolveBinding: 只做 HasBinding, 把引用基 (命中的 with 对象 /
+			// undefined 哨兵表示回退) 压栈, 供随后的 GETREF / STORE 使用。
+			ref := withRefOf(frame, operand)
+			if ref == nil {
+				return fmt.Errorf("VM: WITH_RESOLVE expects *WithRef constant at %d", operand)
 			}
+			owner, matched, rerr := vm.withResolveSlot(frame, ref)
+			if rerr != nil {
+				if terr := vm.rethrowBridgeError(rerr); terr != nil {
+					return terr
+				}
+				continue
+			}
+			if matched {
+				vm.stack.Push(owner)
+			} else {
+				vm.stack.Push(object.UndefinedSingleton)
+			}
+		case bytecode.OP_WITH_GETREF:
+			// 栈顶是已解析引用基 (保持不动), 按 GetBindingValue 取值压栈。
+			ref := withRefOf(frame, operand)
+			if ref == nil {
+				return fmt.Errorf("VM: WITH_GETREF expects *WithRef constant at %d", operand)
+			}
+			owner := vm.stack.Peek()
+			if owner == nil || owner == object.UndefinedSingleton {
+				gv, ferr := vm.withFallbackLoad(frame, ref)
+				if ferr != nil {
+					if terr := vm.rethrowBridgeError(ferr); terr != nil {
+						return terr
+					}
+					continue
+				}
+				vm.stack.Push(gv)
+				continue
+			}
+			val, gerr := vm.withGetBindingValue(owner, ref)
+			if gerr != nil {
+				if terr := vm.rethrowBridgeError(gerr); terr != nil {
+					return terr
+				}
+				continue
+			}
+			vm.stack.Push(val)
 		case bytecode.OP_WITH_STORE:
 			ref := withRefOf(frame, operand)
 			if ref == nil {
 				return fmt.Errorf("VM: WITH_STORE expects *WithRef constant at %d", operand)
 			}
 			val := vm.stack.Pop()
-			owner, _, found, werr := vm.withResolve(frame, ref)
-			if werr != nil {
-				if terr := vm.rethrowBridgeError(werr); terr != nil {
-					return terr
-				}
-				continue
-			}
-			if found {
-				if err := vm.withSet(owner, ref.Name, val); err != nil {
+			owner := vm.stack.Pop()
+			if owner == nil || owner == object.UndefinedSingleton {
+				if err := vm.withFallbackStore(frame, ref, val); err != nil {
 					if terr := vm.rethrowBridgeError(err); terr != nil {
 						return terr
 					}
+					continue
 				}
-				continue
-			}
-			// 未命中: 写回退目标。
-			if !ref.LocalFallback {
-				if vm.globals.IsConst(ref.Name) {
-					if err := vm.throwNamedError("TypeError", "Assignment to constant variable: %s", ref.Name); err != nil {
-						return err
+			} else {
+				if err := vm.withSet(owner, ref, val); err != nil {
+					if terr := vm.rethrowBridgeError(err); terr != nil {
+						return terr
 					}
 					continue
 				}
-				if _, exists := vm.globals.Get(ref.Name); exists {
-					vm.globals.Set(ref.Name, val)
-				} else {
-					// 隐式赋值创建的全局: globalThis 的自有可配置属性。
-					vm.globals.DeclareImplicit(ref.Name, val)
-				}
-				continue
 			}
-			if ref.IsConst {
-				if err := vm.throwNamedError("TypeError", "Assignment to constant variable: %s", ref.Name); err != nil {
-					return err
-				}
-				continue
+			vm.stack.Push(val)
+		case bytecode.OP_WITH_STORE_KEEP:
+			// [owner, keep, val] → 写 val, 压回 keep (后缀 ++/--).
+			ref := withRefOf(frame, operand)
+			if ref == nil {
+				return fmt.Errorf("VM: WITH_STORE_KEEP expects *WithRef constant at %d", operand)
 			}
-			vm.storeLocalSlot(frame, ref.FallbackSlot, val)
+			val := vm.stack.Pop()
+			keep := vm.stack.Pop()
+			owner := vm.stack.Pop()
+			if owner == nil || owner == object.UndefinedSingleton {
+				if err := vm.withFallbackStore(frame, ref, val); err != nil {
+					if terr := vm.rethrowBridgeError(err); terr != nil {
+						return terr
+					}
+					continue
+				}
+			} else {
+				if err := vm.withSet(owner, ref, val); err != nil {
+					if terr := vm.rethrowBridgeError(err); terr != nil {
+						return terr
+					}
+					continue
+				}
+			}
+			vm.stack.Push(keep)
 		case bytecode.OP_WITH_DELETE:
 			ref := withRefOf(frame, operand)
 			if ref == nil {
 				return fmt.Errorf("VM: WITH_DELETE expects *WithRef constant at %d", operand)
 			}
-			owner, _, found, werr := vm.withResolve(frame, ref)
-			if werr != nil {
-				if terr := vm.rethrowBridgeError(werr); terr != nil {
+			owner, matched, rerr := vm.withResolveSlot(frame, ref)
+			if rerr != nil {
+				if terr := vm.rethrowBridgeError(rerr); terr != nil {
 					return terr
 				}
 				continue
 			}
-			if found {
-				vm.withDelete(owner, ref.Name)
+			deleted := true
+			if matched {
+				ok, derr := vm.withDelete(owner, ref.Name)
+				if derr != nil {
+					if terr := vm.rethrowBridgeError(derr); terr != nil {
+						return terr
+					}
+					continue
+				}
+				deleted = ok
 			}
-			// delete 标识符统一返回 true (with 对象属性删除 / 无绑定均可删)。
-			vm.stack.Push(object.NewBoolean(true))
+			// 无绑定的 delete 标识符恒为 true; with 对象属性按 [[Delete]] 结果。
+			vm.stack.Push(object.NewBoolean(deleted))
 
 		// ===== 类型操作 =====
 		case bytecode.OP_TO_NUMBER:

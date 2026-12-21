@@ -585,8 +585,12 @@ func (c *Compiler) emitLocalStore(sym *Symbol) {
 func (c *Compiler) emitIdentifierAssign(name string) {
 	sym := c.scope.Resolve(name)
 	if c.withAffects(sym) {
-		// with 体内: 先查 with 对象链, 未命中再回退 (值从栈顶弹出)。
-		c.emitter.Emit(bytecode.OP_WITH_STORE, c.emitWithRef(c.buildWithRef(name, sym)))
+		// with 体内: 值在栈顶 [val] → 解析引用基 → [owner, val] → 写回。
+		ref := c.emitWithRef(c.buildWithRef(name, sym))
+		c.emitter.Emit(bytecode.OP_WITH_RESOLVE, ref)
+		c.emitter.EmitNoOperand(bytecode.OP_SWAP)
+		c.emitter.Emit(bytecode.OP_WITH_STORE, ref)
+		c.emitter.EmitNoOperand(bytecode.OP_POP)
 		return
 	}
 	if sym == nil || (sym.Depth == 0 && !c.moduleMode) {
@@ -866,21 +870,21 @@ func (c *Compiler) compileAssignmentCore(node *ast.AssignmentExpression, discard
 		}
 		sym := c.scope.Resolve(left.Value)
 		if c.withAffects(sym) {
-			// with 体内自由标识符的赋值: 先查对象链, 未命中再回退。
+			// with 体内自由标识符的赋值: 先创建引用 (规范 13.15.2: 引用
+			// 先于右值求值), 右值求值后按 SetMutableBinding 写回同一引用基。
 			ref := c.emitWithRef(c.buildWithRef(left.Value, sym))
+			c.emitter.Emit(bytecode.OP_WITH_RESOLVE, ref)
 			if node.Operator == "=" {
 				if err := c.compileNamedExpression(node.Right, left.Value); err != nil {
 					return false, err
 				}
-				c.emitter.EmitNoOperand(bytecode.OP_DUP)
 				c.emitter.Emit(bytecode.OP_WITH_STORE, ref)
 			} else {
-				c.emitter.Emit(bytecode.OP_WITH_LOAD, ref)
+				c.emitter.Emit(bytecode.OP_WITH_GETREF, ref)
 				if err := c.compileExpression(node.Right); err != nil {
 					return false, err
 				}
 				c.emitCompoundOp(node.Operator)
-				c.emitter.EmitNoOperand(bytecode.OP_DUP)
 				c.emitter.Emit(bytecode.OP_WITH_STORE, ref)
 			}
 			return false, nil
@@ -1052,20 +1056,21 @@ func (c *Compiler) compileLogicalAssignment(node *ast.AssignmentExpression) erro
 	case *ast.Identifier:
 		sym := c.scope.Resolve(left.Value)
 		if c.withAffects(sym) {
-			// with 体内逻辑赋值: 读当前值 (对象链) → 短路判断 → 写回 (对象链)。
+			// with 体内逻辑赋值: 解析引用基 → 读当前值 → 短路判断 →
+			// 非短路时写回同一引用基, 短路时丢弃引用基保留原值。
 			ref := c.emitWithRef(c.buildWithRef(left.Value, sym))
-			c.emitter.Emit(bytecode.OP_WITH_LOAD, ref)
-			c.emitter.EmitNoOperand(bytecode.OP_DUP)
-			skip := c.emitLogicalSkip(op)
-			c.emitter.EmitNoOperand(bytecode.OP_POP)
-			c.emitter.EmitNoOperand(bytecode.OP_POP)
+			c.emitter.Emit(bytecode.OP_WITH_RESOLVE, ref) // [owner]
+			c.emitter.Emit(bytecode.OP_WITH_GETREF, ref)  // [owner, old]
+			c.emitter.EmitNoOperand(bytecode.OP_DUP)      // [owner, old, old]
+			skip := c.emitLogicalSkip(op)                 // 弹出条件值, 短路则跳
+			c.emitter.EmitNoOperand(bytecode.OP_POP)      // [owner]
 			if err := c.compileExpression(node.Right); err != nil {
 				return err
 			}
-			c.emitter.EmitNoOperand(bytecode.OP_DUP)
-			c.emitter.Emit(bytecode.OP_WITH_STORE, ref)
+			c.emitter.Emit(bytecode.OP_WITH_STORE, ref) // [new]
 			done := c.emitter.EmitJump(bytecode.OP_JUMP)
-			c.emitter.PatchJump(skip)
+			c.emitter.PatchJump(skip) // [owner, old]
+			c.emitter.EmitNoOperand(bytecode.OP_SWAP)
 			c.emitter.EmitNoOperand(bytecode.OP_POP)
 			c.emitter.PatchJump(done)
 			return nil
@@ -1183,17 +1188,17 @@ func (c *Compiler) compileIncDec(target ast.Expression, isInc, isPrefix bool) er
 	if ident, ok := target.(*ast.Identifier); ok {
 		sym := c.scope.Resolve(ident.Value)
 		if c.withAffects(sym) {
-			// with 体内: 读改写都走对象链 (未命中回退外层)。
+			// with 体内: 解析引用基 → 读旧值 → 读写回同一引用基。
 			ref := c.emitWithRef(c.buildWithRef(ident.Value, sym))
-			c.emitter.Emit(bytecode.OP_WITH_LOAD, ref) // [old]
+			c.emitter.Emit(bytecode.OP_WITH_RESOLVE, ref) // [owner]
+			c.emitter.Emit(bytecode.OP_WITH_GETREF, ref)  // [owner, old]
 			if isPrefix {
-				c.emitIncDecOp(isInc)
-				c.emitter.EmitNoOperand(bytecode.OP_DUP)
-				c.emitter.Emit(bytecode.OP_WITH_STORE, ref)
+				c.emitIncDecOp(isInc)                       // [owner, new]
+				c.emitter.Emit(bytecode.OP_WITH_STORE, ref) // [new]
 			} else {
-				c.emitter.EmitNoOperand(bytecode.OP_DUP)
-				c.emitIncDecOp(isInc)
-				c.emitter.Emit(bytecode.OP_WITH_STORE, ref)
+				c.emitter.EmitNoOperand(bytecode.OP_DUP)         // [owner, old, old]
+				c.emitIncDecOp(isInc)                            // [owner, old, new]
+				c.emitter.Emit(bytecode.OP_WITH_STORE_KEEP, ref) // [old]
 			}
 			return nil
 		}

@@ -350,6 +350,10 @@ func (c *Compiler) compileBlockStatement(block *ast.BlockStatement) error {
 // (语句体内 let/const/参数等) 在对象环境之内, 照常走编译期槽位。
 
 func (c *Compiler) compileWithStatement(stmt *ast.WithStatement) error {
+	// 规范 13.11.1 静态语义早错: 严格模式代码不得包含 with 语句。
+	if c.strict {
+		return fmt.Errorf("compiler: SyntaxError: Strict mode code may not include a with statement")
+	}
 	// 对象表达式在外层环境求值 (不受本 with 影响)。
 	if err := c.compileExpression(stmt.Object); err != nil {
 		return err

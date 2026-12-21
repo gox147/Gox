@@ -314,9 +314,11 @@ const (
 	// 标识符的动态查找。operand = 常量池索引, 指向 *WithRef —— 它带有
 	// 「要查的名字」「with 对象所在局部槽位链 (内层在前)」以及「未命中时的
 	// 回退目标 (局部槽位或全局按名)」。这些指令只在 with 体内发射。
-	//   LOAD:  查 with 链 → 命中压入其值; 未命中走回退。
-	//   STORE: 弹出值 → 查 with 链 → 命中写回该对象; 未命中走回退。
-	//   DELETE: 查 with 链 → 命中删除该属性并压 true; 未命中压 true。
+	//   LOAD:  按 9.1.1.2.1 HasBinding 查对象链 → 命中后按 9.1.1.2.6
+	//          GetBindingValue 取同一对象的属性值; 未命中走回退。
+	//   STORE: 栈 [owner, val] → 按 9.1.1.2.5 SetMutableBinding 写回 owner
+	//          (owner 为 undefined 哨兵表示回退), 结果值 val 留在栈顶。
+	//   DELETE: 按 HasBinding 查对象链 → 命中则 [[Delete]] 该属性, 压入结果布尔。
 	// Symbol.unscopables 排除的属性按「未命中」处理。
 	OP_WITH_LOAD   Opcode = 0xB2
 	OP_WITH_STORE  Opcode = 0xB3
@@ -326,6 +328,18 @@ const (
 	// 其余原样压回。编译器在对象表达式之后、OP_STORE 之前发射一次 ——
 	// 保证对象只求值一次、且 with 体从不执行也仍会做类型检查。
 	OP_WITH_ENTER Opcode = 0xB5
+	// OP_WITH_RESOLVE: 只做 ResolveBinding (HasBinding: HasProperty + @@unscopables),
+	// 把创建出的引用基压栈: 命中的 with 对象, 或 undefined 哨兵 (回退)。
+	// 赋值表达式在求值右值之前发射它, 保证引用创建先于右值 (规范 13.15.2),
+	// 后续 PutValue (OP_WITH_STORE) 使用同一引用基 (规范 6.2.4.8)。
+	OP_WITH_RESOLVE Opcode = 0xB6
+	// OP_WITH_GETREF: 栈顶为已解析引用基 (OP_WITH_RESOLVE 压入, 保持不动);
+	// 按 GetBindingValue 取值后压栈: [owner] → [owner, value]。
+	// 复合赋值 / ++-- / 逻辑赋值用它读取 LHS 当前值。
+	OP_WITH_GETREF Opcode = 0xB7
+	// OP_WITH_STORE_KEEP: 栈 [owner, keep, val] → SetMutableBinding(owner, val),
+	// 弹出三者后压回 keep (后缀 ++/-- 需要保留旧值作为表达式结果)。
+	OP_WITH_STORE_KEEP Opcode = 0xB8
 
 	// 0xC0-0xCF: 类型操作
 	OP_TYPEOF        Opcode = 0xC0 // typeof
@@ -532,7 +546,8 @@ var opcodeNames = map[Opcode]string{
 	OP_FOR_IN_INIT: "FOR_IN_INIT", OP_FOR_IN_NEXT: "FOR_IN_NEXT", OP_FOR_IN_END: "FOR_IN_END",
 	OP_PUSH_SCOPE: "PUSH_SCOPE", OP_POP_SCOPE: "POP_SCOPE",
 	OP_WITH_LOAD: "WITH_LOAD", OP_WITH_STORE: "WITH_STORE", OP_WITH_DELETE: "WITH_DELETE",
-	OP_WITH_ENTER: "WITH_ENTER",
+	OP_WITH_ENTER: "WITH_ENTER", OP_WITH_RESOLVE: "WITH_RESOLVE",
+	OP_WITH_GETREF: "WITH_GETREF", OP_WITH_STORE_KEEP: "WITH_STORE_KEEP",
 	OP_TYPEOF: "TYPEOF", OP_INSTANCEOF: "INSTANCEOF",
 	OP_THIS: "THIS", OP_DELETE: "DELETE", OP_IN: "IN", OP_TYPEOF_GLOBAL: "TYPEOF_GLOBAL",
 	OP_NEW_TARGET: "NEW_TARGET",

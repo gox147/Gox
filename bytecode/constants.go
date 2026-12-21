@@ -85,7 +85,7 @@ func constantsEqual(a, b object.Value) bool {
 		}
 		if av.Name != bv.Name || av.LocalFallback != bv.LocalFallback ||
 			av.FallbackSlot != bv.FallbackSlot || av.IsConst != bv.IsConst ||
-			len(av.Slots) != len(bv.Slots) {
+			av.Strict != bv.Strict || len(av.Slots) != len(bv.Slots) {
 			return false
 		}
 		for i := range av.Slots {
@@ -114,6 +114,7 @@ type WithRef struct {
 	LocalFallback bool  // true = 回退局部槽; false = 回退全局按名
 	FallbackSlot  int   // LocalFallback 为真时有效
 	IsConst       bool  // 回退绑定为 const (写入报 TypeError)
+	Strict        bool  // 引用点所在代码是否为严格模式 (SetMutableBinding 的 S 参数)
 }
 
 func (w *WithRef) Type() object.ObjectType                    { return object.OBJECT_OBJ }

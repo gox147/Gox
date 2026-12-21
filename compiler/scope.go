@@ -504,7 +504,13 @@ func (c *Compiler) declareFuncLayerVar(name string) (*Symbol, error) {
 
 func (c *Compiler) emitVarAssign(name string, sym *Symbol) {
 	if c.withAffects(sym) {
-		c.emitter.Emit(bytecode.OP_WITH_STORE, c.emitWithRef(c.buildWithRef(name, sym)))
+		// 栈顶是值: [val]; 解析引用基后交换成 [owner, val] 再按
+		// SetMutableBinding 写回, STORE 压回值供栈平衡, 随后 POP 丢弃。
+		ref := c.emitWithRef(c.buildWithRef(name, sym))
+		c.emitter.Emit(bytecode.OP_WITH_RESOLVE, ref)
+		c.emitter.EmitNoOperand(bytecode.OP_SWAP)
+		c.emitter.Emit(bytecode.OP_WITH_STORE, ref)
+		c.emitter.EmitNoOperand(bytecode.OP_POP)
 		return
 	}
 	fn := c.scope.FuncLayer()
@@ -786,7 +792,7 @@ func (c *Compiler) withChainFor(sym *Symbol) []int {
 // 按名回退全局, 局部符号回退槽位。
 
 func (c *Compiler) buildWithRef(name string, sym *Symbol) *bytecode.WithRef {
-	ref := &bytecode.WithRef{Name: name, Slots: c.withChainFor(sym)}
+	ref := &bytecode.WithRef{Name: name, Slots: c.withChainFor(sym), Strict: c.strict}
 	if sym == nil || (sym.Depth == 0 && !c.moduleMode) {
 		ref.LocalFallback = false
 	} else {
