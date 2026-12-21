@@ -318,6 +318,18 @@ func (vm *VM) resolveSymbolIterator(val object.Value) (object.Value, bool, error
 	// 回退到其它可迭代形状 (返回值 false, 由调用方交 runtime.GetIterable);
 	// 存在但不可调用 → TypeError (不得静默回退)。
 	if fn == nil || fn == object.UndefinedSingleton || fn == object.NullSingleton {
+		// 数组是内建可迭代类型: 其 @@iterator 沿原型链被删除后 (delete
+		// Array.prototype[Symbol.iterator]), GetIterator 的 GetMethod 返回
+		// undefined, 规范必须抛 TypeError —— 绝不能退回 runtime.GetIterable
+		// 的 Go 层索引快路径静默迭代成功 (test262 ary-init-iter-get-err-
+		// array-prototype 系列)。普通对象 / Map / Set / 字符串仍走原兜底。
+		if _, isArray := val.(*object.Array); isArray {
+			if err := vm.throwNamedError("TypeError",
+				"%s is not iterable", val.Inspect()); err != nil {
+				return nil, false, err
+			}
+			return nil, false, errHandledThrow
+		}
 		return nil, false, nil
 	}
 	if !object.IsCallable(fn) {

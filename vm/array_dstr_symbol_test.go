@@ -163,3 +163,25 @@ func TestArrayDstrDefinePropertySymbol(t *testing.T) {
 		t.Errorf("defineProperty(数组, 符号键)\nwant %s got %s", want, got)
 	}
 }
+
+// TestArrayDstrDeletedProtoIteratorTypeError: delete Array.prototype[Symbol.iterator]
+// 后, 数组解构/for-of/展开必须抛 TypeError (GetIterator 的 GetMethod 返回 undefined),
+// 不得走 Go 索引快路径静默成功。对应 test262 ary-init-iter-get-err-array-prototype 系列。
+func TestArrayDstrDeletedProtoIteratorTypeError(t *testing.T) {
+	got := arrDstrResult(t, `
+		var orig = Array.prototype[Symbol.iterator];
+		var results = [];
+		delete Array.prototype[Symbol.iterator];
+		try { var [a, b] = [1, 2]; results.push("no-throw"); }
+		catch (e) { results.push(e.name); }
+		try { for (var v of [1, 2]) {} results.push("no-throw"); }
+		catch (e) { results.push(e.name); }
+		try { var z = [...[1, 2]]; results.push("no-throw"); }
+		catch (e) { results.push(e.name); }
+		Array.prototype[Symbol.iterator] = orig;
+		results.join("|");
+	`)
+	if want := "TypeError|TypeError|TypeError"; got != want {
+		t.Errorf("delete Array.prototype[@@iterator] 后解构/for-of/展开应 TypeError\nwant %s got %s", want, got)
+	}
+}

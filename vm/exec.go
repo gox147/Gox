@@ -2272,6 +2272,12 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			// 对象实现了 [Symbol.iterator]: VM 层预解析 (生成器结果只能由 VM 驱动)。
 			// 解析出 Generator 时走上面的驱动循环 —— GetIterable 纯 Go 层接管不了。
 			if resolved, ok, err := vm.resolveSymbolIterator(iterable); err != nil {
+				// errHandledThrow: 异常已被 try/catch 接住 (PC 已跳 catchPC),
+				// 停止兜底、重新取指, 不能把哨兵当 VM 错误外抛 (与 OP_GET_ITERATOR
+				// 2511/2515 同口径)。
+				if err == errHandledThrow {
+					continue
+				}
 				return err
 			} else if gen, isGen := resolved.(*object.Generator); ok && isGen {
 				vm.stack.Push(gen)
@@ -2791,6 +2797,11 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			// Async-from-Sync wrapper (next method 懒缓存 —— V8 实测第二次
 			// next 不再触发 get next; r6e5qp test262 yield-star-sync-next)。
 			if resolved, ok, err := vm.resolveSymbolIterator(val); err != nil {
+				// 与 OP_GET_ITERATOR / 展开路径同口径: 已被 catch 接住的异常
+				// 不得作为哨兵外抛, 停止兜底重新取指。
+				if err == errHandledThrow {
+					continue
+				}
 				return err
 			} else if ok {
 				// 同步源 (CreateAsyncFromSyncIterator): 委托时步进值须解包。
