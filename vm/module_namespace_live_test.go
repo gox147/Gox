@@ -115,20 +115,22 @@ typeof d.value + "/" + typeof d.get + "/" + ns.default()`,
 	assertString(t, v, "function/undefined/anon")
 }
 
-// TestNamespaceLiveExportDescriptorHasGetter 对照上一条: 活导出的描述符带
-// getter (读取器形态), 且不可配置 (规范命名空间属性 configurable:false)。
+// TestNamespaceLiveExportDescriptorHasGetter 对照上一条: 活导出在命名空间
+// exotic 对象的 [[GetOwnProperty]] 里仍是**数据属性描述符**
+// (规范 10.4.6.4: {value: [[Get]](P), writable:true, enumerable:true,
+// configurable:false}), 没有 getter; 每次读取描述符 value 回源活绑定。
 func TestNamespaceLiveExportDescriptorHasGetter(t *testing.T) {
 	dir := writeModuleDir(t, map[string]string{
 		"m.js": `export let a = 1;`,
 		"entry.js": `import * as ns from "./m.js";
 var d = Object.getOwnPropertyDescriptor(ns, "a");
-typeof d.get + "/" + d.configurable + "/" + d.enumerable`,
+d.value + "/" + d.writable + "/" + typeof d.get + "/" + d.configurable + "/" + d.enumerable`,
 	})
 	v, err := EvalFile(filepath.Join(dir, "entry.js"))
 	if err != nil {
 		t.Fatalf("活导出描述符: %v", err)
 	}
-	assertString(t, v, "function/false/true")
+	assertString(t, v, "1/true/undefined/false/true")
 }
 
 // TestNamespaceLiveBindingThroughReexport 再导出链上的活绑定: 源模块改了值,

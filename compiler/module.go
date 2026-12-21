@@ -68,7 +68,7 @@ func (c *Compiler) compileImportDeclaration(stmt *ast.ImportDeclaration) error {
 		// import defaultName from "..."
 		// 获取 default 导出
 		idx := c.constants.AddConstant(object.NewString("default"))
-		c.emitter.Emit(bytecode.OP_GET_PROP, idx)
+		c.emitter.Emit(bytecode.OP_IMPORT_GET, idx)
 		sym, err := c.declareOnce(stmt.DefaultName, false, false)
 		if err != nil {
 			return err
@@ -86,7 +86,7 @@ func (c *Compiler) compileImportDeclaration(stmt *ast.ImportDeclaration) error {
 				c.emitter.EmitNoOperand(bytecode.OP_DUP)
 				// 取的是**模块导出名**, 绑定的是**本地名**
 				nameIdx := c.constants.AddConstant(object.NewString(item.Imported))
-				c.emitter.Emit(bytecode.OP_GET_PROP, nameIdx)
+				c.emitter.Emit(bytecode.OP_IMPORT_GET, nameIdx)
 				sym, err := c.declareOnce(item.Local, false, false)
 				if err != nil {
 					return err
@@ -105,7 +105,7 @@ func (c *Compiler) compileImportDeclaration(stmt *ast.ImportDeclaration) error {
 			c.emitter.EmitNoOperand(bytecode.OP_DUP)
 			// 取的是**模块导出名**, 绑定的是**本地名**
 			nameIdx := c.constants.AddConstant(object.NewString(item.Imported))
-			c.emitter.Emit(bytecode.OP_GET_PROP, nameIdx)
+			c.emitter.Emit(bytecode.OP_IMPORT_GET, nameIdx)
 			sym, err := c.declareOnce(item.Local, false, false)
 			if err != nil {
 				return err
@@ -283,6 +283,101 @@ func exportNameList(exports map[string]object.Value) string {
 		return strings.Join(names[:max], ", ") + ", …"
 	}
 	return strings.Join(names, ", ")
+}
+
+// emitModulePrologue 在模块体执行前做"实例化期"导出登记: 静态导出表在
+// 模块开始求值时就已存在, 未初始化绑定的导出名同样可见 (读取抛 TDZ
+// ReferenceError)。Gox 此前只在执行到 export 语句时才登记, 导致自导入/前置
+// 断言看不到后面的导出, 未初始化用例退化成"属性不存在"。
+//
+// 只处理模块顶层语句列表 (fnDepth==0 / scope.Depth()==0), 且只由
+// compileStatements 在 emitVarHoistInits 之后调用一次。
+func (c *Compiler) emitModulePrologue(stmts []ast.Statement) {
+	type localExp struct{ exported, local string }
+	type fromExp struct{ spec, srcName, target string }
+	var locals []localExp
+	var froms []fromExp
+	var stars []string
+	hasDefaultUninit := false
+
+	for _, stmt := range stmts {
+		ed, ok := stmt.(*ast.ExportDeclaration)
+		if !ok {
+			continue
+		}
+		if ed.IsStar {
+			stars = append(stars, ed.Source)
+			continue
+		}
+		if ed.Source != "" {
+			for _, sp := range ed.Specifiers {
+				froms = append(froms, fromExp{ed.Source, sp.Local, sp.Exported})
+			}
+			continue
+		}
+		if len(ed.Specifiers) > 0 {
+			for _, sp := range ed.Specifiers {
+				locals = append(locals, localExp{sp.Exported, sp.Local})
+			}
+			continue
+		}
+		if ed.Declaration == nil {
+			continue
+		}
+		if ed.IsDefault {
+			switch d := ed.Declaration.(type) {
+			case *ast.FunctionDeclaration:
+				if d.Name != nil && c.moduleMode {
+					locals = append(locals, localExp{"default", d.Name.Value})
+				} else {
+					hasDefaultUninit = true
+				}
+			case *ast.ClassDeclaration:
+				if d.Name != nil && c.moduleMode {
+					locals = append(locals, localExp{"default", d.Name.Value})
+				} else {
+					hasDefaultUninit = true
+				}
+			default:
+				hasDefaultUninit = true
+			}
+			continue
+		}
+		for _, name := range exportedNames(ed.Declaration) {
+			locals = append(locals, localExp{name, name})
+		}
+	}
+
+	for _, le := range locals {
+		// 具名默认函数/类在 prescanScope 里被有意跳过 (IsDefault), 此刻符号
+		// 尚未登记; 等 compileDefaultExport 编译声明时再登记导出绑定, 这里
+		// 不能走全局取值兜底 (会在模块求值开头就 ReferenceError)。
+		if c.scope.Resolve(le.local) == nil {
+			continue
+		}
+		c.emitLocalExport(le.local, le.exported)
+	}
+	if hasDefaultUninit {
+		composite := object.NewArray([]object.Value{
+			object.NewString("default"),
+			object.NewInt(-1),
+		})
+		idx := c.constants.AddConstant(composite)
+		c.emitter.Emit(bytecode.OP_EXPORT_BINDING, idx)
+	}
+	for _, f := range froms {
+		composite := object.NewArray([]object.Value{
+			object.NewString(f.spec),
+			object.NewString(f.srcName),
+			object.NewString(f.target),
+		})
+		idx := c.constants.AddConstant(composite)
+		c.emitter.Emit(bytecode.OP_EXPORT_FROM, idx)
+	}
+	for _, spec := range stars {
+		idx := c.constants.AddConstant(object.NewString(spec))
+		c.emitter.Emit(bytecode.OP_EXPORT_STAR, idx)
+	}
 }
 
 // compileExportDeclaration 编译 export 声明。

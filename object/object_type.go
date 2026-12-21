@@ -61,6 +61,19 @@ func BuiltinSymbolMethodProperty(val Value) PropertyDescriptor {
 	return PropertyDescriptor{Value: val, Writable: true, Enumerable: false, Configurable: true}
 }
 
+// NamespaceProvider 是模块命名空间对象 (Module Namespace Exotic Object,
+// ECMA-262 10.4.6) 背后的动态导出视图。Gox 的模块导出在执行期逐步登记,
+// 因此命名空间不能是构造时快照, 而是每次内部方法调用都回源查询。
+type NamespaceProvider interface {
+	// NamespaceExportNames 返回已导出字符串名的升序 (UTF-16 code unit) 列表。
+	NamespaceExportNames() []string
+	// NamespaceLookup 解析导出名: found=false 表示未导出; uninit=true 表示
+	// 已导出但绑定尚未初始化 (TDZ), 读取必须抛 ReferenceError。
+	NamespaceLookup(name string) (value Value, found bool, uninit bool)
+	// NamespaceTag 返回 @@toStringTag 值 ("Module" / "Deferred Module")。
+	NamespaceTag() string
+}
+
 // Object 表示 JavaScript 的对象类型。
 // 对象是一组键值对的集合，通过 Proto 字段实现原型链。
 type Object struct {
@@ -89,7 +102,10 @@ type Object struct {
 	// 具体类型是 stdlib 包内的 *shadowRealmState, 以 interface{} 承载避免
 	// object→runtime / object→stdlib 的循环依赖; 品牌检查即"该槽非 nil"。
 	// 派生类 (extends ShadowRealm) 实例同样靠此槽被内建方法认出。
-	shadowRealmSlot interface{}
+	shadowRealmSlot interface{} // Namespace 非 nil 表示本对象是 Module Namespace Exotic Object
+	// (ECMA-262 10.4.6): 自带 exotic 内部方法 (动态查询导出、排序键、恒不可
+	// 扩展/原型为 null、[[Set]] 恒 false、未初始化绑定抛 ReferenceError)。
+	Namespace NamespaceProvider
 }
 
 func (o *Object) Type() ObjectType { return OBJECT_OBJ }
@@ -97,6 +113,114 @@ func (o *Object) Type() ObjectType { return OBJECT_OBJ }
 // IsExtensible / PreventExtensions 让 *Object 满足 extensibility 接口,
 // 供 object.IsExtensible / PreventExtensions 统一分发 (与 *Array 同构)。
 func (o *Object) IsExtensible() bool { return o.Extensible }
+
+// IsToStringTagSymbol 报告 sym 是否是全局 Symbol.toStringTag。
+func IsToStringTagSymbol(sym *Symbol) bool {
+	if sym == nil {
+		return false
+	}
+	ts := GetGlobalSymbol("Symbol.toStringTag")
+	return ts != nil && ts.ID == sym.ID
+}
+
+// NamespaceReferenceError 构造命名空间未初始化绑定读取的 ReferenceError
+// 抛出信号 (ForceThrow 使其即便经 ReturnIsValue 内建返回也会被 VM 抛出)。
+func NamespaceReferenceError(name string) *Error {
+	e := NewReferenceError("Cannot access '%s' before initialization", name)
+	e.ForceThrow = true
+	return e
+}
+
+// NamespaceUninitError 检查给定键中是否有已导出但未初始化的绑定;
+// 返回第一个这样的键对应的 ReferenceError (无则返回 nil)。
+func (o *Object) NamespaceUninitError(keys []string) Value {
+	if o.Namespace == nil {
+		return nil
+	}
+	for _, k := range keys {
+		_, found, uninit := o.Namespace.NamespaceLookup(k)
+		if found && uninit {
+			return NamespaceReferenceError(k)
+		}
+	}
+	return nil
+}
+
+// NamespaceDefineOwnString 实现命名空间 exotic [[DefineOwnProperty]] 的
+// 字符串键分支。has* 标记描述符字段是否显式给出 (部分描述符需要区分)。
+// 返回 (是否接受, 需抛出的异常值); 异常仅出现在读取未初始化绑定的值比较时。
+func (o *Object) NamespaceDefineOwnString(name string, hasValue bool, value Value,
+	hasWritable, writable, hasEnumerable, enumerable, hasConfigurable, configurable, isAccessor bool) (bool, Value) {
+	if o.Namespace == nil {
+		return false, nil
+	}
+	_, found, _ := o.Namespace.NamespaceLookup(name)
+	if !found {
+		return false, nil
+	}
+	if isAccessor {
+		return false, nil
+	}
+	if hasConfigurable && configurable {
+		return false, nil
+	}
+	if hasEnumerable && !enumerable {
+		return false, nil
+	}
+	if hasWritable && !writable {
+		return false, nil
+	}
+	if hasValue {
+		cur, _, uninit := o.Namespace.NamespaceLookup(name)
+		if uninit {
+			return false, NamespaceReferenceError(name)
+		}
+		if !sameValueNS(cur, value) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// NamespaceDefineOwnSymbol 实现命名空间 exotic [[DefineOwnProperty]] 的
+// Symbol 键分支 (普通对象语义作用于 @@toStringTag 这一个不可配置符号属性)。
+func (o *Object) NamespaceDefineOwnSymbol(sym *Symbol, hasValue bool, value Value,
+	hasWritable, writable, hasEnumerable, enumerable, hasConfigurable, configurable, isAccessor bool) (bool, Value) {
+	if o.Namespace == nil || !IsToStringTagSymbol(sym) {
+		return false, nil
+	}
+	if isAccessor || (hasConfigurable && configurable) ||
+		(hasEnumerable && enumerable) || (hasWritable && writable) {
+		return false, nil
+	}
+	if hasValue {
+		tag := NewString(o.Namespace.NamespaceTag())
+		if !sameValueNS(tag, value) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// sameValueNS 实现规范 SameValue 的简化版本: 0/-0 区分, NaN 相等。
+func sameValueNS(a, b Value) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if an, ok := a.(*Number); ok {
+		if bn, ok2 := b.(*Number); ok2 {
+			if an.Value != bn.Value {
+				return false
+			}
+			if an.Value == 0 && bn.Value == 0 {
+				return (1/an.Value < 0) == (1/bn.Value < 0)
+			}
+			return true
+		}
+		return false
+	}
+	return a == b
+}
 
 // PreventExtensions 把对象置为不可扩展 (Object.preventExtensions 的落点)。
 func (o *Object) PreventExtensions() { o.Extensible = false }
@@ -222,6 +346,21 @@ func (o *Object) GetPropertyWithReceiver(name string, receiver Value) (Value, bo
 // getProperty 沿原型链查找属性。receiver 始终是属性访问的初始接收者,
 // 保证原型链上的访问器 (getter) 的 this 绑定到 receiver 而非属性所在对象。
 func (o *Object) getProperty(name string, receiver Value) (Value, bool) {
+	// 模块命名空间 exotic [[Get]]: 动态回源, 未初始化绑定抛 ReferenceError
+	// (以 ForceThrow *Error 作为属性值返回, 由 VM/内建调用点转抛出)。
+	if o.Namespace != nil {
+		v, found, uninit := o.Namespace.NamespaceLookup(name)
+		if !found {
+			return nil, false
+		}
+		if uninit {
+			return NamespaceReferenceError(name), true
+		}
+		if v == nil {
+			return UndefinedSingleton, true
+		}
+		return v, true
+	}
 	// 先查自身属性
 	if desc, ok := o.Properties[name]; ok {
 		// 访问器属性: 调用 getter (this = 初始接收者)
@@ -264,6 +403,10 @@ func (o *Object) SetProperty(name string, val Value) {
 // 失败面: 自有数据属性不可写; 自有/继承访问器无 setter; 继承数据属性
 // 不可写 (OrdinarySet step 1.b); 属性不存在且对象不可扩展。
 func (o *Object) SetPropertyResult(name string, val Value) bool {
+	// 模块命名空间 exotic [[Set]] 恒返回 false (10.4.6.9)。
+	if o.Namespace != nil {
+		return false
+	}
 	if o.Properties == nil {
 		o.Properties = make(map[string]PropertyDescriptor)
 	}
@@ -405,6 +548,11 @@ func (o *Object) removeKey(name string) {
 // DeleteProperty 删除自有属性。
 // 返回是否删除成功: 属性不存在或不可配置 (Configurable=false) 时返回 false。
 func (o *Object) DeleteProperty(name string) bool {
+	// 模块命名空间 exotic [[Delete]]: 导出名恒不可删 (false), 非导出返回 true。
+	if o.Namespace != nil {
+		_, found, _ := o.Namespace.NamespaceLookup(name)
+		return !found
+	}
 	if desc, ok := o.Properties[name]; ok {
 		if !desc.Configurable {
 			return false
@@ -421,6 +569,11 @@ func (o *Object) DeleteProperty(name string) bool {
 
 // DeleteSymbolProperty 删除以 Symbol 为键的自有属性。
 func (o *Object) DeleteSymbolProperty(sym *Symbol) bool {
+	// 模块命名空间: @@toStringTag 存在且不可配置 → false; 其它符号键不存在,
+	// 按 OrdinaryDelete 缺省返回 true。
+	if o.Namespace != nil {
+		return !IsToStringTagSymbol(sym)
+	}
 	if o.SymbolProperties == nil {
 		return false
 	}
@@ -481,12 +634,22 @@ func NewObjectWithProto(proto Value) *Object {
 
 // HasOwnProperty 检查对象是否有自有属性 (不查原型链)
 func (o *Object) HasOwnProperty(name string) bool {
+	if o.Namespace != nil {
+		_, found, _ := o.Namespace.NamespaceLookup(name)
+		return found
+	}
 	_, ok := o.Properties[name]
 	return ok
 }
 
 // GetSymbolProperty 通过 Symbol 键获取属性值。
 func (o *Object) GetSymbolProperty(sym *Symbol) (Value, bool) {
+	if o.Namespace != nil {
+		if IsToStringTagSymbol(sym) {
+			return NewString(o.Namespace.NamespaceTag()), true
+		}
+		return nil, false
+	}
 	if o.SymbolProperties == nil {
 		return nil, false
 	}
@@ -507,6 +670,10 @@ func (o *Object) GetSymbolProperty(sym *Symbol) (Value, bool) {
 // 这一点是内建 @@toStringTag (writable:false) 的语义要求，否则
 // `X.prototype[Symbol.toStringTag] = v` 会绕过不可写性。
 func (o *Object) SetSymbolProperty(sym *Symbol, val Value) {
+	// 模块命名空间 [[Set]] 恒 false: 符号键同样不改写。
+	if o.Namespace != nil {
+		return
+	}
 	if o.SymbolProperties == nil {
 		o.SymbolProperties = make(map[uint64]PropertyDescriptor)
 	}
@@ -608,6 +775,17 @@ func SetWellKnownSymbolAccessor(v Value, sym *Symbol, getter Value) {
 // GetSymbolPropertyDescriptor 返回 Symbol 键自有属性的描述符 (供
 // Object.getOwnPropertyDescriptor 处理 Symbol 键)。
 func (o *Object) GetSymbolPropertyDescriptor(sym *Symbol) (PropertyDescriptor, bool) {
+	if o.Namespace != nil {
+		if IsToStringTagSymbol(sym) {
+			return PropertyDescriptor{
+				Value:        NewString(o.Namespace.NamespaceTag()),
+				Writable:     false,
+				Enumerable:   false,
+				Configurable: false,
+			}, true
+		}
+		return PropertyDescriptor{}, false
+	}
 	if o.SymbolProperties == nil {
 		return PropertyDescriptor{}, false
 	}
@@ -618,6 +796,10 @@ func (o *Object) GetSymbolPropertyDescriptor(sym *Symbol) (PropertyDescriptor, b
 // DefineOwnSymbolProperty 以完整描述符定义 Symbol 键自有属性
 // (Object.defineProperty 的 Symbol 键形态)。
 func (o *Object) DefineOwnSymbolProperty(sym *Symbol, desc PropertyDescriptor) {
+	// 命名空间的符号属性 (@@toStringTag) 是动态只读的, 不接受落盘修改。
+	if o.Namespace != nil {
+		return
+	}
 	if o.SymbolProperties == nil {
 		o.SymbolProperties = make(map[uint64]PropertyDescriptor)
 	}
@@ -629,6 +811,12 @@ func (o *Object) DefineOwnSymbolProperty(sym *Symbol, desc PropertyDescriptor) {
 
 // SymbolKeys 按插入顺序返回对象的 Symbol 自有键。
 func (o *Object) SymbolKeys() []*Symbol {
+	if o.Namespace != nil {
+		if ts := GetGlobalSymbol("Symbol.toStringTag"); ts != nil {
+			return []*Symbol{ts}
+		}
+		return nil
+	}
 	return o.SymbolKeyList
 }
 
@@ -666,6 +854,9 @@ func LookupSymbolPropertyDescriptor(o *Object, sym *Symbol) (PropertyDescriptor,
 
 // HasOwnSymbolProperty 检查对象是否有以 Symbol 为键的自有属性。
 func (o *Object) HasOwnSymbolProperty(sym *Symbol) bool {
+	if o.Namespace != nil {
+		return IsToStringTagSymbol(sym)
+	}
 	if o.SymbolProperties == nil {
 		return false
 	}
@@ -685,6 +876,12 @@ func (o *Object) HasOwnSymbolProperty(sym *Symbol) bool {
 // (Object.keys / JSON.stringify / for-in) 统一经此, 类私有成员天然不可见。
 // 内部按名读写 (GetProperty/SetProperty) 不经此, 不受影响。
 func (o *Object) Keys() []string {
+	if o.Namespace != nil {
+		names := o.Namespace.NamespaceExportNames()
+		out := make([]string, len(names))
+		copy(out, names)
+		return out
+	}
 	keys := make([]string, 0, len(o.Properties))
 
 	if o.InsertOrder == nil {
@@ -748,6 +945,10 @@ func (o *Object) Keys() []string {
 // 等"只枚举可枚举属性"的 API 使用 (getOwnPropertyNames / Reflect.ownKeys
 // 仍用 Keys 取全部自有键)。
 func (o *Object) EnumerableKeys() []string {
+	if o.Namespace != nil {
+		// 导出属性恒 enumerable:true (10.4.6.4)。
+		return o.Keys()
+	}
 	all := o.Keys()
 	out := make([]string, 0, len(all))
 	for _, k := range all {

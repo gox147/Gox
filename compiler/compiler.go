@@ -329,6 +329,10 @@ func (c *Compiler) compileStatements(stmts []ast.Statement) error {
 		if err := c.emitVarHoistInits(stmts); err != nil {
 			return err
 		}
+		// 模块顶层: 实例化期导出登记 (静态导出表在求值前就存在)。
+		if c.moduleMode && c.fnDepth == 0 && c.scope.Depth() == 0 {
+			c.emitModulePrologue(stmts)
+		}
 	}
 
 	hoisted := make(map[ast.Statement]bool)

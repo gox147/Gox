@@ -82,6 +82,9 @@ type VM struct {
 	modules        map[string]*ModuleExports // 模块缓存 (按绝对路径)
 	moduleBase     string                    // 模块基准路径 (用于解析相对路径)
 	currentExports *ModuleExports            // 当前模块的导出对象
+	// deferredNamespaces 延迟命名空间缓存 (按绝对路径): 同一模块的延迟
+	// 命名空间对象恒等 (静态 import defer / 动态 import.defer / re-export)。
+	deferredNamespaces map[string]object.Value
 	// moduleMode 标记"本 VM 的主帧是模块顶层"。仅影响主帧 this 取值:
 	// script 顶层 this = globalThis, module 顶层 this = undefined (见 OP_THIS)。
 	moduleMode bool
@@ -283,13 +286,14 @@ func New(ins bytecode.Instructions, constants *bytecode.ConstantPool, numLocals 
 	frames := make([]*Frame, MaxFrames)
 	frames[0] = NewFrame(ins, constants, numLocals)
 	return &VM{
-		frames:    frames,
-		frameIdx:  0,
-		stack:     NewStack(),
-		globals:   runtime.NewEnvironment(),
-		constants: constants,
-		modules:   map[string]*ModuleExports{},
-		units:     newUnitRegistry(),
+		frames:             frames,
+		frameIdx:           0,
+		stack:              NewStack(),
+		globals:            runtime.NewEnvironment(),
+		constants:          constants,
+		modules:            map[string]*ModuleExports{},
+		deferredNamespaces: map[string]object.Value{},
+		units:              newUnitRegistry(),
 	}
 }
 
@@ -299,13 +303,14 @@ func NewWithGlobals(ins bytecode.Instructions, constants *bytecode.ConstantPool,
 	frames := make([]*Frame, MaxFrames)
 	frames[0] = NewFrame(ins, constants, numLocals)
 	return &VM{
-		frames:    frames,
-		frameIdx:  0,
-		stack:     NewStack(),
-		globals:   globals,
-		constants: constants,
-		modules:   map[string]*ModuleExports{},
-		units:     newUnitRegistry(),
+		frames:             frames,
+		frameIdx:           0,
+		stack:              NewStack(),
+		globals:            globals,
+		constants:          constants,
+		modules:            map[string]*ModuleExports{},
+		deferredNamespaces: map[string]object.Value{},
+		units:              newUnitRegistry(),
 	}
 }
 

@@ -70,6 +70,16 @@ func (vm *VM) inOperator(obj, key object.Value) object.Value {
 	// trap-is-null-target-is-proxy / has-parent-hasproperty, T5 r8dXes)。
 	if o, ok := obj.(*object.Object); ok {
 		for cur := o; cur != nil; {
+			// 模块命名空间 exotic 对象: [[HasProperty]] 不看 Properties 槽,
+			// 而是按导出的绑定名 (含未初始化, 仍算存在) 裁决; Symbol 键只有
+			// @@toStringTag。
+			if cur.Namespace != nil {
+				if sym, isSym := key.(*object.Symbol); isSym {
+					return object.NewBoolean(cur.HasOwnSymbolProperty(sym))
+				}
+				_, found, _ := cur.Namespace.NamespaceLookup(k)
+				return object.NewBoolean(found)
+			}
 			if _, own := cur.Properties[k]; own {
 				return object.TrueSingleton
 			}
@@ -190,6 +200,11 @@ func (vm *VM) instanceOf(left, right object.Value) object.Value {
 		}
 	}
 
+	// 模块命名空间 exotic 对象原型恒为 null, 不走内置类型名兜底匹配
+	// (ns instanceof Object 必须为 false)。
+	if lo, ok := left.(*object.Object); ok && lo.Namespace != nil {
+		return object.NewBoolean(false)
+	}
 	// 内置类型匹配兜底
 	return object.NewBoolean(matchBuiltinType(left, right))
 }
@@ -485,6 +500,10 @@ func (vm *VM) getIndex(obj, index object.Value) object.Value {
 			if !found {
 				return object.UndefinedSingleton
 			}
+			if terr := namespaceThrowError(val); terr != nil {
+				object.SetCallbackError(terr)
+				return object.UndefinedSingleton
+			}
 			return val
 		}
 		// Symbol 键: 检查自身及原型链上的 Symbol 属性。访问器 (getter)
@@ -514,6 +533,10 @@ func (vm *VM) getIndex(obj, index object.Value) object.Value {
 		if !protoChainHasProxy(o) {
 			val, found := o.GetProperty(name)
 			if !found {
+				return object.UndefinedSingleton
+			}
+			if terr := namespaceThrowError(val); terr != nil {
+				object.SetCallbackError(terr)
 				return object.UndefinedSingleton
 			}
 			return val
@@ -705,6 +728,12 @@ func (vm *VM) objectRest(src, excluded object.Value) (object.Value, error) {
 	}
 	switch s := src.(type) {
 	case *object.Object:
+		if s.Namespace != nil {
+			names := s.EnumerableKeys()
+			if errV := s.NamespaceUninitError(names); errV != nil {
+				return nil, &ThrowError{Value: errV}
+			}
+		}
 		for _, k := range s.EnumerableKeys() {
 			if excludedStr[k] {
 				continue
@@ -713,12 +742,15 @@ func (vm *VM) objectRest(src, excluded object.Value) (object.Value, error) {
 			if err := vm.checkCallbackErr(); err != nil {
 				return nil, err
 			}
+			if terr := namespaceThrowError(v); terr != nil {
+				return nil, terr
+			}
 			// CreateDataProperty 语义: 绕过 __proto__ setter 等原型链副作用,
 			// 直接建自有可枚举数据属性 (源的自有 "__proto__" 要原样复制)。
 			rest.DefineOwnProperty(k, object.DataProperty(v))
 		}
 		for _, sym := range s.SymbolKeys() {
-			desc, ok := s.SymbolProperties[sym.ID]
+			desc, ok := s.GetSymbolPropertyDescriptor(sym)
 			if !ok || !desc.Enumerable || excludedSym[sym.ID] {
 				continue
 			}
@@ -1022,6 +1054,15 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 		o.SetProperty(toJSString(index), val)
 	case *object.Object:
 		if sym, ok := index.(*object.Symbol); ok {
+			// 命名空间 exotic 的 [[Set]] 恒失败 (符号键亦然: @@toStringTag
+			// 不可写, 其余符号键不可新增)。
+			if o.Namespace != nil {
+				if vm.currentFrameIsStrict() {
+					return vm.throwNamedOrHandled("TypeError",
+						"Cannot assign to read only symbol property of object")
+				}
+				return nil
+			}
 			// 访问器 setter 经回调桥调用的异常由 OP_SET_INDEX 末尾的
 			// checkCallbackErr + rethrowBridgeError 消费 (返回 nil 以走到那里,
 			// 否则裸 ThrowError 绕过 rethrowBridgeError 逃出 try/catch)。

@@ -2311,6 +2311,11 @@ func (c *Compiler) compileDynamicImport(node *ast.DynamicImportExpression) error
 		c.emitter.EmitNoOperand(bytecode.OP_IMPORT_SOURCE)
 		return nil
 	}
+	if node.Phase == "defer" {
+		// import.defer(spec): 返回 Promise<延迟命名空间 Proxy> (不立即求值)。
+		c.emitter.EmitNoOperand(bytecode.OP_DYNAMIC_IMPORT_DEFER)
+		return nil
+	}
 	c.emitter.EmitNoOperand(bytecode.OP_DYNAMIC_IMPORT)
 	return nil
 }

@@ -1520,6 +1520,41 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			} else {
 				vm.stack.Push(val)
 			}
+		case bytecode.OP_IMPORT_GET:
+			// import 声明取命名空间导出: 导出绑定尚未初始化 (自导入/循环导入)
+			// 时按历史语义拷入 undefined, 不在此抛 TDZ —— 绑定链接不是取值。
+			propNameVal := frame.Constants.Get(operand)
+			propName := ""
+			if s, ok := propNameVal.(*object.String); ok {
+				propName = s.Value
+			}
+			obj := vm.stack.Pop()
+			if o, ok := obj.(*object.Object); ok && o.Namespace != nil {
+				v, found, uninit := o.Namespace.NamespaceLookup(propName)
+				if !found || uninit || v == nil {
+					v = object.UndefinedSingleton
+				}
+				vm.stack.Push(v)
+				continue
+			}
+			val, found, gerr := vm.getPropProtoAware(obj, propName)
+			if gerr != nil {
+				if terr := vm.rethrowBridgeError(gerr); terr != nil {
+					return terr
+				}
+				continue
+			}
+			if err := vm.checkCallbackErr(); err != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
+					return terr
+				}
+				continue
+			}
+			if !found {
+				vm.stack.Push(object.UndefinedSingleton)
+			} else {
+				vm.stack.Push(val)
+			}
 		case bytecode.OP_SET_CTOR:
 			// 栈: [ctor, proto] → [ctor, proto]
 			// 规范 ClassDefinitionEvaluation: 在实例原型上定义 constructor
@@ -2098,6 +2133,33 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			p := object.NewPromise()
 			p.Resolve(modExports.buildNamespace(nil))
 			vm.stack.Push(p)
+		case bytecode.OP_DYNAMIC_IMPORT_DEFER:
+			// import.defer(spec): ToString(specifier) 的 abrupt 以原值 reject,
+			// 其余创建/复用延迟命名空间 Proxy 并 resolve。
+			specVal := vm.stack.Pop()
+			spec, thrown := dynamicImportSpecifierString(specVal)
+			if thrown != nil {
+				p := object.NewPromise()
+				p.Reject(thrown)
+				vm.stack.Push(p)
+				continue
+			}
+			ns, derr := vm.newDeferredNamespace(spec)
+			p := object.NewPromise()
+			if derr != nil {
+				name := "Error"
+				if _, ok := derr.(*moduleSyntaxError); ok {
+					name = "SyntaxError"
+				}
+				if me, ok := derr.(*moduleEvalError); ok && me.val != nil {
+					p.Reject(me.val)
+				} else {
+					p.Reject(object.NewErrorWithName(name, derr.Error()))
+				}
+			} else {
+				p.Resolve(ns)
+			}
+			vm.stack.Push(p)
 		case bytecode.OP_IMPORT_SOURCE:
 			// import.source(spec): 规范 16.2.1.7.2 —— SourceTextModuleRecord 的
 			// GetModuleSource 恒抛 SyntaxError (source phase import 对文本模块
@@ -2393,9 +2455,25 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				continue
 			}
 			if so, ok := src.(*object.Object); ok {
-				for _, k := range so.EnumerableKeys() {
-					if desc, exists := so.Properties[k]; exists {
-						to.SetProperty(k, desc.Value)
+				if so.Namespace != nil {
+					// 命名空间 exotic: EnumerableOwnProperties 需先检查未初始化
+					// 绑定 (抛 ReferenceError) 再复制导出的可枚举绑定值。
+					names := so.EnumerableKeys()
+					if errV := so.NamespaceUninitError(names); errV != nil {
+						if !vm.handleThrow(errV) {
+							return &ThrowError{Value: errV}
+						}
+						continue
+					}
+					for _, k := range names {
+						v, _ := so.GetProperty(k)
+						to.SetProperty(k, v)
+					}
+				} else {
+					for _, k := range so.EnumerableKeys() {
+						if desc, exists := so.Properties[k]; exists {
+							to.SetProperty(k, desc.Value)
+						}
 					}
 				}
 			} else if arr, ok := src.(*object.Array); ok {
@@ -2705,6 +2783,16 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			val := vm.stack.Pop()
 			switch v := val.(type) {
 			case *object.Object:
+				if v.Namespace != nil {
+					// for-in 的 EnumerateObjectProperties 对已导出未初始化绑定
+					// 须先抛 ReferenceError (enumerate-binding-uninit 族)。
+					if errV := v.NamespaceUninitError(v.EnumerableKeys()); errV != nil {
+						if !vm.handleThrow(errV) {
+							return &ThrowError{Value: errV}
+						}
+						continue
+					}
+				}
 				vm.stack.Push(runtime.NewObjectKeysIterator(v))
 			case *object.Array:
 				// for...in: 索引键 + defineProperty 定义的**可枚举**字符串
@@ -3579,7 +3667,9 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			}
 			locals := frame.Locals
 			vm.ensureCurrentExports().setBinding(name, func() object.Value {
-				if slot < len(locals) {
+				// slot == -1: 实例化期预登记的"尚未初始化"占位导出 (如
+				// export default <expr>), 没有可读槽位, 返回 nil 表示 TDZ。
+				if slot >= 0 && slot < len(locals) {
 					return locals[slot]
 				}
 				return nil

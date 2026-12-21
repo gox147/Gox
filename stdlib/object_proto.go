@@ -752,6 +752,15 @@ func hasOwnPropertyImpl(this object.Value, key object.Value) (bool, object.Value
 	if !ok {
 		return false, nil
 	}
+	// 模块命名空间: HasProperty 对导出名恒 true, 但未初始化绑定要抛
+	// ReferenceError (hasOwnProperty 走 [[GetOwnProperty]])。
+	if o, ok := obj.(*object.Object); ok && o.Namespace != nil {
+		_, found, uninit := o.Namespace.NamespaceLookup(s.Value)
+		if uninit {
+			return false, object.NamespaceReferenceError(s.Value)
+		}
+		return found, nil
+	}
 	if store, ok := obj.(object.OwnPropertyStore); ok {
 		return store.HasOwn(s.Value), nil
 	}
@@ -801,6 +810,14 @@ func propertyIsEnumerableImpl(this object.Value, key object.Value) (bool, object
 	s, ok := propKey.(*object.String)
 	if !ok {
 		return false, nil
+	}
+	// 模块命名空间: 未初始化绑定抛 ReferenceError; 导出名可枚举 true。
+	if o, ok := obj.(*object.Object); ok && o.Namespace != nil {
+		_, found, uninit := o.Namespace.NamespaceLookup(s.Value)
+		if uninit {
+			return false, object.NamespaceReferenceError(s.Value)
+		}
+		return found, nil
 	}
 	if store, ok := obj.(object.OwnPropertyStore); ok {
 		desc, found := store.OwnDescriptor(s.Value)

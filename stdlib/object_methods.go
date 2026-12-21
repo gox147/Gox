@@ -170,6 +170,11 @@ func setupObjectGlobal() *object.BuiltinFunction {
 			}
 		}
 		freezeTarget := innermostTargetOf(args[0])
+		if o, ok := freezeTarget.(*object.Object); ok && o.Namespace != nil {
+			// SetIntegrityLevel(ns): [[PreventExtensions]] true 后逐属性
+			// [[DefineOwnProperty]]({writable:false}) 对可写导出失败 → 抛 TypeError。
+			return throwFromCtor(object.NewTypeError("Cannot freeze module namespace object"))
+		}
 		object.FreezeProperties(freezeTarget, true)
 		return args[0]
 	})
@@ -202,6 +207,11 @@ func setupObjectGlobal() *object.BuiltinFunction {
 			}
 		}
 		sealTarget := innermostTargetOf(args[0])
+		if o, ok := sealTarget.(*object.Object); ok && o.Namespace != nil {
+			// 命名空间所有导出已不可配置, SetIntegrityLevel(seal) 本身成功;
+			// 不可在冻结路径改写描述符表, 原样返回命名空间。
+			return args[0]
+		}
 		object.FreezeProperties(sealTarget, false)
 		return args[0]
 	})
@@ -754,6 +764,9 @@ func setupObjectGlobal() *object.BuiltinFunction {
 			if !exists {
 				return object.UndefinedSingleton
 			}
+			if e, isErr := desc.Value.(*object.Error); isErr && e.ForceThrow {
+				return e
+			}
 			return describeProperty(desc)
 		}
 		// 规范: ToObject(O) —— undefined/null 抛 TypeError (ES5 15.2.3.3-1-1/2
@@ -777,6 +790,9 @@ func setupObjectGlobal() *object.BuiltinFunction {
 			desc, exists := store.OwnDescriptor(toStr(args[1]))
 			if !exists {
 				return object.UndefinedSingleton
+			}
+			if e, isErr := desc.Value.(*object.Error); isErr && e.ForceThrow {
+				return e
 			}
 			return describeProperty(desc)
 		}
@@ -887,6 +903,27 @@ func setupObjectGlobal() *object.BuiltinFunction {
 			return result
 		}
 		if obj, ok := args[0].(*object.Object); ok {
+			if obj.Namespace != nil {
+				result := object.NewObject()
+				for _, k := range obj.Keys() {
+					d, ok := obj.OwnDescriptor(k)
+					if !ok {
+						continue
+					}
+					if e, isErr := d.Value.(*object.Error); isErr && e.ForceThrow {
+						return e
+					}
+					result.SetProperty(k, describeProperty(d))
+				}
+				if sp, ok := args[0].(object.SymbolPropertyStore); ok {
+					for _, sym := range sp.SymbolKeys() {
+						if d, ok := sp.GetSymbolPropertyDescriptor(sym); ok {
+							result.SetProperty(sym.Inspect(), describeProperty(d))
+						}
+					}
+				}
+				return result
+			}
 			result := object.NewObject()
 			for _, k := range obj.Keys() {
 				propDesc, ok := obj.Properties[k]
@@ -1253,6 +1290,9 @@ func assignGetOwnPropertyEnumerable(from, key object.Value) (enumerable bool, ex
 	if !found || d.Deleted {
 		return false, false, nil
 	}
+	if e, isErr := d.Value.(*object.Error); isErr && e.ForceThrow {
+		return false, false, e
+	}
 	return d.Enumerable, true, nil
 }
 
@@ -1297,6 +1337,9 @@ func assignGetValueOrdinary(v, key, receiver object.Value) (object.Value, object
 		if desc.Value == nil {
 			return object.UndefinedSingleton, nil
 		}
+		if e, isErr := desc.Value.(*object.Error); isErr && e.ForceThrow {
+			return nil, e
+		}
 		return desc.Value, nil
 	}
 	s, ok := key.(*object.String)
@@ -1318,6 +1361,9 @@ func assignGetValueOrdinary(v, key, receiver object.Value) (object.Value, object
 	}
 	if !found || val == nil {
 		return object.UndefinedSingleton, nil
+	}
+	if e, isErr := val.(*object.Error); isErr && e.ForceThrow {
+		return nil, e
 	}
 	return val, nil
 }
@@ -1499,6 +1545,10 @@ func assignOrdinarySetString(o object.Value, name string, val, receiver object.V
 			return object.NewTypeError("Cannot assign to read only property '%s' of object", name)
 		}
 		return nil
+	}
+	// 模块命名空间 [[Set]] 恒 false → 严格 Set(Throw=true) 抛 TypeError。
+	if obj, ok := o.(*object.Object); ok && obj.Namespace != nil {
+		return object.NewTypeError("Cannot assign to read only property '%s' of object", name)
 	}
 	store, ok := o.(object.OwnPropertyStore)
 	if !ok {
@@ -1782,6 +1832,16 @@ func ownKeys(v object.Value) ([]string, object.Value) {
 		}
 		return out, nil
 	}
+	// 模块命名空间: 导出名都属于 [[OwnPropertyKeys]], 可枚举 = 全部导出名;
+	// 未初始化绑定在 OwnPropertyKeys 层就要抛 ReferenceError
+	// (Object.keys / values / entries 共用此入口)。
+	if o, ok := v.(*object.Object); ok && o.Namespace != nil {
+		names := o.Keys()
+		if errV := o.NamespaceUninitError(names); errV != nil {
+			return nil, errV
+		}
+		return names, nil
+	}
 	// 统一接口: 普通对象 / 数组 / 函数类 / globalThis 都实现 OwnPropertyStore。
 	if store, ok := v.(object.OwnPropertyStore); ok {
 		return store.EnumerableOwnKeys(), nil
@@ -1804,6 +1864,19 @@ func getOwnProperty(v object.Value, key string) (object.Value, bool) {
 		}
 		return got, true
 	case *object.Object:
+		if val.Namespace != nil {
+			v2, found, uninit := val.Namespace.NamespaceLookup(key)
+			if !found {
+				return object.UndefinedSingleton, false
+			}
+			if uninit {
+				return object.NamespaceReferenceError(key), true
+			}
+			if v2 == nil {
+				return object.UndefinedSingleton, true
+			}
+			return v2, true
+		}
 		if desc, ok := val.Properties[key]; ok {
 			if desc.Value == nil {
 				return object.UndefinedSingleton, true
@@ -2706,7 +2779,9 @@ func primitiveWrapperForNewTarget(prim object.Value, defaultProto object.Value) 
 		return prim
 	}
 	proto := defaultProto
-	if ctor, ok := nt.(interface{ GetProperty(string) (object.Value, bool) }); ok {
+	if ctor, ok := nt.(interface {
+		GetProperty(string) (object.Value, bool)
+	}); ok {
 		if pv, found := ctor.GetProperty("prototype"); found && object.IsObjectValue(pv) {
 			proto = pv
 		}
@@ -3333,7 +3408,14 @@ func proxyGetOwnPropertyDescriptor(pxy *object.Proxy, prop object.Value) object.
 		} else if wrapped, ok := toObjectValue(pxy.Target).(object.OwnPropertyStore); ok {
 			targetStore = wrapped
 		}
-		if targetStore != nil {
+		if sym, isSym := prop.(*object.Symbol); isSym {
+			if sp, ok := pxy.Target.(object.SymbolPropertyStore); ok {
+				if d, exists := sp.GetSymbolPropertyDescriptor(sym); exists {
+					td := d
+					targetDesc = &td
+				}
+			}
+		} else if targetStore != nil {
 			if d, exists := targetStore.OwnDescriptor(toStr(prop)); exists {
 				td := d
 				targetDesc = &td

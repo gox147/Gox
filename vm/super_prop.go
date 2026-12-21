@@ -32,6 +32,11 @@ func (vm *VM) getSuperProperty(base, receiver, key object.Value, name string, co
 		GetPropertyWithReceiver(string, object.Value) (object.Value, bool)
 	}); ok {
 		v, found := gr.GetPropertyWithReceiver(name, receiver)
+		if found {
+			if terr := namespaceThrowError(v); terr != nil {
+				return nil, false, terr
+			}
+		}
 		return v, found, nil
 	}
 	// 其余类型: 退回普通属性读取 (base 当 receiver 的近似)。
@@ -86,6 +91,15 @@ func (vm *VM) setSuperProperty(base, receiver, key, val object.Value, name strin
 		}
 	}
 	// 在 receiver 上创建/更新数据属性。
+	// receiver 自有属性是命名空间未初始化绑定时, [[GetOwnProperty]] 的
+	// 值读取抛 ReferenceError (super-access-to-tdz-binding 族)。
+	if store, isStore := receiver.(object.OwnPropertyStore); isStore {
+		if rd, ok := store.OwnDescriptor(name); ok && !rd.Deleted {
+			if terr := namespaceThrowError(rd.Value); terr != nil {
+				return false, terr
+			}
+		}
+	}
 	if sr, ok := receiver.(interface {
 		SetPropertyResult(string, object.Value) bool
 	}); ok {

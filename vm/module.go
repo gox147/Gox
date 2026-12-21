@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/14752222/Gox/compiler"
 	"github.com/14752222/Gox/object"
@@ -29,6 +30,10 @@ type ModuleExports struct {
 	// rec 是异步模块图求值的状态 (规范 ExecuteAsyncModule 一族)。内置模块与
 	// 早期实现直接塞进 Named 的模块为 nil (视作已求值)。见 moduleRecord。
 	rec *moduleRecord
+
+	// namespaceObj 是本模块唯一的命名空间 exotic 对象 (GetModuleNamespace
+	// 缓存同一性)。懒创建。
+	namespaceObj *object.Object
 }
 
 // forwardRef 是一次再导出转发。
@@ -86,78 +91,102 @@ func (m *ModuleExports) setForward(name string, src *ModuleExports, srcName stri
 }
 
 func (m *ModuleExports) addStar(src *ModuleExports) {
+	for _, s := range m.stars {
+		if s == src {
+			return
+		}
+	}
 	m.stars = append(m.stars, src)
 }
 
-// resolveWith 返回导出名 name 的当前值 (第二个返回值表示是否可解析),
-// 并携带 building (命名空间构造集)。
-//
-// path 用于打断循环再导出 (A export * from B, B export * from A): 一个模块在
-// 本次解析链上只参与一次, 否则环会无限递归。规范里循环再导出最终由
-// ResolveExport 的 null/ambiguous 结果终止, 这里以"链上重复即放弃"等效实现。
-//
-// 为什么需要两个集合: path 是"当前解析链"的环检测 (进入即标记、返回即清除),
-// 而 building 是"本次命名空间物化过程中正在构造的那些模块"的集合, 必须跨整棵
-// 递归共享。`export * as a from B` + `export * as b from A` 这种命名空间环里,
-// 若每层都用新集合, A→B→A→B… 会一路递归到栈溢出; 共享 building 后第二次遇到
-// 已构造中的模块直接给空对象占位, 环即终止。
+// resolveKey 标识一次 (模块, 导出名) 解析, 用于 ResolveExport 的循环检测。
+// 规范 resolveSet 按 (模块, 导出名) 二元组记录 —— 不能只记模块: 自再导出
+// `export { local1 as indirect } from './self.js'` 要能在同一模块上解析另一个
+// 导出名。
+type resolveKey struct {
+	m    *ModuleExports
+	name string
+}
 
-func (m *ModuleExports) resolveWith(name string, path, building map[*ModuleExports]bool) (object.Value, bool) {
+type exportState int
+
+const (
+	exportNotFound exportState = iota
+	exportUninitialized
+	exportInitialized
+)
+
+// resolveExport 实现 ResolveExport 的动态查询: 区分未导出、已导出但未初始化
+// (TDZ) 与已初始化三种结果。
+func (m *ModuleExports) resolveExport(name string, path map[resolveKey]bool, building map[*ModuleExports]bool) (object.Value, exportState) {
 	if m == nil {
-		return nil, false
+		return nil, exportNotFound
 	}
-	if path[m] {
-		return nil, false
+	key := resolveKey{m: m, name: name}
+	if path[key] {
+		return nil, exportNotFound
 	}
-	path[m] = true
-	defer delete(path, m)
+	path[key] = true
+	defer delete(path, key)
 
-	// 1) 本模块直接导出。
+	// 1) 本模块直接值导出 (内置模块 / 字面量 default)。
 	if m.Named != nil {
 		if v, ok := m.Named[name]; ok {
-			return v, true
+			return v, exportInitialized
 		}
 	}
 	if name == "default" && m.Default != nil {
-		return m.Default, true
+		return m.Default, exportInitialized
 	}
+	// 2) 活绑定导出: 顶层帧槽位尚未写入 (TDZ/尚未执行) 即未初始化。
 	if m.bindings != nil {
 		if get, ok := m.bindings[name]; ok {
 			if v := get(); v != nil {
-				return v, true
+				return v, exportInitialized
 			}
-			// 槽位尚未初始化 (循环导入的部分导出): 当作 undefined,
-			// 与旧实现"属性缺失 → GET_PROP 得 undefined"一致, 不抛错。
-			return object.UndefinedSingleton, true
+			return nil, exportUninitialized
 		}
 	}
-
-	// 2) 具名再导出 (优先级高于 export *)。
+	// 3) 具名再导出 (优先级高于 export *)。
 	if m.forwards != nil {
 		if f, ok := m.forwards[name]; ok {
 			if f.name == "*" {
-				return f.src.buildNamespace(building), true
+				return f.src.buildNamespace(building), exportInitialized
 			}
-			return f.src.resolveWith(f.name, path, building)
+			return f.src.resolveExport(f.name, path, building)
 		}
 	}
-
-	// 3) export * (default 永不转发)。
+	// 4) export * (default 永不转发)。
 	if name != "default" {
-		var found object.Value
+		var foundVal object.Value
+		foundState := exportNotFound
 		hit := 0
 		for _, s := range m.stars {
-			if v, ok := s.resolveWith(name, path, building); ok {
-				found = v
+			v, st := s.resolveExport(name, path, building)
+			if st != exportNotFound {
+				foundVal = v
+				foundState = st
 				hit++
 			}
 		}
 		if hit == 1 {
-			return found, true
+			return foundVal, foundState
 		}
 		// hit > 1: 多个星号源同名 → 规范判为 ambiguous, 不导出。
 	}
-	return nil, false
+	return nil, exportNotFound
+}
+
+// resolveWith 兼容封装: 返回 (值, 是否可解析); 未初始化绑定返回 nil,true。
+func (m *ModuleExports) resolveWith(name string, path map[resolveKey]bool, building map[*ModuleExports]bool) (object.Value, bool) {
+	v, st := m.resolveExport(name, path, building)
+	if st == exportNotFound {
+		return nil, false
+	}
+	if st == exportUninitialized {
+		return nil, true
+	}
+	return v, true
 }
 
 // exportNames 返回本模块对外可见的导出名, 顺序确定 (见 ModuleExports 注释)。
@@ -205,12 +234,9 @@ func (m *ModuleExports) exportNames(seen map[*ModuleExports]bool) []string {
 }
 
 // isLiveExport 判断导出名 name 在 m 上是否是**活导出**: 值来自模块顶层帧槽位
-// (bindings) 或再导出转发 (forwards/stars), 源端后续改动应能被命名空间读到。
+// (bindings) 或再导出转发 (forwards/stars)。
 //
-// 只有活的导出才需要在命名空间上装读取器 (见 liveExportDesc); 直接塞进
-// Named/Default 的静态导出 (内置模块、字面量导出) 是常量, 物化一次就够 ——
-// 也给它们保留普通数据属性, 免得 console.log(内建命名空间) 之类路径看到
-// 访问器而退化。
+// (保留供诊断/测试使用; 命名空间对象现已统一走动态查询, 不再区分快照/访问器。)
 
 func (m *ModuleExports) isLiveExport(name string, path map[*ModuleExports]bool) bool {
 	if m == nil || path[m] {
@@ -226,8 +252,6 @@ func (m *ModuleExports) isLiveExport(name string, path map[*ModuleExports]bool) 
 	}
 	if m.forwards != nil {
 		if f, ok := m.forwards[name]; ok {
-			// "*" 是命名空间再导出, 其值是另一个命名空间对象: 保持物化语义
-			// (每次读取都新建对象会破坏 ns.a === ns.a 的同一性), 不视为活导出。
 			if f.name == "*" {
 				return false
 			}
@@ -253,84 +277,78 @@ func (m *ModuleExports) isLiveExport(name string, path map[*ModuleExports]bool) 
 	return false
 }
 
-// liveExportDesc 构造命名空间上一个**活导出**的属性描述符。
-//
-// 规范里模块命名空间是 exotic object (11.4.6 Module Namespace Exotic
-// Objects): 它的 [[Get]] 每次都回源模块的绑定槽取值, 所以导入方在模块求值
-// 之后修改导出绑定 ——
-//
-//	var x = 1; export { x }; ... x = 2;
-//
-// —— 命名空间上读到的必须是新值。Gox 的命名空间是普通 *object.Object, 物化时
-// 若直接 SetProperty 就把活绑定固化成了快照, `imported.x` 永远是物化那一刻的
-// 值 (test262: dynamic-import/usage/*gtbndng-indirect-update*)。
-//
-// 这里以"读取时回读"的访问器等效实现: getter 每次调用 resolveWith, 拿到源模块
-// 导出槽的当前值。setter 留空对应规范 [[Set]] 直接返回 false —— 无 setter 的
-// 访问器在非严格模式静默失败、严格模式抛 TypeError, 与之同构。描述符取
-// enumerable:true / configurable:false, 与规范命名空间属性一致。
-
-func (m *ModuleExports) liveExportDesc(name string) object.PropertyDescriptor {
-	getter := object.NewBuiltin("get "+name, func(args ...object.Value) object.Value {
-		v, ok := m.resolveWith(name, map[*ModuleExports]bool{}, map[*ModuleExports]bool{})
-		if !ok || v == nil {
-			return object.UndefinedSingleton
-		}
-		return v
-	})
-	return object.PropertyDescriptor{
-		Value:        object.NewAccessor(getter, nil),
-		Writable:     false,
-		Enumerable:   true,
-		Configurable: false,
+// NamespaceExportNames 实现 object.NamespaceProvider: 返回排好序 (UTF-16
+// code unit 升序) 的导出字符串名。只包含可唯一解析的导出 (星号二义名字排除)。
+func (m *ModuleExports) NamespaceExportNames() []string {
+	if m == nil {
+		return nil
 	}
+	names := m.exportNames(map[*ModuleExports]bool{})
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		if _, st := m.resolveExport(n, map[resolveKey]bool{}, map[*ModuleExports]bool{}); st != exportNotFound {
+			out = append(out, n)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return utf16Less(out[i], out[j]) })
+	return out
 }
 
-// buildNamespace 把模块导出物化成一个命名空间对象。
-//
-// 这是导入方唯一拿到的"模块视图": OP_IMPORT / 动态 import / `export * as ns`
-// 都走它。活导出 (顶层词法声明 / 具名再导出) 落成读取器、每次读取回源模块
-// 导出槽; 静态导出 (内置模块塞进 Named 的值) 落成数据属性。见 isLiveExport /
-// liveExportDesc 的说明。
-//
-// building 是"正在构造的模块"集合, 跨整棵递归共享, 打断 `export * as ns`
-// 形成的命名空间环 (见 resolveWith 的注释)。
+// utf16Less 按 UTF-16 code unit 序列比较字符串 (规范 OwnPropertyKeys 排序口径)。
+func utf16Less(a, b string) bool {
+	ua := utf16.Encode([]rune(a))
+	ub := utf16.Encode([]rune(b))
+	for i := 0; i < len(ua) && i < len(ub); i++ {
+		if ua[i] != ub[i] {
+			return ua[i] < ub[i]
+		}
+	}
+	return len(ua) < len(ub)
+}
 
+// NamespaceLookup 实现 object.NamespaceProvider: 动态解析一个导出名。
+func (m *ModuleExports) NamespaceLookup(name string) (object.Value, bool, bool) {
+	v, st := m.resolveExport(name, map[resolveKey]bool{}, map[*ModuleExports]bool{})
+	switch st {
+	case exportInitialized:
+		return v, true, false
+	case exportUninitialized:
+		return nil, true, true
+	}
+	return nil, false, false
+}
+
+// NamespaceTag 实现 object.NamespaceProvider。
+func (m *ModuleExports) NamespaceTag() string { return "Module" }
+
+// markUninitialized 预登记一个尚未求值的导出名 (例如 `export default <expr>`
+// 在模块实例化时导出表已存在, 但绑定值要等执行到 default 表达式才初始化)。
+func (m *ModuleExports) markUninitialized(name string) {
+	if m.bindings == nil {
+		m.bindings = map[string]func() object.Value{}
+	}
+	if _, ok := m.bindings[name]; !ok {
+		m.bindings[name] = func() object.Value { return nil }
+	}
+	m.noteOrder(name)
+}
+
+// buildNamespace 返回模块的命名空间 exotic 对象 (每个模块唯一, 缓存复用)。
+//
+// 命名空间是 object.Object 的 Namespace 特化形态: 不物化任何快照属性,
+// 每次内部方法调用都回源 ModuleExports 动态解析 (导出登记发生在执行期,
+// 自导入/循环导入时链接阶段命名空间对象就已交给模块本身)。
 func (m *ModuleExports) buildNamespace(building map[*ModuleExports]bool) *object.Object {
-	obj := object.NewObject()
 	if m == nil {
-		return obj
+		return object.NewObject()
 	}
-	if building == nil {
-		building = map[*ModuleExports]bool{}
+	if m.namespaceObj != nil {
+		return m.namespaceObj
 	}
-	if building[m] {
-		return obj
-	}
-	building[m] = true
-	defer delete(building, m)
-
-	for _, name := range m.exportNames(map[*ModuleExports]bool{}) {
-		if name == "default" {
-			continue // default 单独放在最后, 保持直觉顺序
-		}
-		v, ok := m.resolveWith(name, map[*ModuleExports]bool{}, building)
-		if !ok {
-			continue // 二义/未解析: 不放进命名空间
-		}
-		if m.isLiveExport(name, map[*ModuleExports]bool{}) {
-			obj.DefineOwnProperty(name, m.liveExportDesc(name))
-			continue
-		}
-		obj.SetProperty(name, v)
-	}
-	if v, ok := m.resolveWith("default", map[*ModuleExports]bool{}, building); ok {
-		if m.isLiveExport("default", map[*ModuleExports]bool{}) {
-			obj.DefineOwnProperty("default", m.liveExportDesc("default"))
-		} else {
-			obj.SetProperty("default", v)
-		}
-	}
+	obj := object.NewObject()
+	obj.Extensible = false
+	obj.Namespace = m
+	m.namespaceObj = obj
 	return obj
 }
 
@@ -498,6 +516,7 @@ func (vm *VM) loadModuleFile(spec, absPath string) (*ModuleExports, error) {
 
 	modVM := NewWithGlobals(c.Bytes(), c.Constants(), c.NumLocals(), vm.globals)
 	modVM.modules = vm.modules
+	modVM.deferredNamespaces = vm.deferredNamespaces
 	modVM.moduleBase = dirOf(absPath)
 	modVM.currentExports = mod
 	// 模块顶层 this 必须是 undefined (与 script 顶层 this = globalThis 相对)。

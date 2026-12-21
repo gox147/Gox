@@ -15,6 +15,16 @@ func typeErrorThrow(format string, a ...any) error {
 	return &ThrowError{Value: object.NewErrorWithName("TypeError", fmt.Sprintf(format, a...))}
 }
 
+// namespaceThrowError 把命名空间 exotic 未初始化绑定读取产生的
+// ForceThrow *Error 值转成可被 try/catch 捕获的 *ThrowError 信号。
+// 调用点经 rethrowBridgeError 消费 → handleThrow 正常匹配 try 处理器。
+func namespaceThrowError(v object.Value) error {
+	if e, ok := v.(*object.Error); ok && e.ForceThrow {
+		return &ThrowError{Value: e}
+	}
+	return nil
+}
+
 // proxyTrap 按 trapName 分发代理 trap (规范 Proxy 内部方法共用的前段)。
 // 返回 (result, handled, err):
 //   - revoked proxy → TypeError (所有内部方法共享的校验, T5 r8dXes);
@@ -107,11 +117,19 @@ func protoChainHasProxy(v object.Value) bool {
 func (vm *VM) getPropProtoAware(obj object.Value, name string) (object.Value, bool, error) {
 	if !protoChainHasProxy(obj) {
 		v, found := obj.GetProperty(name)
+		if found {
+			if terr := namespaceThrowError(v); terr != nil {
+				return object.UndefinedSingleton, false, terr
+			}
+		}
 		return v, found, nil
 	}
 	o := obj.(*object.Object)
 	for cur := o; cur != nil; {
 		if d, found := cur.OwnDescriptor(name); found && !d.Deleted {
+			if terr := namespaceThrowError(d.Value); terr != nil {
+				return object.UndefinedSingleton, false, terr
+			}
 			if acc, isAcc := d.Value.(*object.Accessor); isAcc {
 				if acc.Getter != nil && object.IsCallable(acc.Getter) {
 					return object.CallFunction(acc.Getter, obj), true, nil
@@ -138,6 +156,11 @@ func (vm *VM) getPropProtoAware(obj object.Value, name string) (object.Value, bo
 		cur = cp
 	}
 	v, found := obj.GetProperty(name)
+	if found {
+		if terr := namespaceThrowError(v); terr != nil {
+			return object.UndefinedSingleton, false, terr
+		}
+	}
 	return v, found, nil
 }
 

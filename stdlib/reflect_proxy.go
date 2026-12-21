@@ -198,6 +198,11 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if !found {
 			return object.UndefinedSingleton
 		}
+		// 模块命名空间未初始化绑定: NamespaceGet 返回 ForceThrow ReferenceError
+		// 值, 必须作为错误抛出而不是当成属性值返回。
+		if e, isErr := val.(*object.Error); isErr && e.ForceThrow {
+			return e
+		}
 		return val
 	}))
 
@@ -207,11 +212,15 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if errVal != nil {
 			return errVal
 		}
-		if len(args) < 3 {
-			return object.NewTypeError("Reflect.set: value is required")
+		if len(args) < 2 {
+			return object.NewTypeError("Reflect.set: property key is required")
 		}
 		key := toPropKey(args[1])
-		val := args[2]
+		// V 可省略 (缺省 undefined): Reflect.set(obj, key) 合法。
+		val := object.Value(object.UndefinedSingleton)
+		if len(args) > 2 {
+			val = args[2]
+		}
 		var receiver object.Value = args[0]
 		if len(args) > 3 {
 			receiver = args[3]
@@ -260,6 +269,10 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		}
 		// 不可写 / 不可扩展时必须返回 false，而不是无条件 true
 		if o, ok := target.(*object.Object); ok {
+			if o.Namespace != nil {
+				// 模块命名空间 [[Set]] 恒 false (只读视图)。
+				return object.FalseSingleton
+			}
 			if desc, exists := o.Properties[key]; exists {
 				if !desc.Writable {
 					return object.FalseSingleton
@@ -299,6 +312,15 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 				return object.NewBoolean(found)
 			}
 			return object.NewBoolean(ta.HasProperty(key))
+		}
+		// 模块命名空间: 导出的字符串键恒 has (含未初始化绑定), 符号键只有
+		// @@toStringTag 存在; 不能走 GetProperty (会提前触发 ReferenceError)。
+		if o, ok := target.(*object.Object); ok && o.Namespace != nil {
+			if sym, isSym := args[1].(*object.Symbol); isSym {
+				return object.NewBoolean(o.HasOwnSymbolProperty(sym))
+			}
+			_, found, _ := o.Namespace.NamespaceLookup(key)
+			return object.NewBoolean(found)
 		}
 		_, found := target.GetProperty(key)
 		// Array.GetProperty 对任意数字索引都返回 (undefined, true)，
@@ -346,6 +368,13 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		}
 		if p, ok := target.(*object.Proxy); ok {
 			target = p.Target
+		}
+		// 模块命名空间符号键: @@toStringTag 不可配置 → false; 其它符号键
+		// 不存在 → OrdinaryDelete 返回 true。
+		if sym, isSym := args[1].(*object.Symbol); isSym {
+			if o, ok := target.(*object.Object); ok && o.Namespace != nil {
+				return object.NewBoolean(o.DeleteSymbolProperty(sym))
+			}
 		}
 		// 走 DeleteProperty 而不是直接 delete map: 后者会漏掉
 		// Object.InsertOrder 的清理，导致键重新加入后顺序错乱。
@@ -706,6 +735,24 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 					return object.NewBoolean(okSet)
 				}
 			}
+			if o, isObj := target.(*object.Object); isObj && o.Namespace != nil {
+				if sym, isSym := args[1].(*object.Symbol); isSym {
+					okDef, errV := o.NamespaceDefineOwnSymbol(sym, parsed.hasValue, parsed.desc.Value,
+						parsed.hasWritable, parsed.desc.Writable, parsed.hasEnumerable, parsed.desc.Enumerable,
+						parsed.hasConfigurable, parsed.desc.Configurable, parsed.isAccessor())
+					if errV != nil {
+						return errV
+					}
+					return object.NewBoolean(okDef)
+				}
+				okDef, errV := o.NamespaceDefineOwnString(key, parsed.hasValue, parsed.desc.Value,
+					parsed.hasWritable, parsed.desc.Writable, parsed.hasEnumerable, parsed.desc.Enumerable,
+					parsed.hasConfigurable, parsed.desc.Configurable, parsed.isAccessor())
+				if errV != nil {
+					return errV
+				}
+				return object.NewBoolean(okDef)
+			}
 			store.DefineOwn(key, parsedToDesc(parsed))
 			return object.TrueSingleton
 		}
@@ -726,9 +773,20 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if pxy, ok := target.(*object.Proxy); ok {
 			return proxyGetOwnPropertyDescriptor(pxy, args[1])
 		}
+		if sym, isSym := args[1].(*object.Symbol); isSym {
+			if sp, ok := target.(object.SymbolPropertyStore); ok {
+				if d, exists := sp.GetSymbolPropertyDescriptor(sym); exists {
+					return describeProperty(d)
+				}
+			}
+			return object.UndefinedSingleton
+		}
 		if store, ok := target.(object.OwnPropertyStore); ok {
 			key := toPropKey(args[1])
 			if d, exists := store.OwnDescriptor(key); exists {
+				if e, isErr := d.Value.(*object.Error); isErr && e.ForceThrow {
+					return e
+				}
 				return describeProperty(d)
 			}
 		}

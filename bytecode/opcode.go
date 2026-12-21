@@ -374,7 +374,16 @@ const (
 	// 常量索引, 但只解析模块路径、不加载/求值模块本体; 运行时推入延迟命名空间
 	// Proxy, 由首次规范规定的命名空间操作触发求值 (sec-import-defer)。
 	OP_IMPORT_DEFER Opcode = 0xE7
-	OP_EXPORT       Opcode = 0xE1 // export value (operand = export name constant index)
+	// OP_DYNAMIC_IMPORT_DEFER: `import.defer(spec)` —— 与 OP_DYNAMIC_IMPORT
+	// 同栈序 (栈顶 specifier → 推入 Promise), 但 resolve 的是延迟命名空间
+	// Proxy (首次规范触发点才求值目标模块), 且同一模块跨静态/动态 defer
+	// 共享同一个 Proxy 身份。
+	OP_DYNAMIC_IMPORT_DEFER Opcode = 0xE8
+	// OP_IMPORT_GET: 与 OP_GET_PROP 同栈序, 用于 import 声明把命名空间导出
+	// 拷入本地绑定。模块实例化先于求值, 自导入/循环导入时目标绑定尚未初始化
+	// (TDZ) 不在此处抛 ReferenceError —— 记 undefined, TDZ 由绑定自身访问时报。
+	OP_IMPORT_GET Opcode = 0xE9
+	OP_EXPORT     Opcode = 0xE1 // export value (operand = export name constant index)
 	// OP_EXPORT_BINDING: 导出一个模块顶层的词法绑定 (活绑定)。
 	// 不弹栈; operand = 常量池索引, 指向 [导出名(str), 槽位(int)] 数组。
 	// VM 记录"导出名 → 顶层帧 Locals[slot]"的读取器, 导入方取用时才读值,
@@ -575,8 +584,9 @@ var opcodeNames = map[Opcode]string{
 	OP_PUSH_TRY: "PUSH_TRY", OP_PUSH_FINALLY: "PUSH_FINALLY",
 	OP_POP_TRY: "POP_TRY", OP_THROW: "THROW", OP_END_FINALLY: "END_FINALLY",
 	OP_PUSH_RET_TRY: "PUSH_RET_TRY",
-	OP_IMPORT:       "IMPORT", OP_IMPORT_DEFER: "IMPORT_DEFER", OP_EXPORT: "EXPORT",
-	OP_EXPORT_BINDING: "EXPORT_BINDING", OP_EXPORT_FROM: "EXPORT_FROM", OP_EXPORT_STAR: "EXPORT_STAR",
+	OP_IMPORT:       "IMPORT", OP_IMPORT_DEFER: "IMPORT_DEFER", OP_IMPORT_GET: "IMPORT_GET", OP_EXPORT: "EXPORT",
+	OP_DYNAMIC_IMPORT_DEFER: "DYNAMIC_IMPORT_DEFER",
+	OP_EXPORT_BINDING:       "EXPORT_BINDING", OP_EXPORT_FROM: "EXPORT_FROM", OP_EXPORT_STAR: "EXPORT_STAR",
 	OP_DISPOSE_ADD:       "DISPOSE_ADD",
 	OP_DISPOSE_EXIT:      "DISPOSE_EXIT",
 	OP_TO_NUMBER:         "TO_NUMBER",

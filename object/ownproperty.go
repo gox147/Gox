@@ -109,11 +109,31 @@ func (o *Object) EnumerableOwnKeys() []string { return o.EnumerableKeys() }
 func (o *Object) HasOwn(name string) bool { return o.HasOwnProperty(name) }
 
 func (o *Object) OwnDescriptor(name string) (PropertyDescriptor, bool) {
+	if o.Namespace != nil {
+		v, found, uninit := o.Namespace.NamespaceLookup(name)
+		if !found {
+			return PropertyDescriptor{}, false
+		}
+		if uninit {
+			v = NamespaceReferenceError(name)
+		}
+		return PropertyDescriptor{
+			Value:        v,
+			Writable:     true,
+			Enumerable:   true,
+			Configurable: false,
+		}, true
+	}
 	d, ok := o.Properties[name]
 	return d, ok
 }
 
 func (o *Object) DefineOwn(name string, desc PropertyDescriptor) bool {
+	if o.Namespace != nil {
+		ok, errV := o.NamespaceDefineOwnString(name, true, desc.Value,
+			true, desc.Writable, true, desc.Enumerable, true, desc.Configurable, false)
+		return errV == nil && ok
+	}
 	o.DefineOwnProperty(name, desc)
 	return true
 }

@@ -39,6 +39,15 @@ func (vm *VM) newDeferredNamespace(spec string) (object.Value, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 同一模块的延迟命名空间恒等 (静态 import defer / 动态 import.defer /
+	// 跨模块 re-export): 首次创建后缓存, 后续直接返回同一 Proxy。
+	if vm.deferredNamespaces != nil {
+		if cached, ok := vm.deferredNamespaces[absPath]; ok {
+			return cached, nil
+		}
+	} else {
+		vm.deferredNamespaces = map[string]object.Value{}
+	}
 
 	// 预编译一次只为两件事: 提前暴露源码语法错误 + 探测 TLA。
 	// 真正的执行仍在首次触发时进行 (loadModuleFile 会再编译一次; defer
@@ -56,11 +65,21 @@ func (vm *VM) newDeferredNamespace(spec string) (object.Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		return mod.buildNamespace(nil), nil
+		ns := mod.buildNamespace(nil)
+		vm.deferredNamespaces[absPath] = ns
+		return ns, nil
 	}
 
 	target := object.NewObjectWithProto(nil)
 	target.Extensible = false // namespace exotic object 恒不可扩展
+	// 延迟命名空间恒自有 @@toStringTag = "Deferred Module" (不可写/不可枚举/
+	// 不可配置), 求值后拷贝导出属性时必须保留它而不是覆盖成 "Module"。
+	target.DefineOwnSymbolProperty(object.GetGlobalSymbol("Symbol.toStringTag"), object.PropertyDescriptor{
+		Value:        object.NewString("Deferred Module"),
+		Writable:     false,
+		Enumerable:   false,
+		Configurable: false,
+	})
 	st := &deferredNamespaceState{
 		vm:      vm,
 		spec:    spec,
@@ -86,8 +105,8 @@ func (vm *VM) newDeferredNamespace(spec string) (object.Value, error) {
 	}))
 	handler.SetBuiltinProperty("has", object.NewBuiltin("has", func(args ...object.Value) object.Value {
 		key := args[1]
-		if _, isSym := key.(*object.Symbol); isSym {
-			return object.NewBoolean(false)
+		if sym, isSym := key.(*object.Symbol); isSym {
+			return object.NewBoolean(st.target.HasOwnSymbolProperty(sym))
 		}
 		if name, ok := key.(*object.String); ok && name.Value == "then" {
 			return object.NewBoolean(false)
@@ -105,15 +124,22 @@ func (vm *VM) newDeferredNamespace(spec string) (object.Value, error) {
 			return errVal
 		}
 		keys := st.target.OwnKeys()
-		elems := make([]object.Value, len(keys))
-		for i, k := range keys {
-			elems[i] = object.NewString(k)
+		syms := st.target.SymbolKeys()
+		elems := make([]object.Value, 0, len(keys)+len(syms))
+		for _, k := range keys {
+			elems = append(elems, object.NewString(k))
+		}
+		for _, sym := range syms {
+			elems = append(elems, sym)
 		}
 		return object.NewArray(elems)
 	}))
 	handler.SetBuiltinProperty("getOwnPropertyDescriptor", object.NewBuiltin("getOwnPropertyDescriptor", func(args ...object.Value) object.Value {
 		key := args[1]
-		if _, isSym := key.(*object.Symbol); isSym {
+		if sym, isSym := key.(*object.Symbol); isSym {
+			if desc, found := st.target.GetSymbolPropertyDescriptor(sym); found {
+				return deferredDescriptorObject(desc)
+			}
 			return object.UndefinedSingleton
 		}
 		if name, ok := key.(*object.String); ok && name.Value == "then" {
@@ -135,9 +161,29 @@ func (vm *VM) newDeferredNamespace(spec string) (object.Value, error) {
 		return object.NewBoolean(false)
 	}))
 	handler.SetBuiltinProperty("defineProperty", object.NewBuiltin("defineProperty", func(args ...object.Value) object.Value {
+		key := args[1]
+		if _, isSym := key.(*object.Symbol); isSym {
+			return object.NewBoolean(false)
+		}
+		if name, ok := key.(*object.String); ok && name.Value == "then" {
+			return object.NewBoolean(false)
+		}
+		if errVal := st.ensure(); errVal != nil {
+			return errVal
+		}
 		return object.NewBoolean(false)
 	}))
 	handler.SetBuiltinProperty("deleteProperty", object.NewBuiltin("deleteProperty", func(args ...object.Value) object.Value {
+		key := args[1]
+		if _, isSym := key.(*object.Symbol); isSym {
+			return object.NewBoolean(false)
+		}
+		if name, ok := key.(*object.String); ok && name.Value == "then" {
+			return object.NewBoolean(false)
+		}
+		if errVal := st.ensure(); errVal != nil {
+			return errVal
+		}
 		return object.NewBoolean(false)
 	}))
 	handler.SetBuiltinProperty("getPrototypeOf", object.NewBuiltin("getPrototypeOf", func(args ...object.Value) object.Value {
@@ -160,6 +206,7 @@ func (vm *VM) newDeferredNamespace(spec string) (object.Value, error) {
 	if perr != nil {
 		return nil, fmt.Errorf("import defer: 创建延迟命名空间失败: %v", perr)
 	}
+	vm.deferredNamespaces[absPath] = proxy
 	return proxy, nil
 }
 
@@ -263,7 +310,10 @@ func (st *deferredNamespaceState) ensure() object.Value {
 			st.target.DefineOwnProperty(k, desc)
 		}
 	}
-	for _, sym := range ns.SymbolKeyList {
+	for _, sym := range ns.SymbolKeys() {
+		if object.IsToStringTagSymbol(sym) {
+			continue // 保留延迟命名空间自己的 "Deferred Module" 标签
+		}
 		if desc, found := ns.GetSymbolPropertyDescriptor(sym); found {
 			st.target.DefineOwnSymbolProperty(sym, desc)
 		}
