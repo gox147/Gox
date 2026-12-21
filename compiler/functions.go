@@ -273,6 +273,7 @@ func (c *Compiler) compileFunctionSelf(name, selfName string, params []*ast.Para
 	selfSlot := -1
 	if selfName != "" && fnScope.ResolveLocal(selfName) == nil {
 		sym := fnScope.Define(selfName, true)
+		sym.IsFnSelf = true
 		sym.Declared = true // 函数体内 let 同名 → SyntaxError (规范行为)
 		selfSlot = sym.Slot
 	}
@@ -685,6 +686,16 @@ func namedTargetName(target ast.Expression) string {
 // 关键纪律 —— "不该有名字" 的形态绝不能走到这里: 成员赋值右侧 (o.k = fn)、
 // 实参、下标、逗号表达式、数组/对象字面量元素等都不经过本函数, 因此不会被
 // 误命名。只有"绑定到标识符名"或"属性定义"的语境才调用它。
+
+// compileNamedOrPlain 在赋值目标为括号包裹的标识符 ((fn) = ...) 时禁用
+// NamedEvaluation: 规范里 ParenthesizedExpression 不是 IsIdentifierRef,
+// 右侧匿名函数保持空名 (fn-name-lhs-cover)。
+func (c *Compiler) compileNamedOrPlain(expr ast.Expression, name string, parenthesized bool) error {
+	if parenthesized {
+		return c.compileExpression(expr)
+	}
+	return c.compileNamedExpression(expr, name)
+}
 
 func (c *Compiler) compileNamedExpression(expr ast.Expression, name string) error {
 	if !isAnonymousFunctionDefinition(expr) {

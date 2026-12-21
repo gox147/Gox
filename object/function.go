@@ -781,6 +781,28 @@ func NamePropertyOf(v Value) (PropertyDescriptor, bool) {
 	return PropertyDescriptor{}, false
 }
 
+// SetFunctionName 实现规范 SetFunctionName(F, name) 的结果落地: 把函数值的
+// name 自有属性改成 name (描述符恒为 {writable:false, enumerable:false,
+// configurable:true}, 由 NamePropertyOf 统一给出)。
+//
+// 编译期已知名字的函数直接把名字编进 FunctionMetadata; 计算属性名的方法/
+// 访问器/匿名函数值只能在运行期拿到键, 由 OP_SET_FUNCTION_NAME 调本函数。
+// Closure 的 name 优先读 Props["name"] (与 NamePropertyOf / GetProperty 的
+// 优先级一致), 故写 Props 即可且不会污染共享的 CompiledFunction。
+func SetFunctionName(v Value, name string) {
+	switch f := v.(type) {
+	case *Closure:
+		if f.Props == nil {
+			f.Props = make(map[string]Value)
+		}
+		f.Props["name"] = NewString(name)
+	case *BuiltinFunction:
+		f.Name = name
+	case *BuiltinMethod:
+		f.Name = name
+	}
+}
+
 // BuiltinMethod 表示需要 this 绑定的内建方法。
 // 用于 Array.prototype.push, String.prototype.toUpperCase 等原型方法。
 // this 作为第一个参数传递，实际参数从 args 切片获取。

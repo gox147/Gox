@@ -568,6 +568,11 @@ func (c *Compiler) emitStore(sym *Symbol) {
 // 故这里必须自己守卫, 否则模块顶层 const 完全可变。
 
 func (c *Compiler) emitLocalStore(sym *Symbol) {
+	if sym.IsFnSelf {
+		nameIdx := c.constants.AddConstant(object.NewString(sym.Name))
+		c.emitter.Emit(bytecode.OP_STORE_FN_SELF, nameIdx)
+		return
+	}
 	if sym.IsConst {
 		nameIdx := c.constants.AddConstant(object.NewString(sym.Name))
 		c.emitter.Emit(bytecode.OP_STORE_CONST_GUARD, nameIdx)
@@ -893,7 +898,7 @@ func (c *Compiler) compileAssignmentCore(node *ast.AssignmentExpression, discard
 			ref := c.emitWithRef(c.buildWithRef(left.Value, sym))
 			c.emitter.Emit(bytecode.OP_WITH_RESOLVE, ref)
 			if node.Operator == "=" {
-				if err := c.compileNamedExpression(node.Right, left.Value); err != nil {
+				if err := c.compileNamedOrPlain(node.Right, left.Value, left.Parenthesized); err != nil {
 					return false, err
 				}
 				c.emitter.Emit(bytecode.OP_WITH_STORE, ref)
@@ -910,7 +915,7 @@ func (c *Compiler) compileAssignmentCore(node *ast.AssignmentExpression, discard
 		if sym == nil || (sym.Depth == 0 && !c.moduleMode) {
 			// 全局变量: 读写共享全局环境
 			if node.Operator == "=" {
-				if err := c.compileNamedExpression(node.Right, left.Value); err != nil {
+				if err := c.compileNamedOrPlain(node.Right, left.Value, left.Parenthesized); err != nil {
 					return false, err
 				}
 				if discard {
@@ -938,7 +943,7 @@ func (c *Compiler) compileAssignmentCore(node *ast.AssignmentExpression, discard
 
 		if node.Operator == "=" {
 			// x = val: 编译右值, DUP, STORE
-			if err := c.compileNamedExpression(node.Right, left.Value); err != nil {
+			if err := c.compileNamedOrPlain(node.Right, left.Value, left.Parenthesized); err != nil {
 				return false, err
 			}
 			if discard {
@@ -1848,6 +1853,7 @@ func (c *Compiler) emitEvalSuperProperty(node *ast.MemberExpression) error {
 //     getProto(getProto(this));
 //   - 类静态语境: 派生类 base = <Super> (父类构造器本身); 基类 base =
 //     getProto(<Class>) (= Function.prototype); 匿名类退化为 getProto(this)。
+//
 // 直接 eval 单元走 evalSuperHome 另一套 (见 emitEvalSuperBase)。
 func (c *Compiler) emitSuperPropertyBase() error {
 	if c.evalSuperHome != nil {
@@ -2111,6 +2117,16 @@ func (c *Compiler) compileObjectLiteral(node *ast.ObjectLiteral) error {
 				if err := c.compileExpression(prop.Key); err != nil {
 					return err
 				} // [obj, obj, fn, key]
+				// 访问器名按规范带 get/set 前缀, 且计算键只有运行期才知道:
+				// SWAP 成 [key, fn] 后由 OP_SET_FUNCTION_NAME 命名, 再 SWAP 回
+				// [fn, key] 交给 SET_*_DYN (键已被该指令转成原语, 不二次求值)。
+				c.emitter.EmitNoOperand(bytecode.OP_SWAP)
+				namePrefix := uint16(1)
+				if prop.Kind == ast.PROP_SETTER {
+					namePrefix = 2
+				}
+				c.emitter.Emit(bytecode.OP_SET_FUNCTION_NAME, namePrefix)
+				c.emitter.EmitNoOperand(bytecode.OP_SWAP)
 				if prop.Kind == ast.PROP_GETTER {
 					c.emitter.EmitNoOperand(bytecode.OP_SET_GETTER_DYN)
 				} else {
@@ -2152,6 +2168,12 @@ func (c *Compiler) compileObjectLiteral(node *ast.ObjectLiteral) error {
 			} // [obj, obj, val, key]
 			// SWAP → [obj, obj, key, val]
 			c.emitter.EmitNoOperand(bytecode.OP_SWAP)
+			// 计算键方法定义 / 匿名函数值: 规范 NamedEvaluation 要按运行期键
+			// 命名 (SetFunctionName); 带显式名字的函数/类表达式不在此列。
+			if prop.Kind == ast.PROP_METHOD ||
+				(prop.Kind == ast.PROP_INIT && isAnonymousFunctionDefinition(prop.Value)) {
+				c.emitter.Emit(bytecode.OP_SET_FUNCTION_NAME, 0)
+			}
 			// DEF_PROP_DYN → pops val, key, obj (CreateDataProperty 自有属性,
 			// 见 opcode.go OP_DEF_PROP_DYN 说明); pushes val → [obj, val]
 			c.emitter.EmitNoOperand(bytecode.OP_DEF_PROP_DYN)

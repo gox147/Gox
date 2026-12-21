@@ -12,7 +12,10 @@ type Symbol struct {
 	Name    string
 	Slot    int  // 在局部变量数组中的槽位号
 	IsConst bool // 是否 const 绑定
-	Depth   int  // 作用域深度 (0=全局)
+	// IsFnSelf 标记命名函数表达式的自引用绑定: 它是不可变绑定, 但赋值
+	// 语义不同于 const —— 严格模式抛 TypeError, 非严格模式静默忽略。
+	IsFnSelf bool
+	Depth    int // 作用域深度 (0=全局)
 
 	// IsFnDecl 标记函数声明。同一作用域内函数声明允许重复，
 	// 但 let/const/class 与任何已有声明同名都是编译期错误。

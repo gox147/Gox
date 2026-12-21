@@ -552,8 +552,14 @@ func (c *Compiler) compileStaticElements(superName string, statics []*ast.ClassM
 		}
 		// 编译静态方法函数
 		// class 静态方法是"方法定义": 无 [[Construct]] / 无 prototype。
+		fnName := m.Name
+		if m.IsGetter {
+			fnName = "get " + m.Name
+		} else if m.IsSetter {
+			fnName = "set " + m.Name
+		}
 		c.methodFnDepth++
-		meta, err := c.compileFunctionWithStrict(true, m.Name, m.Parameters, m.Body, false, m.IsGenerator, m.IsAsync)
+		meta, err := c.compileFunctionWithStrict(true, fnName, m.Parameters, m.Body, false, m.IsGenerator, m.IsAsync)
 		c.methodFnDepth--
 		if err != nil {
 			return err
@@ -566,6 +572,15 @@ func (c *Compiler) compileStaticElements(superName string, statics []*ast.ClassM
 			if err := c.emitStaticKey(m.ComputedKey); err != nil {
 				return err
 			}
+			c.emitter.EmitNoOperand(bytecode.OP_SWAP)
+			namePrefix := uint16(0)
+			if m.IsGetter {
+				namePrefix = 1
+			} else if m.IsSetter {
+				namePrefix = 2
+			}
+			c.emitter.Emit(bytecode.OP_SET_FUNCTION_NAME, namePrefix)
+			c.emitter.EmitNoOperand(bytecode.OP_SWAP)
 			switch {
 			case m.IsGetter:
 				c.emitter.EmitNoOperand(bytecode.OP_SET_GETTER_DYN_NE)
@@ -823,8 +838,17 @@ func (c *Compiler) compileClassMethodToObject(m *ast.ClassMethod, className, sup
 	c.superHome = superHomeCtx{Kind: superHomeClassInstance, Name: className, SuperName: superName}
 	// class 方法是"方法定义": 无 [[Construct]] / 无 prototype (构造函数走
 	// compileClassConstructor, 不经此路径, 保留 prototype)。
+	// 访问器 name 按规范带 get/set 前缀 (10.2.9 SetFunctionName)。
+	fnName := m.Name
+	if !m.IsPrivate {
+		if m.IsGetter {
+			fnName = "get " + m.Name
+		} else if m.IsSetter {
+			fnName = "set " + m.Name
+		}
+	}
 	c.methodFnDepth++
-	meta, err := c.compileFunctionWithStrict(true, m.Name, m.Parameters, m.Body, false, m.IsGenerator, m.IsAsync)
+	meta, err := c.compileFunctionWithStrict(true, fnName, m.Parameters, m.Body, false, m.IsGenerator, m.IsAsync)
 	c.methodFnDepth--
 	c.superHome = prevSH
 	c.currentSuperClass = prevSuper
@@ -857,6 +881,17 @@ func (c *Compiler) compileClassMethodToObject(m *ast.ClassMethod, className, sup
 		if err := c.compileExpression(m.ComputedKey); err != nil {
 			return err
 		}
+		// 计算键方法/访问器运行期按实际键命名 (SetFunctionName):
+		// [fn, key] → SWAP → [key, fn] → 命名 → SWAP → [fn, key]。
+		c.emitter.EmitNoOperand(bytecode.OP_SWAP)
+		namePrefix := uint16(0)
+		if m.IsGetter {
+			namePrefix = 1
+		} else if m.IsSetter {
+			namePrefix = 2
+		}
+		c.emitter.Emit(bytecode.OP_SET_FUNCTION_NAME, namePrefix)
+		c.emitter.EmitNoOperand(bytecode.OP_SWAP)
 		switch {
 		case m.IsGetter:
 			c.emitter.EmitNoOperand(bytecode.OP_SET_GETTER_DYN_NE)

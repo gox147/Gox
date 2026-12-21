@@ -103,16 +103,18 @@ func newPromiseCapability(thisVal object.Value) (*promiseCapability, object.Valu
 	}
 	if isBuiltinPromiseCtor(thisVal) {
 		p := object.NewPromise()
-		resolve := object.NewBuiltin("resolve", func(args ...object.Value) object.Value {
+		resolve := object.NewBuiltin("", func(args ...object.Value) object.Value {
 			p.Resolve(argAt(args, 0))
 			return object.UndefinedSingleton
 		})
 		resolve.SetFunctionLength(1)
-		reject := object.NewBuiltin("reject", func(args ...object.Value) object.Value {
+		resolve.NotConstructable = true
+		reject := object.NewBuiltin("", func(args ...object.Value) object.Value {
 			p.Reject(argAt(args, 0))
 			return object.UndefinedSingleton
 		})
 		reject.SetFunctionLength(1)
+		reject.NotConstructable = true
 		return &promiseCapability{promise: p, resolve: resolve, reject: reject}, nil
 	}
 	cap := &promiseCapability{}
@@ -177,7 +179,7 @@ func setupPromise(env *runtime.Environment, reg *object.RealmRegistry) {
 		// (含 executor throw 触发的 reject) 一律忽略
 		// (exception-after-resolve-in-executor 族)。
 		alreadyResolved := false
-		resolve := object.NewBuiltin("resolve", func(args ...object.Value) object.Value {
+		resolve := object.NewBuiltin("", func(args ...object.Value) object.Value {
 			if !alreadyResolved {
 				alreadyResolved = true
 				val := object.Value(object.UndefinedSingleton)
@@ -188,8 +190,9 @@ func setupPromise(env *runtime.Environment, reg *object.RealmRegistry) {
 			}
 			return object.UndefinedSingleton
 		})
+		resolve.NotConstructable = true
 
-		reject := object.NewBuiltin("reject", func(args ...object.Value) object.Value {
+		reject := object.NewBuiltin("", func(args ...object.Value) object.Value {
 			if !alreadyResolved {
 				alreadyResolved = true
 				reason := object.Value(object.UndefinedSingleton)
@@ -200,6 +203,7 @@ func setupPromise(env *runtime.Environment, reg *object.RealmRegistry) {
 			}
 			return object.UndefinedSingleton
 		})
+		reject.NotConstructable = true
 
 		// 调用 executor(resolve, reject)
 		// 规范: executor 抛出的异常应让 Promise reject。
@@ -378,20 +382,22 @@ func setupPromise(env *runtime.Environment, reg *object.RealmRegistry) {
 		if cap.promise != nil {
 			// 内建快路径: 原闭包形态 (保留 settled-once 语义)。
 			p := cap.promise
-			resolveFn = object.NewBuiltin("resolve", func(rargs ...object.Value) object.Value {
+			resolveFn = object.NewBuiltin("", func(rargs ...object.Value) object.Value {
 				if !settled {
 					settled = true
 					p.Resolve(argAt(rargs, 0))
 				}
 				return object.UndefinedSingleton
 			})
-			rejectFn = object.NewBuiltin("reject", func(rargs ...object.Value) object.Value {
+			resolveFn.(*object.BuiltinFunction).NotConstructable = true
+			rejectFn = object.NewBuiltin("", func(rargs ...object.Value) object.Value {
 				if !settled {
 					settled = true
 					p.Reject(argAt(rargs, 0))
 				}
 				return object.UndefinedSingleton
 			})
+			rejectFn.(*object.BuiltinFunction).NotConstructable = true
 		} else {
 			// 用户构造器路径: 用注册进 capability 的 resolve/reject。
 			resolveFn = cap.resolve
@@ -606,13 +612,13 @@ func promiseKeyed(this object.Value, args []object.Value, settled bool) object.V
 		// onRejected: allKeyed → 以原原因 reject capability;
 		// allSettledKeyed → 记 {status:"rejected", reason} (rejected 输入
 		// 同样要应答, 否则结果永久 pending)。
-		onRejected := reactionBuiltin("__keyed_reject", func(rargs ...object.Value) object.Value {
+		onRejected := reactionBuiltin("", func(rargs ...object.Value) object.Value {
 			_ = cap.callReject(argAt(rargs, 0))
 			remaining = -1 // 阻止后续 finish
 			return object.UndefinedSingleton
 		})
 		if settled {
-			onRejected = reactionBuiltin("__keyed_reject_status", func(rargs ...object.Value) object.Value {
+			onRejected = reactionBuiltin("", func(rargs ...object.Value) object.Value {
 				statuses[idx] = object.NewObjectWithProto(object.GetObjectPrototype())
 				statuses[idx].(*object.Object).SetProperty("status", object.NewString("rejected"))
 				statuses[idx].(*object.Object).SetProperty("reason", argAt(rargs, 0))
@@ -624,7 +630,7 @@ func promiseKeyed(this object.Value, args []object.Value, settled bool) object.V
 			})
 		}
 		errVal := promiseAttach(nextPromise,
-			reactionBuiltin("__keyed_resolve", func(fargs ...object.Value) object.Value {
+			reactionBuiltin("", func(fargs ...object.Value) object.Value {
 				if settled {
 					statuses[idx] = object.NewObjectWithProto(object.GetObjectPrototype())
 					statuses[idx].(*object.Object).SetProperty("status", object.NewString("fulfilled"))

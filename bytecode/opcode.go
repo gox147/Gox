@@ -258,6 +258,9 @@ const (
 	// specifier (ToString 的副作用必须发生, 用例会数它被调用几次) 再把
 	// Promise reject 成 SyntaxError。与 OP_DYNAMIC_IMPORT 同栈序, 不同语义。
 	OP_IMPORT_SOURCE Opcode = 0x89
+	// OP_STORE_FN_SELF: 命名函数表达式自引用绑定的赋值语义 (严格模式
+	// TypeError, 非严格模式静默忽略), operand = 名字常量索引。
+	OP_STORE_FN_SELF Opcode = 0x8C
 
 	// OP_NEW_REGEXP 弹出栈顶的 flags、pattern 两个字符串常量, 构造一个全新的
 	// RegExp 实例压栈。正则字面量每次求值都必须产生新对象 (12.2.5.2
@@ -517,6 +520,14 @@ const (
 	OP_GET_SUPER_INDEX Opcode = 0xFC
 	OP_SET_SUPER_PROP  Opcode = 0xFD
 	OP_SET_SUPER_INDEX Opcode = 0xFE
+
+	// OP_SET_FUNCTION_NAME 实现 SetFunctionName (10.2.9): 计算属性名的方法/
+	// 访问器/匿名函数值在运行期拿到键后再命名 (编译期键未知)。
+	// 栈: [..., key, val] → [..., key', val] (val 在栈顶); key 就地做一次
+	// ToPropertyKey 并留在栈上 (后续 DEF_PROP_DYN/SET_METHOD_DYN 再做
+	// ToPropertyKey 时已是原语, 不会二次触发用户代码)。
+	// operand 前缀: 0 = 无, 1 = "get ", 2 = "set " (访问器命名)。
+	OP_SET_FUNCTION_NAME Opcode = 0xFF
 )
 
 // InstructionSize 是每条指令的字节长度 (固定 3 字节)。
@@ -617,6 +628,8 @@ var opcodeNames = map[Opcode]string{
 	OP_GET_SUPER_INDEX:   "GET_SUPER_INDEX",
 	OP_SET_SUPER_PROP:    "SET_SUPER_PROP",
 	OP_SET_SUPER_INDEX:   "SET_SUPER_INDEX",
+	OP_SET_FUNCTION_NAME: "SET_FUNCTION_NAME",
+	OP_STORE_FN_SELF:     "STORE_FN_SELF",
 }
 
 // Name 返回操作码的可读名称。

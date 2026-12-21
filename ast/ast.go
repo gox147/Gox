@@ -81,6 +81,10 @@ func (p *Program) String() string {
 type Identifier struct {
 	Token lexer.Token
 	Value string
+	// Parenthesized 标记该标识符在源码中被括号包裹过 (如 `(fn) = ...`)。
+	// 规范里括号内的 LeftHandSideExpression 不是 IsIdentifierRef, 赋值右侧的
+	// 匿名函数不做 NamedEvaluation (fn-name-lhs-cover)。
+	Parenthesized bool
 }
 
 func (i *Identifier) TokenLiteral() string { return i.Token.Literal }

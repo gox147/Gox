@@ -405,6 +405,20 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			if err := vm.throwNamedError("TypeError", "Assignment to constant variable: %s", name); err != nil {
 				return err
 			}
+		case bytecode.OP_STORE_FN_SELF:
+			// 命名函数表达式的自引用绑定赋值: 非严格模式静默忽略 (只弹值),
+			// 严格模式抛 TypeError (规范 CreateImmutableBinding(..., false) +
+			// PutValue 的严格标志)。
+			vm.stack.Pop()
+			if vm.currentFrameIsStrict() {
+				name := ""
+				if s, ok := frame.Constants.Get(operand).(*object.String); ok {
+					name = s.Value
+				}
+				if err := vm.throwNamedError("TypeError", "Assignment to constant variable: %s", name); err != nil {
+					return err
+				}
+			}
 		case bytecode.OP_STORE_LEXICAL:
 			// 对局部 let 绑定赋值 —— 槽位若仍为 nil 说明尚未求值到声明语句
 			// (TDZ), 抛 ReferenceError; 否则与 OP_STORE 同。与 OP_LOAD 的 TDZ
@@ -2040,6 +2054,36 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				}
 				continue
 			}
+		// OP_SET_FUNCTION_NAME: 运行期 SetFunctionName。栈 [..., key, val]。
+		// 计算属性名的方法/访问器/匿名函数值在编译期不知道键, 在定义前用本
+		// 指令按键命名; key 就地转 ToPropertyKey 后放回栈上 (后续 DYN 指令
+		// 再处理已是原语, 不会二次触发用户代码)。
+		case bytecode.OP_SET_FUNCTION_NAME:
+			val := vm.stack.Pop()
+			key := vm.toPropertyKey(vm.stack.Pop())
+			if err := vm.checkCallbackErr(); err != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
+					return terr
+				}
+				continue
+			}
+			propName := ""
+			if sym, ok := key.(*object.Symbol); ok {
+				if sym.HasDescription {
+					propName = "[" + sym.Description + "]"
+				}
+			} else {
+				propName = toJSString(key)
+			}
+			switch operand {
+			case 1:
+				propName = "get " + propName
+			case 2:
+				propName = "set " + propName
+			}
+			object.SetFunctionName(val, propName)
+			vm.stack.Push(key)
+			vm.stack.Push(val)
 		case bytecode.OP_SET_GETTER, bytecode.OP_SET_SETTER:
 			// 栈: [obj, fn]; 设置 getter/setter 属性
 			fn := vm.stack.Pop()

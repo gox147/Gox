@@ -3124,6 +3124,9 @@ func (p *Parser) parseGroupedOrArrow() ast.Expression {
 			}}, false, ident.Token.StartOffset)
 		}
 	}
+	if id, ok := expr.(*ast.Identifier); ok {
+		id.Parenthesized = true
+	}
 	return expr
 }
 
