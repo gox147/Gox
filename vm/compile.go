@@ -68,6 +68,12 @@ func compileSourceOpts(src string, moduleMode, moduleEE, forbidNewTarget, evalTo
 	if evalTopLevel {
 		p.SetEvalTopLevel(true)
 	}
+	// 直接 eval 的调用点有 [[HomeObject]] 时, eval 顶层 super.x 合法
+	// (规范 18.2.1.1.1 PerformEval; 见 compiler.SetEvalSuperHome)。无 home
+	// 语境 (Has=false) 保持默认禁止, 由解析期早错拦下。
+	if superHome != nil && superHome.Has {
+		p.SetSuperPropertyAllowed(true)
+	}
 	program := p.ParseProgram()
 	if p.Errors().HasErrors() {
 		return nil, &sourceError{parse: true, msg: p.Errors().String()}

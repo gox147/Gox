@@ -177,6 +177,21 @@ type Parser struct {
 	// arrow eval 里的 new.target 静默变 undefined 而非 SyntaxError), 编译桥把该
 	// 单元整体标为禁止。此标志独立于 newTargetAllowed, 不受函数体进出影响。
 	newTargetForbidden bool
+
+	// superPropAllowed / superCallAllowed 标记当前位置 super.x / super() 是否
+	// 语法合法 (规范 13.3.7 SuperProperty / 13.3.6 SuperCall 的早错:
+	// "'super' keyword unexpected here")。
+	//   - 类方法 / 类字段初始化器 / static 块 / 对象字面量方法: prop=true;
+	//   - super() 仅在「派生类的 constructor」内合法 (箭头继承外层);
+	//   - 普通函数 (function 声明/表达式/async/generator) 一律重置为 false;
+	//   - 箭头函数词法继承 (不改写本对标志, 与 newTargetAllowed 同纪律)。
+	// 默认 false (script/module/eval 顶层)。
+	superPropAllowed bool
+	superCallAllowed bool
+	// classHeritageStack 是当前正在解析的 class 体是否有 extends 子句
+	// (class 解析在成员循环前压入, 退出时弹出) —— 供 constructor 的
+	// super() 合法性判定。
+	classHeritageStack []bool
 }
 
 // SetNewTargetForbidden 强制本编译单元内禁止 new.target (供 eval/Function 编译桥)。
@@ -191,6 +206,46 @@ func (p *Parser) enterNewTargetScope(nonArrow bool) func() {
 		p.newTargetAllowed = true
 	}
 	return func() { p.newTargetAllowed = prev }
+}
+
+// enterSuperScope 设置当前 super 合法性上下文, 返回恢复函数。
+// nonMethod=true (普通函数) 传 (false, false): 重置外层的 super 语境
+// (super 不跨普通函数继承); 方法传 (true, ...)。箭头函数不调用本函数。
+func (p *Parser) enterSuperScope(prop, call bool) func() {
+	prevProp, prevCall := p.superPropAllowed, p.superCallAllowed
+	p.superPropAllowed, p.superCallAllowed = prop, call
+	return func() { p.superPropAllowed, p.superCallAllowed = prevProp, prevCall }
+}
+
+// enterFunctionSuperScope 是普通函数 (function 声明/表达式/async) 入口用的
+// 包装: 通常重置为不允许 super (super 不跨普通函数继承)。唯一例外是 eval
+// 编译单元里最外层的合成包装函数 —— eval 源码被 stdlib 包成
+// `(function(){ ... })` (见 stdlib/eval.go buildAndRun), 它在 fnDepth==0 时
+// 进入, 其函数体就是 eval 源码的顶层; 直接 eval 有 [[HomeObject]] 时该层
+// super.x 合法 (SetSuperPropertyAllowed), 而 eval 源码内用户写的函数都在
+// fnDepth>=1 进入, 仍按普通函数重置为不允许。
+func (p *Parser) enterFunctionSuperScope() func() {
+	if p.evalTopLevel && p.superPropAllowed && p.fnDepth == 0 {
+		return p.enterSuperScope(true, false)
+	}
+	return p.enterSuperScope(false, false)
+}
+
+// pushClassHeritage/popClassHeritage/classHasHeritage: 当前 class 是否带
+// extends 子句 (成员解析期间可查)。
+func (p *Parser) pushClassHeritage(has bool) {
+	p.classHeritageStack = append(p.classHeritageStack, has)
+}
+func (p *Parser) popClassHeritage() {
+	if n := len(p.classHeritageStack); n > 0 {
+		p.classHeritageStack = p.classHeritageStack[:n-1]
+	}
+}
+func (p *Parser) classHasHeritage() bool {
+	if n := len(p.classHeritageStack); n > 0 {
+		return p.classHeritageStack[n-1]
+	}
+	return false
 }
 
 // maxNestingDepth 是语法嵌套深度上限。
@@ -1033,6 +1088,18 @@ func (p *Parser) usingDeclAllowed() bool {
 // SetEvalTopLevel 标记本编译单元是 eval 源码 (供 eval 编译桥)。
 // 只影响 using / await using 的顶层早错判定 (见 evalTopLevel 字段说明)。
 func (p *Parser) SetEvalTopLevel(v bool) { p.evalTopLevel = v }
+
+// SetSuperPropertyAllowed 供 eval 编译桥使用: 直接 eval 的调用点有
+// [[HomeObject]] 时 (object.EvalSuperHome.Has), eval 源码顶层的 super.x /
+// super[e] 合法 (规范 sec-performeval-rules-inline 18.2.1.1.1)。进入普通
+// 函数体时 enterSuperScope(false,false) 会重置, 不会被后续函数继承; 箭头
+// 不调用 enterSuperScope, 保持词法继承。super() 仍恒不合法 (SuperCall 不在
+// eval 语境允许范围内), superCallAllowed 保持默认 false。
+func (p *Parser) SetSuperPropertyAllowed(v bool) {
+	if v {
+		p.superPropAllowed = true
+	}
+}
 
 // isUsingDeclStart 报告当前 token (标识符 using) 是否开启一个 using 声明。
 // 上下文关键字判定: 仅当 `using` 之后**同一行**紧跟一个绑定标识符时才当声明,
@@ -2066,6 +2133,22 @@ func (p *Parser) parseFunctionBody(isGenerator bool) *ast.BlockStatement {
 	return p.parseBlockImpl(true)
 }
 
+// parseClassMethodBody 解析类方法/访问器/构造器/私有方法的函数体。
+// 类体恒严格 (p.strict 在类成员区域已置 true), 但规范 14.1.2 的早错仍
+// 要求: 函数体自带 "use strict" 指令且形参列表非简单 ⇒ SyntaxError。
+// 旧路径 parseFunctionBody 走 parseBlockImpl, 不识别 Directive Prologue,
+// 于是 test262 的 *-strict-body 族 (class 各 kind 48 例) 全被漏过。
+// 改走 parseFunctionBodyWithStrict (识别指令; 继承来的 strict 不改变本类
+// 方法的 strictness), 返回后立即做 14.1.2 检查; 方法不是箭头, 期间
+// new.target 合法 (与旧 parseFunctionBody 的 enterNewTargetScope 一致)。
+func (p *Parser) parseClassMethodBody(params []*ast.Parameter, isAsync, isGenerator bool) *ast.BlockStatement {
+	restoreNT := p.enterNewTargetScope(true)
+	body, _ := p.parseFunctionBodyWithStrict(isAsync, isGenerator)
+	restoreNT()
+	p.checkUseStrictWithNonSimpleParams(params)
+	return body
+}
+
 func (p *Parser) parseBlockImpl(asFunctionBody bool) *ast.BlockStatement {
 	if !p.enterNesting("block") {
 		return nil
@@ -2302,11 +2385,14 @@ func (p *Parser) parseFunctionDeclaration(isAsync bool) *ast.FunctionDeclaration
 	}
 	p.nextToken()
 	ntRestore := p.enterNewTargetScope(true)
+	superRestore := p.enterFunctionSuperScope()
 	fn.Body, fn.Strict = p.parseFunctionBodyWithStrict(isAsync, fn.IsGenerator)
+	superRestore()
 	p.checkUseStrictWithNonSimpleParams(fn.Parameters)
 	ntRestore()
 	if fn.Strict {
 		p.checkStrictFunctionParams(fn.Parameters)
+		p.checkStrictFunctionName(fn.Name)
 	}
 	// 出口 curToken 是体收尾 '}'
 	if p.curTokenIs(lexer.RBRACE) {
@@ -2991,11 +3077,14 @@ func (p *Parser) parseFunctionExpression() ast.Expression {
 		return nil
 	}
 	p.nextToken()
+	superRestore := p.enterFunctionSuperScope()
 	// function 表达式永远是同步上下文 (async function 表达式走 parseAsyncExpression)
 	fn.Body, fn.Strict = p.parseNonArrowFunctionBody(false, fn.IsGenerator)
+	superRestore()
 	p.checkUseStrictWithNonSimpleParams(fn.Parameters)
 	if fn.Strict {
 		p.checkStrictFunctionParams(fn.Parameters)
+		p.checkStrictFunctionName(fn.Name)
 	}
 	if p.curTokenIs(lexer.RBRACE) {
 		fn.Source = p.srcSlice(srcStart, p.curToken().EndOffset)
@@ -3033,10 +3122,13 @@ func (p *Parser) parseAsyncExpression() ast.Expression {
 			return nil
 		}
 		p.nextToken()
+		superRestore := p.enterFunctionSuperScope()
 		fn.Body, fn.Strict = p.parseNonArrowFunctionBody(true, fn.IsGenerator)
+		superRestore()
 		p.checkUseStrictWithNonSimpleParams(fn.Parameters)
 		if fn.Strict {
 			p.checkStrictFunctionParams(fn.Parameters)
+			p.checkStrictFunctionName(fn.Name)
 		}
 		if p.curTokenIs(lexer.RBRACE) {
 			fn.Source = p.srcSlice(srcStart, p.curToken().EndOffset)
@@ -3449,14 +3541,17 @@ func (p *Parser) parseProperty() *ast.Property {
 		fn := &ast.FunctionExpression{Token: prop.Token}
 		// 访问器不能是 async —— 同步上下文; 也不能是 generator
 		restore := p.setAllowAwait(false)
+		restoreSuper := p.enterSuperScope(true, false)
 		fn.Parameters = p.parseParameters(lexer.RPAREN, false, false)
 		if !p.curTokenIs(lexer.RPAREN) {
+			restoreSuper()
 			restore()
 			return nil
 		}
 		p.nextToken() // 到 {
 		fn.Body, fn.Strict = p.parseNonArrowFunctionBody(false, false)
 		p.checkUseStrictWithNonSimpleParams(fn.Parameters)
+		restoreSuper()
 		restore()
 		if fn.Strict {
 			p.checkStrictFunctionParams(fn.Parameters)
@@ -3546,14 +3641,17 @@ func (p *Parser) parseProperty() *ast.Property {
 		fn.IsGenerator = isGenerator
 		fn.IsAsync = isAsync
 		restore := p.setAllowAwait(isAsync)
+		restoreSuper := p.enterSuperScope(true, false)
 		fn.Parameters = p.parseParameters(lexer.RPAREN, isAsync, isGenerator)
 		if !p.curTokenIs(lexer.RPAREN) {
+			restoreSuper()
 			restore()
 			return nil
 		}
 		p.nextToken()
 		fn.Body, fn.Strict = p.parseNonArrowFunctionBody(isAsync, isGenerator)
 		p.checkUseStrictWithNonSimpleParams(fn.Parameters)
+		restoreSuper()
 		restore()
 		if fn.Strict {
 			p.checkStrictFunctionParams(fn.Parameters)
@@ -3915,13 +4013,16 @@ func (p *Parser) parsePrivateAccessor(member *ast.ClassMethod) *ast.ClassMethod 
 		// 私有访问器不能是 async —— 同步上下文
 		// 私有访问器 / 类访问器 / constructor: 同步上下文
 		restore := p.setAllowAwait(false)
+		restoreSuper := p.enterSuperScope(true, false)
 		member.Parameters = p.parseParameters(lexer.RPAREN, false, false)
 		if !p.curTokenIs(lexer.RPAREN) {
+			restoreSuper()
 			restore()
 			return nil
 		}
 		p.nextToken() // cur = {
-		member.Body = p.parseFunctionBody(false)
+		member.Body = p.parseClassMethodBody(member.Parameters, false, false)
+		restoreSuper()
 		restore()
 		p.nextToken() // 前进到下一成员/分隔符
 		return member
@@ -3948,13 +4049,16 @@ func (p *Parser) parsePrivateMember(member *ast.ClassMethod) *ast.ClassMethod {
 	if p.peekTokenIs(lexer.LPAREN) {
 		p.nextToken() // cur = (
 		restore := p.setAllowAwait(member.IsAsync)
+		restoreSuper := p.enterSuperScope(true, false)
 		member.Parameters = p.parseParameters(lexer.RPAREN, member.IsAsync, member.IsGenerator)
 		if !p.curTokenIs(lexer.RPAREN) {
+			restoreSuper()
 			restore()
 			return nil
 		}
 		p.nextToken() // cur = {
-		member.Body = p.parseFunctionBody(member.IsGenerator)
+		member.Body = p.parseClassMethodBody(member.Parameters, member.IsAsync, member.IsGenerator)
+		restoreSuper()
 		restore()
 		// parseBlockStatement 返回时 cur 停在 } 上 (与 ctor/getter 路径一致),
 		// 再前进一格到下一成员/分隔符。
@@ -3966,7 +4070,9 @@ func (p *Parser) parsePrivateMember(member *ast.ClassMethod) *ast.ClassMethod {
 	if p.peekTokenIs(lexer.ASSIGN) {
 		p.nextToken() // cur = =
 		p.nextToken() // cur = 表达式首
+		restoreSuper := p.enterSuperScope(true, false)
 		member.FieldValue = p.parseExpression(LOWEST)
+		restoreSuper()
 		p.nextToken() // 前进到分隔符/下一个成员
 		p.checkClassFieldTermination()
 		return member
@@ -4785,6 +4891,9 @@ func (p *Parser) parseClassDeclaration() *ast.ClassDeclaration {
 	defer restoreStrict()
 	p.pushPrivEnv() // 私有名环境压栈; defer 弹出保证早退路径也平衡
 	defer p.popPrivEnv()
+	// 当前 class 是否带 extends: 供 constructor 的 super() 合法性判定。
+	p.pushClassHeritage(cls.SuperClass != nil)
+	defer p.popClassHeritage()
 
 	for !p.curTokenIs(lexer.RBRACE) && !p.curTokenIs(lexer.EOF) {
 		if p.curTokenIs(lexer.SEMICOLON) {
@@ -4880,6 +4989,9 @@ func (p *Parser) parseClassExpression() ast.Expression {
 	defer restoreStrict()
 	p.pushPrivEnv() // 私有名环境压栈; defer 弹出保证早退路径也平衡
 	defer p.popPrivEnv()
+	// 当前 class 是否带 extends: 供 constructor 的 super() 合法性判定。
+	p.pushClassHeritage(cls.SuperClass != nil)
+	defer p.popClassHeritage()
 
 	for !p.curTokenIs(lexer.RBRACE) && !p.curTokenIs(lexer.EOF) {
 		if p.curTokenIs(lexer.SEMICOLON) {
@@ -5084,13 +5196,16 @@ func (p *Parser) parseClassMemberInner() *ast.ClassMethod {
 		// 访问器不能是 async —— 同步上下文
 		// 私有访问器 / 类访问器 / constructor: 同步上下文
 		restore := p.setAllowAwait(false)
+		restoreSuper := p.enterSuperScope(true, false)
 		member.Parameters = p.parseParameters(lexer.RPAREN, false, false)
 		if !p.curTokenIs(lexer.RPAREN) {
+			restoreSuper()
 			restore()
 			return nil
 		}
 		p.nextToken()
-		member.Body = p.parseFunctionBody(false)
+		member.Body = p.parseClassMethodBody(member.Parameters, false, false)
+		restoreSuper()
 		restore()
 		p.nextToken() // 前进到下一个成员/分隔符
 		return member
@@ -5103,13 +5218,17 @@ func (p *Parser) parseClassMemberInner() *ast.ClassMethod {
 		// constructor 不能是 async —— 同步上下文
 		// 私有访问器 / 类访问器 / constructor: 同步上下文
 		restore := p.setAllowAwait(false)
+		// super() 只在派生类 constructor 内合法 (super.x 恒合法)。
+		restoreSuper := p.enterSuperScope(true, p.classHasHeritage())
 		member.Parameters = p.parseParameters(lexer.RPAREN, false, false)
 		if !p.curTokenIs(lexer.RPAREN) {
+			restoreSuper()
 			restore()
 			return nil
 		}
 		p.nextToken()
-		member.Body = p.parseFunctionBody(false)
+		member.Body = p.parseClassMethodBody(member.Parameters, false, false)
+		restoreSuper()
 		restore()
 		p.nextToken() // 前进到下一个成员/分隔符
 		return member
@@ -5162,13 +5281,16 @@ func (p *Parser) parseClassMemberInner() *ast.ClassMethod {
 		if p.curTokenIs(lexer.LPAREN) {
 			// 方法定义: name(params) { body } / [expr](params) { body }
 			restore := p.setAllowAwait(member.IsAsync)
+			restoreSuper := p.enterSuperScope(true, false)
 			member.Parameters = p.parseParameters(lexer.RPAREN, member.IsAsync, member.IsGenerator)
 			if !p.curTokenIs(lexer.RPAREN) {
+				restoreSuper()
 				restore()
 				return nil
 			}
 			p.nextToken()
-			member.Body = p.parseFunctionBody(member.IsGenerator)
+			member.Body = p.parseClassMethodBody(member.Parameters, member.IsAsync, member.IsGenerator)
+			restoreSuper()
 			restore()
 			p.nextToken() // 前进到下一个成员/分隔符
 			return member
@@ -5176,7 +5298,9 @@ func (p *Parser) parseClassMemberInner() *ast.ClassMethod {
 		if p.curTokenIs(lexer.ASSIGN) {
 			// 实例字段: name = expr / [expr] = expr
 			p.nextToken()
+			restoreSuper := p.enterSuperScope(true, false)
 			member.FieldValue = p.parseExpression(LOWEST)
+			restoreSuper()
 			p.nextToken() // 前进到分隔符/下一个成员
 			p.checkClassFieldTermination()
 			return member
@@ -5209,6 +5333,16 @@ func (p *Parser) parseSuperExpression() ast.Expression {
 
 	// super(...) / super.method / super[expr]
 	if p.peekTokenIs(lexer.LPAREN) || p.peekTokenIs(lexer.DOT) || p.peekTokenIs(lexer.LBRACKET) {
+		// 语境早错 (规范 13.3.6/13.3.7): super() 只在派生类 constructor 内合法,
+		// super.x / super[x] 只在有 [[HomeObject]] 的方法 (类方法/对象方法/
+		// 字段初始化器/static 块) 内合法。普通函数重置为不允许, 箭头继承。
+		if p.peekTokenIs(lexer.LPAREN) {
+			if !p.superCallAllowed {
+				p.addError("SyntaxError: 'super' keyword unexpected here")
+			}
+		} else if !p.superPropAllowed {
+			p.addError("SyntaxError: 'super' keyword unexpected here")
+		}
 		// 返回 SuperExpression 本身, 由中缀解析继续处理
 		// (LPAREN → 调用, DOT → 点访问, LBRACKET → 计算成员访问)
 		return super
@@ -5525,7 +5659,14 @@ func (p *Parser) parseAnonymousFunctionExpression(isAsync bool) *ast.FunctionExp
 	}
 	p.nextToken()
 	restore := p.setAllowAwait(isAsync)
-	fn.Body = p.parseFunctionBody(fn.IsGenerator)
+	superRestore := p.enterFunctionSuperScope()
+	fn.Body, fn.Strict = p.parseNonArrowFunctionBody(isAsync, fn.IsGenerator)
+	superRestore()
+	p.checkUseStrictWithNonSimpleParams(fn.Parameters)
+	if fn.Strict {
+		p.checkStrictFunctionParams(fn.Parameters)
+		p.checkStrictFunctionName(fn.Name)
+	}
 	restore()
 	return fn
 }

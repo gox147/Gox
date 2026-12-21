@@ -38,7 +38,10 @@ func (p *Parser) parseStaticBlock(member *ast.ClassMethod) *ast.ClassMethod {
 	// ⇒ 直接置 allowAwait=false, 使 `await <操作数>` 在解析点报 SyntaxError。
 	// 内层函数（含箭头以外的函数）各自 setAllowAwait 重置, 不受影响。
 	restoreAwait := p.setAllowAwait(false)
+	// static 块的 super.x 合法 (home 是类), super() 不合法 (由 flags 早错)。
+	restoreSuper := p.enterSuperScope(true, false)
 	body := p.parseBlockStatement() // 块级早错 (lex/var 重声明) 在此覆盖
+	restoreSuper()
 	restoreAwait()
 
 	// 上下文早错扫描 (return/yield/arguments/super()/重复标签)。

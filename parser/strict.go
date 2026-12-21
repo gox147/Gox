@@ -47,6 +47,17 @@ func (p *Parser) checkStrictFunctionParams(params []*ast.Parameter) {
 	}
 }
 
+// checkStrictFunctionName 报告「函数名 (BindingIdentifier) 在严格函数中为
+// eval / arguments」的早错 (规范 14.1.2 FunctionDeclaration/FunctionExpression):
+// 外层可能非严格 (`function arguments(){ "use strict"; }` 在 sloppy 代码里),
+// 名字在指令之前就已解析, 故只能在函数体解析完、拿到生效 strict 之后再查。
+func (p *Parser) checkStrictFunctionName(name *ast.Identifier) {
+	if name != nil && (name.Value == "eval" || name.Value == "arguments") {
+		p.addError(fmt.Sprintf(
+			"SyntaxError: '%s' is not a valid function name in strict mode", name.Value))
+	}
+}
+
 // checkClassMethodsStrictParams 对类方法 (恒严格) 做形参名早错校验。
 func (p *Parser) checkClassMethodsStrictParams(methods, statics []*ast.ClassMethod) {
 	check := func(list []*ast.ClassMethod) {
