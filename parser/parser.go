@@ -46,7 +46,13 @@ type Parser struct {
 	// 函数自身是否 generator 重置; 箭头函数没有自己的 [Yield] 参数, 词法
 	// 继承外层值 (同 newTargetAllowed 的口径)。默认 false (script/module
 	// 顶层与非生成器函数体)。
-	allowYield    bool
+	allowYield bool
+	// exprPrec 是 parseExpression 当前解析的优先级层。前缀解析函数签名统一为
+	// func() ast.Expression（注册在 prefixParseFns 里，无法传参），故 yield 前缀
+	// 函数靠本字段判定自己所处的表达式位置：generator 体里 yield 只能出现在
+	// AssignmentExpression 允许的位置（LOWEST/COMMA_SEQ/ASSIGN），出现在
+	// UNARY/二元/CALL 等操作数位置时必须按保留字早错（见 parseYieldExpression）。
+	exprPrec      Precedence
 	depth         int  // 当前语法嵌套深度 (表达式/语句递归层数)
 	depthExceeded bool // 已触发嵌套深度上限 (后续解析短路，防错误洪水)
 
@@ -2541,6 +2547,12 @@ func (p *Parser) parseExpression(precedence Precedence) ast.Expression {
 	}
 	defer p.leaveNesting()
 
+	// 记录本层优先级，供前缀函数（尤其 parseYieldExpression）判定自身所处
+	// 表达式位置。用栈式保存/恢复，因为 parseExpression 会递归嵌套调用。
+	prevPrec := p.exprPrec
+	p.exprPrec = precedence
+	defer func() { p.exprPrec = prevPrec }()
+
 	prefix := p.prefixParseFns[p.curToken().Type]
 	if prefix == nil {
 		p.addError(fmt.Sprintf("no prefix parse function for %s found", p.curToken().Type))
@@ -3230,6 +3242,19 @@ func (p *Parser) parseYieldExpression() ast.Expression {
 			}}, false, ident.Token.StartOffset)
 		}
 		return &ast.Identifier{Token: p.curToken(), Value: p.curToken().Literal}
+	}
+	// [yield-as-ident-operand] generator/async-generator 体里 yield 是保留字,
+	// 只能构成 YieldExpression；而 YieldExpression 属于 AssignmentExpression
+	// 层, 仅能出现在 AssignmentExpression 允许的位置 (LOWEST / COMMA_SEQ
+	// —— 赋值右侧 ASSIGN-1 与三元分支 ternaryOperand 都落在 COMMA_SEQ)。
+	// 当 yield 落在更紧的操作数位置 —— 一元 (void/typeof/!/- 的操作数)、
+	// 二元 (a + yield / yield 3 + yield 4 的第二个 yield)、调用或成员 —— 时,
+	// 它只能是 IdentifierReference, 而 [+Yield] 上下文里这是 SyntaxError
+	// (test262 yield-as-identifier-reference / yield-weak-binding 一族, 28 例)。
+	// exprPrec 由 parseExpression 记录; 阈值取 > TERNARY 保守放行 LOWEST 与
+	// COMMA_SEQ 两档合法 yield, 只对 UNARY/二元/CALL/MEMBER 等操作数位置报错。
+	if p.allowYield && p.exprPrec > TERNARY {
+		p.addError("SyntaxError: yield is a reserved word in a generator and cannot be used as an identifier reference")
 	}
 	ye := &ast.YieldExpression{Token: p.curToken()}
 	// 走到这里说明 yield 在**当前语境里是保留字** (yieldIsIdentifier() 为假):
