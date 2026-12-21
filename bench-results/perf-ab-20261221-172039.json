@@ -1,0 +1,66 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-21T17:20:39Z",
+  "label": "round50: for-of 赋值解构目标解析根因簇",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 6,
+  "base": {
+    "rev": "HEAD",
+    "commit": "913e2e4",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "913e2e4",
+    "dirty": true
+  },
+  "ns_per_op": {
+    "base_median": 138777981.0,
+    "candidate_median": 135221524.5,
+    "gain_pct": 2.5626950863336164
+  },
+  "b_per_op": {
+    "base_median": 10739516.5,
+    "candidate_median": 10739785.5
+  },
+  "allocs_per_op": {
+    "base_median": 402941.0,
+    "candidate_median": 402941.5
+  },
+  "rounds_candidate_faster": 6,
+  "rounds_counted": 6,
+  "outlier": "keep",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      138097968.0,
+      138637990.0,
+      139309582.0,
+      138917972.0,
+      137326749.0,
+      139016318.0
+    ],
+    "candidate": [
+      135323034.0,
+      134474023.0,
+      139062542.0,
+      136114054.0,
+      134627794.0,
+      135120015.0
+    ]
+  }
+}
