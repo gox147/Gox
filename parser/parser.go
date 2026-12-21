@@ -1290,7 +1290,7 @@ func (p *Parser) parseIfStatement() *ast.IfStatement {
 		return nil
 	}
 	p.nextToken()
-	stmt.Consequence = p.parseBody()
+	stmt.Consequence = p.parseBody(true)
 
 	if p.peekTokenIs(lexer.ELSE) {
 		p.nextToken()
@@ -1301,7 +1301,7 @@ func (p *Parser) parseIfStatement() *ast.IfStatement {
 			}
 		} else {
 			p.nextToken()
-			stmt.Alternative = p.parseBody()
+			stmt.Alternative = p.parseBody(true)
 		}
 	}
 	return stmt
@@ -1602,7 +1602,7 @@ func (p *Parser) finishForIn(stmt *ast.ForInStatement) *ast.ForInStatement {
 	p.nextToken()
 	prevInLoop := p.inLoop
 	p.inLoop = true
-	stmt.Body = p.parseBody()
+	stmt.Body = p.parseBody(false)
 	p.inLoop = prevInLoop
 	return stmt
 }
@@ -1665,7 +1665,7 @@ func (p *Parser) parseForOfStatement() *ast.ForOfStatement {
 	p.nextToken()
 	prevInLoop := p.inLoop
 	p.inLoop = true
-	stmt.Body = p.parseBody()
+	stmt.Body = p.parseBody(false)
 	p.inLoop = prevInLoop
 	return stmt
 }
@@ -1786,7 +1786,7 @@ func (p *Parser) finishForOf(stmt *ast.ForOfStatement) *ast.ForOfStatement {
 	p.nextToken()
 	prevInLoop := p.inLoop
 	p.inLoop = true
-	stmt.Body = p.parseBody()
+	stmt.Body = p.parseBody(false)
 	p.inLoop = prevInLoop
 	return stmt
 }
@@ -1865,7 +1865,7 @@ func (p *Parser) finishTraditionalFor(stmt *ast.ForStatement) *ast.ForStatement 
 	p.nextToken()
 	prevInLoop := p.inLoop
 	p.inLoop = true
-	stmt.Body = p.parseBody()
+	stmt.Body = p.parseBody(false)
 	p.inLoop = prevInLoop
 	return stmt
 }
@@ -1908,7 +1908,7 @@ func (p *Parser) parseForWithUsingHead(forToken lexer.Token) ast.Statement {
 		p.nextToken()
 		prevInLoop := p.inLoop
 		p.inLoop = true
-		stmt.Body = p.parseBody()
+		stmt.Body = p.parseBody(false)
 		p.inLoop = prevInLoop
 		return stmt
 	case lexer.ASSIGN:
@@ -1943,7 +1943,7 @@ func (p *Parser) parseWhileStatement() *ast.WhileStatement {
 	p.nextToken()
 	prevInLoop := p.inLoop
 	p.inLoop = true
-	stmt.Body = p.parseBody()
+	stmt.Body = p.parseBody(false)
 	p.inLoop = prevInLoop
 	return stmt
 }
@@ -1954,7 +1954,7 @@ func (p *Parser) parseDoWhileStatement() *ast.DoWhileStatement {
 	p.nextToken()
 	prevInLoop := p.inLoop
 	p.inLoop = true
-	stmt.Body = p.parseBody()
+	stmt.Body = p.parseBody(false)
 	p.inLoop = prevInLoop
 
 	// 期望 while 关键字
@@ -2033,6 +2033,9 @@ func (p *Parser) parseWithStatement() *ast.WithStatement {
 		stmt.Body = p.parseBlockStatement()
 	} else {
 		stmt.Body = p.parseStatement()
+		// IsLabelledFunction(Statement) 在 with 体同样非法; 单语句位置上
+		// 其它声明 (含 sloppy 函数声明) 一律非法 (无 Annex B 豁免)。
+		p.reportIllegalStmtDeclaration(stmt.Body, false)
 	}
 	p.usingAllowed = prevUsingAllowed
 	return stmt
@@ -2111,6 +2114,10 @@ func (p *Parser) parseLabeledStatement() *ast.LabeledStatement {
 		stmt.Body = p.parseBlockStatement()
 	} else {
 		stmt.Body = p.parseStatement()
+		// LabelledItem : Statement | (sloppy) FunctionDeclaration —— 词法/class/
+		// generator/async 函数声明在标签体非法; 普通函数声明仅 sloppy 合法
+		// (Annex B B.3.2), 严格模式非法 (test262 labeled/decl-*)。
+		p.reportIllegalLabelBody(stmt.Body)
 	}
 	p.usingAllowed = prevUsingAllowed
 	return stmt
@@ -2321,9 +2328,81 @@ func (p *Parser) parseNonArrowFunctionBody(isAsync bool, isGenerator bool) (*ast
 	return p.parseFunctionBodyWithStrict(isAsync, isGenerator)
 }
 
+// isLabelledFunction 报告 stmt 是否为「带标签函数声明」(IsLabelledFunction):
+// 标签链最内层的 LabelledItem 是 FunctionDeclaration。嵌套标签逐层下钻。
+// 规范: sec-labelled-statements-static-semantics-early-errors —— if/while/for/
+// with 的 Statement 位置若 IsLabelledFunction(Statement) 为真即 SyntaxError
+// (B.3.2 的 sloppy 扩展不适用于这些语句位置)。
+func isLabelledFunction(stmt ast.Statement) bool {
+	ls, ok := stmt.(*ast.LabeledStatement)
+	if !ok {
+		return false
+	}
+	for {
+		switch b := ls.Body.(type) {
+		case *ast.LabeledStatement:
+			ls = b
+		case *ast.FunctionDeclaration:
+			return true
+		default:
+			return false
+		}
+	}
+}
+
+// reportIllegalStmtDeclaration 检查「单条语句位置」(if/while/for/do 的
+// Statement 体) 上不允许的声明。allowSloppyPlainFunc 仅在 if 子句
+// (Annex B B.3.4) 为 true: sloppy 下普通函数声明在该处合法; 严格模式仍非法。
+// generator / async / async-generator 函数声明不受 Annex B 豁免, 任何模式非法。
+// IsLabelledFunction(Statement) 在任何模式都非法 (见 isLabelledFunction)。
+func (p *Parser) reportIllegalStmtDeclaration(stmt ast.Statement, allowSloppyPlainFunc bool) {
+	if isNilStmt(stmt) {
+		return
+	}
+	switch s := stmt.(type) {
+	case *ast.LetStatement, *ast.ConstStatement:
+		p.addError("SyntaxError: lexical declaration cannot appear in a single-statement context")
+	case *ast.ClassDeclaration:
+		p.addError("SyntaxError: class declaration cannot appear in a single-statement context")
+	case *ast.FunctionDeclaration:
+		if s.IsGenerator || s.IsAsync {
+			p.addError("SyntaxError: generator/async function declaration cannot appear in a single-statement context")
+		} else if p.strict || !allowSloppyPlainFunc {
+			p.addError("SyntaxError: function declaration cannot appear in a single-statement context in strict mode")
+		}
+	}
+	if isLabelledFunction(stmt) {
+		p.addError("SyntaxError: labelled function declaration cannot appear in a single-statement context")
+	}
+}
+
+// reportIllegalLabelBody 检查标签语句体 (LabelledItem): 词法声明 / class /
+// generator / async 函数声明一律非法; 普通函数声明仅 sloppy 合法 (Annex B B.3.2),
+// 严格模式非法。嵌套标签由内层 parseLabeledStatement 自行检查, 不在此递归
+// (sloppy 的 `label1: label2: function f(){}` 合法, 见 annexB 用例)。
+func (p *Parser) reportIllegalLabelBody(stmt ast.Statement) {
+	if isNilStmt(stmt) {
+		return
+	}
+	switch s := stmt.(type) {
+	case *ast.LetStatement, *ast.ConstStatement:
+		p.addError("SyntaxError: lexical declaration cannot appear as a labelled statement")
+	case *ast.ClassDeclaration:
+		p.addError("SyntaxError: class declaration cannot appear as a labelled statement")
+	case *ast.FunctionDeclaration:
+		if s.IsGenerator || s.IsAsync {
+			p.addError("SyntaxError: generator/async function declaration cannot appear as a labelled statement")
+		} else if p.strict {
+			p.addError("SyntaxError: function declaration cannot appear as a labelled statement in strict mode")
+		}
+	}
+}
+
 // parseBody 解析语句体: 若当前是 { 则解析代码块, 否则解析单条语句并包装为块。
 // 用于支持 if (x) y++; 这类不带花括号的单语句体。
-func (p *Parser) parseBody() *ast.BlockStatement {
+// allowSloppyPlainFunc 为 true 仅用于 if 子句: sloppy 下普通函数声明合法
+// (Annex B B.3.4); 循环体 (while/for/do-while) 无此豁免, 传 false。
+func (p *Parser) parseBody(allowSloppyPlainFunc bool) *ast.BlockStatement {
 	if p.curTokenIs(lexer.LBRACE) {
 		return p.parseBlockStatement()
 	}
@@ -2343,25 +2422,10 @@ func (p *Parser) parseBody() *ast.BlockStatement {
 	stmt := p.parseStatement()
 	if !isNilStmt(stmt) {
 		block.Statements = append(block.Statements, stmt)
-		// if/while/for/do/label 的**单语句体**不是 StatementList ⇒ 词法声明
-		// 在此非法 (规范 14.6/14.7…: Statement 产生式不含 Declaration):
-		// `if (true) const x = null;` / `while (0) let y;` 都是早错。
-		// 此前不拦, 这类源码被当成合法声明执行 (test262 language/statements/
-		// if|while|for|do|label 的 *-decl-pos / const-let 簇)。
-		switch s := stmt.(type) {
-		case *ast.LetStatement:
-			p.addError("SyntaxError: lexical declaration cannot appear in a single-statement context")
-		case *ast.ConstStatement:
-			p.addError("SyntaxError: lexical declaration cannot appear in a single-statement context")
-		case *ast.ClassDeclaration:
-			p.addError("SyntaxError: class declaration cannot appear in a single-statement context")
-		case *ast.FunctionDeclaration:
-			// 函数声明: 仅严格模式下非法 (Annex B 的 sloppy 扩展允许它)。
-			if p.strict {
-				p.addError("SyntaxError: function declaration cannot appear in a single-statement context in strict mode")
-			}
-			_ = s
-		}
+		// if/while/for/do 的**单语句体**不是 StatementList ⇒ 词法/class 声明
+		// 在此非法; 函数声明的合法性按 Annex B 分区 (if 子句 vs 循环体),
+		// 生成器/async 声明一律非法; 带标签函数声明 (IsLabelledFunction) 一律非法。
+		p.reportIllegalStmtDeclaration(stmt, allowSloppyPlainFunc)
 	}
 	// 单语句后不自动消费分号外的 token (由调用方处理)
 	return block
