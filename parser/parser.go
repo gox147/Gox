@@ -1740,12 +1740,24 @@ func (p *Parser) parseForOfLHS(forToken lexer.Token, isAwait bool) *ast.ForOfSta
 		return p.finishForOf(stmt)
 	}
 	if p.curTokenIs(lexer.LBRACKET) || p.curTokenIs(lexer.LBRACE) {
-		// 解构赋值目标: for ([a, b] of xs) —— 与声明绑定共用 Pattern 字段,
-		// 由 VarDecl 是否为 nil 区分 (nil = 赋值解构, 每轮写外部绑定)
-		pattern := p.parseDestructuringPattern(p.curTokenIs(lexer.LBRACKET))
-		if pattern == nil {
+		// 解构赋值目标: for ([a, b] of xs) / for ({...src.y} of xs)。
+		// 赋值目标必须按 AssignmentExpression cover 文法解析再转模式
+		// (literalToPattern, 与 `({a} = x)` 同一条路径), 而不是复用声明
+		// 绑定文法 parseDestructuringPattern —— 后者只认标识符/简单成员目标,
+		// 会把 for ([{}[fn()]] of xs) / for ({x: {get y(){}}.y} of xs) 这类
+		// 合法 LeftHandSideExpression 目标全部解析失败 (round50 根因簇)。
+		target := p.parseExpression(LOWEST)
+		if target == nil {
 			return nil
 		}
+		pattern := p.literalToPattern(target)
+		switch pattern.(type) {
+		case *ast.ArrayPattern, *ast.ObjectPattern:
+		default:
+			p.addError("SyntaxError: invalid left-hand side in for...of loop")
+			return nil
+		}
+		p.checkStrictPatternTargets(pattern)
 		stmt.Pattern = pattern
 		if !p.expectPeek(lexer.OF) {
 			return nil
