@@ -58,6 +58,30 @@ func (p *Parser) checkStrictFunctionName(name *ast.Identifier) {
 	}
 }
 
+// checkStrictEvalArgumentsIdent 报告「eval / arguments 在严格模式下不得作
+// BindingIdentifier 或赋值目标」的早错 (持续攻坚 round43 根因簇)。
+//
+// 规范依据 (ES2023):
+//   - 13.3.1 / 14.3.1 VariableStatement / LexicalDeclaration:
+//     It is a Syntax Error if the BoundNames of the declaration contains
+//     "eval" or "arguments" and the code is strict mode code.
+//   - 13.15.1 CatchParameter: 同上 (catch (eval) / catch (arguments))。
+//   - 12.15.1 / 13.7.x AssignmentTargetType: IdentifierReference 在严格模式
+//     下若 StringValue 为 eval / arguments 返回 strict, 赋值/++/-- 是早错。
+//
+// 只在 p.strict 为真时生效 —— 非严格代码里 `var eval` / `eval = 1` /
+// `arguments++` 都是合法的 (Annex B 与 sloppy 语义), 绝不能误伤。
+// context 仅用于错误消息的可读性 (binding / assignment / update)。
+func (p *Parser) checkStrictEvalArgumentsIdent(id *ast.Identifier, context string) {
+	if id == nil || !p.strict {
+		return
+	}
+	if id.Value == "eval" || id.Value == "arguments" {
+		p.addError(fmt.Sprintf(
+			"SyntaxError: '%s' is not allowed as %s in strict mode", id.Value, context))
+	}
+}
+
 // checkClassMethodsStrictParams 对类方法 (恒严格) 做形参名早错校验。
 func (p *Parser) checkClassMethodsStrictParams(methods, statics []*ast.ClassMethod) {
 	check := func(list []*ast.ClassMethod) {

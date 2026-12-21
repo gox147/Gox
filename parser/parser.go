@@ -982,6 +982,8 @@ func (p *Parser) parseDeclaratorItem(declToken lexer.Token, mustInit bool) (ast.
 		return ast.Declarator{}, false
 	}
 	decl := ast.Declarator{Name: &ast.Identifier{Token: p.curToken(), Value: p.curToken().Literal}}
+	// 严格模式下 var/let/const 的绑定名不得是 eval / arguments (early error)。
+	p.checkStrictEvalArgumentsIdent(decl.Name, "a binding name")
 	if p.peekTokenIs(lexer.ASSIGN) {
 		p.nextToken()
 		p.nextToken()
@@ -1510,6 +1512,7 @@ func (p *Parser) parseForInStatement() *ast.ForInStatement {
 			return nil
 		}
 		variable := &ast.Identifier{Token: p.curToken(), Value: p.curToken().Literal}
+		p.checkStrictEvalArgumentsIdent(variable, "a binding name")
 		stmt.Variable = variable
 
 		switch {
@@ -1630,6 +1633,7 @@ func (p *Parser) parseForOfStatement() *ast.ForOfStatement {
 			return nil
 		}
 		variable := &ast.Identifier{Token: p.curToken(), Value: p.curToken().Literal}
+		p.checkStrictEvalArgumentsIdent(variable, "a binding name")
 		stmt.Variable = variable
 
 		switch {
@@ -2917,8 +2921,16 @@ func (p *Parser) parseUnaryExpression() ast.Expression {
 		if _, ok := expr.Right.(*ast.MetaProperty); ok {
 			p.addError("SyntaxError: Invalid left-hand side expression in prefix operation")
 		}
+		p.checkStrictEvalArgumentsIdent(exprRightIdent(expr.Right), "an update target")
 	}
 	return expr
+}
+
+// exprRightIdent 将 ++/-- 的操作数视作标识符目标 (括号 cover 形态解析后
+// 同样是 *ast.Identifier), 供严格模式 eval/arguments 早错复用。
+func exprRightIdent(e ast.Expression) *ast.Identifier {
+	id, _ := e.(*ast.Identifier)
+	return id
 }
 
 // parseGroupedOrArrow 解析括号表达式或箭头函数。
@@ -3738,6 +3750,11 @@ func (p *Parser) parseAssignmentExpression(left ast.Expression) ast.Expression {
 			p.checkStrictPatternTargets(left)
 		}
 	}
+	// 严格模式下简单标识符赋值目标不得是 eval / arguments (early error):
+	// 覆盖 `eval = 1`、`eval &&= 2`、`eval ??= 3` 等简单/复合/逻辑赋值。
+	if id, ok := left.(*ast.Identifier); ok {
+		p.checkStrictEvalArgumentsIdent(id, "an assignment target")
+	}
 	// 赋值左值校验 (AssignmentTargetType): 解构模式与简单/成员目标合法,
 	// 其余 (如 `x - y = 1`、`1 = 2`) 解析期直接报错。
 	if !isValidAssignmentTarget(left) {
@@ -3912,6 +3929,7 @@ func (p *Parser) parsePostfixExpression(left ast.Expression) ast.Expression {
 	if _, ok := left.(*ast.MetaProperty); ok {
 		p.addError("SyntaxError: Invalid left-hand side expression in postfix operation")
 	}
+	p.checkStrictEvalArgumentsIdent(exprRightIdent(left), "an update target")
 	return &ast.UnaryExpression{
 		Token: p.curToken(), Operator: p.curToken().Literal, Right: left, Prefix: false,
 	}
@@ -4659,7 +4677,9 @@ func (p *Parser) parseTryStatement() *ast.TryStatement {
 			switch {
 			case p.peekTokenIs(lexer.IDENTIFIER):
 				p.nextToken()
-				stmt.CatchParam = &ast.Identifier{Token: p.curToken(), Value: p.curToken().Literal}
+				cp := &ast.Identifier{Token: p.curToken(), Value: p.curToken().Literal}
+				p.checkStrictEvalArgumentsIdent(cp, "a catch parameter")
+				stmt.CatchParam = cp
 			case p.peekTokenIs(lexer.LBRACKET):
 				// catch 解构绑定: catch ([a, b]) / catch ({x})
 				p.nextToken()
