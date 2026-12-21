@@ -15,8 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	_ "github.com/14752222/Gox/agent"    // 注册 gx/agent 被控端能力模块
-	_ "github.com/14752222/Gox/sunshine" // 注册 gx/sunshine 串流控制面模块
+	_ "github.com/14752222/Gox/agent" // 注册 gx/agent 被控端能力模块
 	"github.com/14752222/Gox/config"
 	"github.com/14752222/Gox/gfx"
 	_ "github.com/14752222/Gox/gfx/bind" // 注册 gx/theme 等 JS 绑定模块
@@ -24,13 +23,14 @@ import (
 	"github.com/14752222/Gox/permissions"
 	"github.com/14752222/Gox/scaffold"
 	"github.com/14752222/Gox/stdlib"
+	_ "github.com/14752222/Gox/sunshine" // 注册 gx/sunshine 串流控制面模块
 	"github.com/14752222/Gox/vm"
 )
 
 // version 是 `gox version` 报的版本号。**与 npm/package.json 的 version 手工保持一致**
 // （发版时两处一起改，见 docs/npm-release.md 的同步清单）—— 仓库里没有版本注入机制，
 // 刻意不引入第二个真相来源以外的复杂度。
-const version = "0.38.51"
+const version = "0.38.52"
 
 func main() {
 	gfx.PhaseTrace("cli.main_enter")
