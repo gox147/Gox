@@ -2289,10 +2289,16 @@ func (c *Compiler) compileTaggedTemplate(node *ast.TaggedTemplateExpression) err
 	for _, q := range node.Template.Quasis {
 		stringsArr.Elements = append(stringsArr.Elements, object.NewString(q))
 	}
-	// raw 数组 (相同内容, 简化; 真实 JS 中 raw 保留未转义形式)
+	// raw 数组: 未解码的原始模板文本 (CR/CRLF 已归一为 LF)
 	rawArr := object.NewArray([]object.Value{})
-	for _, q := range node.Template.Quasis {
-		rawArr.Elements = append(rawArr.Elements, object.NewString(q))
+	if len(node.Template.RawQuasis) == len(node.Template.Quasis) {
+		for _, q := range node.Template.RawQuasis {
+			rawArr.Elements = append(rawArr.Elements, object.NewString(q))
+		}
+	} else {
+		for _, q := range node.Template.Quasis {
+			rawArr.Elements = append(rawArr.Elements, object.NewString(q))
+		}
 	}
 	stringsArr.SetProperty("raw", rawArr)
 

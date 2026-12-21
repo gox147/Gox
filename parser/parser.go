@@ -129,6 +129,13 @@ type Parser struct {
 	// 该函数在返回前写入, 故外层调用读到的总是自己体的值 (嵌套函数体的写入
 	// 已被本层覆盖)。
 	lastBodyUsesStrict bool
+	// pendingLegacyOctal 记录当前 Directive Prologue 中已经解析过的含 legacy
+	// 八进制/8/9 转义的字符串字面量。若序言稍后命中 "use strict" 指令，这些
+	// 先于指令出现的字面量也必须报早错 (规范: 函数/脚本体被 "use strict" 置为
+	// 严格后, 整个体里的 LegacyOctalEscapeSequence 都是 SyntaxError)。
+	// 只在解析序言语句期间收集 (collectPrologueOctal), 序言结束后清空。
+	pendingLegacyOctal   []lexer.Token
+	collectPrologueOctal bool
 	// moduleEE 标记「按模块语义做早期错误检查」。它与 module 的区别:
 	// module 还额外开启恒严格 + +Await 顶层上下文 (真模块编译用); moduleEE
 	// 只影响**早期错误判定** —— test262 的 module 用例在 Gox 里是「以脚本
@@ -662,6 +669,14 @@ func (p *Parser) ParseProgram() *ast.Program {
 	// 模块顶层恒严格; script 顶层默认 sloppy, 除非 Directive Prologue 命中
 	// 精确 "use strict"。
 	p.strict = p.module
+	prevPendingOctal := p.pendingLegacyOctal
+	prevCollectOctal := p.collectPrologueOctal
+	p.pendingLegacyOctal = nil
+	p.collectPrologueOctal = true
+	defer func() {
+		p.pendingLegacyOctal = prevPendingOctal
+		p.collectPrologueOctal = prevCollectOctal
+	}()
 	inPrologue := true
 	// 顶层语句允许 import/export (ModuleItem); 进块/函数体后置 false。
 	p.moduleTopLevel = true
@@ -685,9 +700,12 @@ func (p *Parser) ParseProgram() *ast.Program {
 					if isUseStrictDirective(sl) {
 						program.Strict = true
 						p.strict = true
+						p.flushPendingLegacyOctalStrict()
 					}
 				} else {
 					inPrologue = false
+					p.collectPrologueOctal = false
+					p.pendingLegacyOctal = nil
 				}
 			}
 		}
@@ -743,6 +761,45 @@ func isNilStmt(s ast.Statement) bool {
 
 func isUseStrictDirective(sl *ast.StringLiteral) bool {
 	return !sl.Token.HadEscape && sl.Value == "use strict"
+}
+
+// checkStringToken 对字符串字面量 token 做转义序列早错校验:
+//   - 非法 \xHH / \uXXXX / \u{...} 转义在任何模式都是 SyntaxError;
+//   - LegacyOctalEscapeSequence / NonOctalDecimalEscapeSequence 在严格模式是
+//     SyntaxError; 非严格下合法 (解码值已在词法阶段算好), 但若出现在 Directive
+//     Prologue 中且该序言随后命中 "use strict", 需回溯报错 (见 pendingLegacyOctal)。
+func (p *Parser) checkStringToken(tok lexer.Token) {
+	if tok.InvalidEscape != "" {
+		p.errors.Add(tok.InvalidEscape, tok.Line, tok.Column)
+	}
+	if tok.LegacyOctalEscape {
+		if p.strict {
+			p.errors.Add("SyntaxError: Octal escape sequences are not allowed in strict mode", tok.Line, tok.Column)
+		} else if p.collectPrologueOctal {
+			p.pendingLegacyOctal = append(p.pendingLegacyOctal, tok)
+		}
+	}
+}
+
+// flushPendingLegacyOctalStrict 在 Directive Prologue 命中 "use strict" 时，
+// 把序言中先于指令出现的 legacy 八进制转义字符串逐个补报 SyntaxError。
+func (p *Parser) flushPendingLegacyOctalStrict() {
+	for _, tok := range p.pendingLegacyOctal {
+		p.errors.Add("SyntaxError: Octal escape sequences are not allowed in strict mode", tok.Line, tok.Column)
+	}
+	p.pendingLegacyOctal = nil
+}
+
+// checkTemplateToken 对模板字面量的转义做早错校验 (仅非 tagged 模板):
+// 模板字面量不接受 LegacyOctalEscapeSequence / NonOctalDecimalEscapeSequence,
+// 非法 \x / \u 亦为 SyntaxError。
+func (p *Parser) checkTemplateToken(tok lexer.Token) {
+	if tok.InvalidEscape != "" {
+		p.errors.Add(tok.InvalidEscape, tok.Line, tok.Column)
+	}
+	if tok.LegacyOctalEscape {
+		p.errors.Add("SyntaxError: Octal escape sequences are not allowed in template strings", tok.Line, tok.Column)
+	}
 }
 
 // parseStatement 包装语句解析入口: 记录语句首 token 的行列位置到
@@ -2263,6 +2320,15 @@ func (p *Parser) parseBlockWithDirectives() (*ast.BlockStatement, bool) {
 		p.usingAllowed = prevUsingAllowed
 	}()
 
+	prevPendingOctal := p.pendingLegacyOctal
+	prevCollectOctal := p.collectPrologueOctal
+	p.pendingLegacyOctal = nil
+	p.collectPrologueOctal = true
+	defer func() {
+		p.pendingLegacyOctal = prevPendingOctal
+		p.collectPrologueOctal = prevCollectOctal
+	}()
+
 	inPrologue := true
 	bodyStrict := false
 	for !p.curTokenIs(lexer.RBRACE) && !p.curTokenIs(lexer.EOF) {
@@ -2275,9 +2341,12 @@ func (p *Parser) parseBlockWithDirectives() (*ast.BlockStatement, bool) {
 					if isUseStrictDirective(sl) {
 						bodyStrict = true
 						p.strict = true
+						p.flushPendingLegacyOctalStrict()
 					}
 				} else {
 					inPrologue = false
+					p.collectPrologueOctal = false
+					p.pendingLegacyOctal = nil
 				}
 			}
 		}
@@ -2902,9 +2971,11 @@ func (p *Parser) parseBigIntLiteral() ast.Expression {
 func (p *Parser) parseStringOrTemplate() ast.Expression {
 	// 模板开始 token (BACKTICK) 或字符串后跟 ${ 都是模板字面量
 	if p.curTokenIs(lexer.BACKTICK) || p.peekTokenIs(lexer.DOLLAR_BRACE) {
-		return p.parseTemplateLiteral()
+		return p.parseTemplateLiteral(false)
 	}
-	return &ast.StringLiteral{Token: p.curToken(), Value: p.curToken().Literal}
+	tok := p.curToken()
+	p.checkStringToken(tok)
+	return &ast.StringLiteral{Token: tok, Value: tok.Literal}
 }
 
 // parseTaggedTemplate 处理 tagged template: tag`...`
@@ -2914,18 +2985,23 @@ func (p *Parser) parseTaggedTemplate(tag ast.Expression) ast.Expression {
 		Token: p.curToken(),
 		Tag:   tag,
 	}
-	if tl, ok := p.parseTemplateLiteral().(*ast.TemplateLiteral); ok {
+	if tl, ok := p.parseTemplateLiteral(true).(*ast.TemplateLiteral); ok {
 		tt.Template = tl
 	}
 	return tt
 }
 
-func (p *Parser) parseTemplateLiteral() ast.Expression {
+func (p *Parser) parseTemplateLiteral(tagged bool) ast.Expression {
 	tl := &ast.TemplateLiteral{Token: p.curToken()}
 	tl.Quasis = []string{}
+	tl.RawQuasis = []string{}
 	tl.Expressions = []ast.Expression{}
 
+	if !tagged {
+		p.checkTemplateToken(p.curToken())
+	}
 	tl.Quasis = append(tl.Quasis, p.curToken().Literal)
+	tl.RawQuasis = append(tl.RawQuasis, p.curToken().Raw)
 
 	for {
 		if !p.peekTokenIs(lexer.DOLLAR_BRACE) {
@@ -2948,7 +3024,11 @@ func (p *Parser) parseTemplateLiteral() ast.Expression {
 			return nil
 		}
 		p.nextToken() // 消费表达式的最后一个 token，curToken 变为 STRING_LITERAL (下一段模板字符串)
+		if !tagged {
+			p.checkTemplateToken(p.curToken())
+		}
 		tl.Quasis = append(tl.Quasis, p.curToken().Literal)
+		tl.RawQuasis = append(tl.RawQuasis, p.curToken().Raw)
 	}
 	return tl
 }

@@ -166,6 +166,20 @@ type Token struct {
 	// 合法、作 Identifier 绑定/引用则非法的 "Keyword must not contain escaped
 	// characters"。有此标志的 token 恒为 IDENTIFIER (lexer 不查关键字表)。
 	IdentHasEscape bool
+	// LegacyOctalEscape 仅对 STRING_LITERAL / 模板字符串段有意义: 词素里出现过
+	// LegacyOctalEscapeSequence (\1, \07, \052 等) 或 NonOctalDecimalEscapeSequence
+	// (\8, \9, \08)。非严格字符串字面量里合法 (解码为该码点/数字字符), 但严格
+	// 模式字符串、以及所有 (非 tagged) 模板字面量里都是语法早错 —— 见 parser
+	// 的 checkStringToken / checkTemplateToken。
+	LegacyOctalEscape bool
+	// InvalidEscape 仅对 STRING_LITERAL / 模板字符串段有意义: 非空表示出现了
+	// 非法转义序列 (\x 缺/非十六进制位、\uXXXX 非法、\u{...} 非法或越界等),
+	// 值为可读错误信息。字符串字面量恒为语法早错; 模板字面量在 tagged 情形下
+	// 合法 (cooked 为 undefined), 非 tagged 时为语法早错。
+	InvalidEscape string
+	// Raw 仅对模板字符串段 (BACKTICK / STRING_LITERAL 模板段) 有意义: 未解码的
+	// 原始词素文本 (CR/CRLF 按规范归一为 LF), 供 tagged template 的 strings.raw 使用。
+	Raw string
 }
 
 // keywords 将关键字字符串映射到 TokenType。

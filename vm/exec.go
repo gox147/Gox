@@ -2102,7 +2102,13 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			// 运行时重建 strings 数组: 编译期数组的原型 (ArrayProto) 尚未初始化,
 			// 此处用 object.NewArray 使原型绑定到 ArrayProto (数组方法可用)
 			stringsArr := object.NewArray(append([]object.Value{}, quasisArr.Elements...))
-			rawArr := object.NewArray(append([]object.Value{}, quasisArr.Elements...))
+			rawElems := quasisArr.Elements
+			if rawVal, ok := quasisArr.GetProperty("raw"); ok {
+				if rawA, ok := rawVal.(*object.Array); ok {
+					rawElems = rawA.Elements
+				}
+			}
+			rawArr := object.NewArray(append([]object.Value{}, rawElems...))
 			stringsArr.SetProperty("raw", rawArr)
 
 			numExprs := len(stringsArr.Elements) - 1

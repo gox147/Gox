@@ -892,11 +892,171 @@ func hasRadixPrefix(raw string) bool {
 
 // readString 读取一个用引号包围的字符串字面量。
 // 支持转义: \n, \t, \r, \\, \", \', \`, \${, \0, \uXXXX
+// scanEscapeSequence 解析反斜杠之后的转义序列。
+// 进入时 l.ch == '\\'；返回时 l.ch 停在本次转义消费的最后一个字符上，
+// 调用方随后统一 readChar 前进到下一个字符。
+// sb 写入解码结果（LineContinuation 不写任何字符）。
+// 返回 legacyOctal（出现 LegacyOctalEscapeSequence / NonOctalDecimalEscapeSequence）
+// 与 invalid（非空为非法转义序列的错误信息，如 \xHH / \uXXXX / \u{...} 格式错误）。
+func (l *Lexer) scanEscapeSequence(sb *strings.Builder) (legacyOctal bool, invalid string) {
+	l.readChar() // 进入转义体
+	switch l.ch {
+	case 'n':
+		sb.WriteRune('\n')
+	case 't':
+		sb.WriteRune('\t')
+	case 'r':
+		sb.WriteRune('\r')
+	case 'b':
+		sb.WriteRune('\b')
+	case 'f':
+		sb.WriteRune('\f')
+	case 'v':
+		sb.WriteRune('\v')
+	case '\\':
+		sb.WriteRune('\\')
+	case '"':
+		sb.WriteRune('"')
+	case '\'':
+		sb.WriteRune('\'')
+	case '`':
+		sb.WriteRune('`')
+	case '$':
+		sb.WriteRune('$')
+	case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		// DecimalDigit 开头的转义:
+		//   - \0 且后随非十进制数字 → U+0000 (严格模式亦合法)
+		//   - \8 / \9 / \08 / \09 → NonOctalDecimalEscapeSequence: 字面数字字符
+		//   - 其余 0-7 开头 → LegacyOctalEscapeSequence (最多 3 位; 首位 4-7 时最多 2 位)
+		first := l.ch
+		if first == '8' || first == '9' {
+			sb.WriteRune(first)
+			legacyOctal = true
+			break
+		}
+		next := l.peekChar()
+		if first == '0' && !(next >= '0' && next <= '9') {
+			sb.WriteRune(0)
+			break
+		}
+		legacyOctal = true
+		maxDigits := 2
+		if first <= '3' {
+			maxDigits = 3
+		}
+		val := int(first - '0')
+		digits := 1
+		for digits < maxDigits {
+			ch := l.peekChar()
+			if ch < '0' || ch > '7' {
+				break
+			}
+			val = val*8 + int(ch-'0')
+			l.readChar()
+			digits++
+		}
+		sb.WriteRune(rune(val))
+	case 'x':
+		// HexEscapeSequence: \xHH (恰好两位十六进制)
+		h1 := l.peekChar()
+		h2 := l.peekCharAt(2)
+		if !isHexDigit(h1) || !isHexDigit(h2) {
+			invalid = "SyntaxError: invalid hexadecimal escape sequence"
+			break
+		}
+		l.readChar()
+		l.readChar()
+		if r, err := hexToRune(string([]rune{h1, h2})); err == nil {
+			sb.WriteRune(r)
+		}
+	case 'u':
+		// UnicodeEscapeSequence: \uXXXX 或 \u{CodePoint}
+		if l.peekChar() == '{' {
+			l.readChar() // 消费 '{'
+			val := 0
+			n := 0
+			bad := false
+			for {
+				ch := l.peekChar()
+				if ch == '}' {
+					l.readChar() // 消费 '}'
+					break
+				}
+				if ch == 0 || !isHexDigit(ch) {
+					bad = true
+					break
+				}
+				l.readChar()
+				val = val*16 + hexVal(l.ch)
+				n++
+				if val > 0x10FFFF {
+					bad = true
+				}
+			}
+			if bad || n == 0 {
+				invalid = "SyntaxError: invalid Unicode escape sequence"
+				break
+			}
+			sb.WriteRune(rune(val))
+			break
+		}
+		var digits [4]rune
+		ok := true
+		for i := 0; i < 4; i++ {
+			ch := l.peekCharAt(i + 1)
+			if !isHexDigit(ch) {
+				ok = false
+				break
+			}
+			digits[i] = ch
+		}
+		if !ok {
+			invalid = "SyntaxError: invalid Unicode escape sequence"
+			break
+		}
+		for i := 0; i < 4; i++ {
+			l.readChar()
+		}
+		r, _ := hexToRune(string(digits[:]))
+		sb.WriteRune(r)
+	case '\n', '\r':
+		// LineContinuation: 反斜杠 + 行终止符 —— 不产生任何字符。
+		// \r\n 视为单个行终止符, 故吃掉紧随的 \n。
+		if l.ch == '\r' && l.peekChar() == '\n' {
+			l.readChar()
+		}
+	case '\u2028', '\u2029':
+		// LineContinuation 亦包含 LINE/PARAGRAPH SEPARATOR (ES2019 JSON superset)
+	default:
+		if l.ch == 0 {
+			invalid = "SyntaxError: unterminated escape sequence"
+			break
+		}
+		// NonEscapeCharacter: 反斜杠被丢弃, 值就是该字符本身
+		sb.WriteRune(l.ch)
+	}
+	return legacyOctal, invalid
+}
+
+func hexVal(ch rune) int {
+	switch {
+	case ch >= '0' && ch <= '9':
+		return int(ch - '0')
+	case ch >= 'a' && ch <= 'f':
+		return int(ch-'a') + 10
+	case ch >= 'A' && ch <= 'F':
+		return int(ch-'A') + 10
+	}
+	return -1
+}
+
 func (l *Lexer) readString(quote rune, line, col int) Token {
 	l.readChar() // 消费开始引号
 
 	var sb strings.Builder
 	hadEscape := false
+	legacyOctal := false
+	invalidEscape := ""
 	for l.ch != quote {
 		if l.ch == 0 {
 			// 未终止的字符串
@@ -905,91 +1065,15 @@ func (l *Lexer) readString(quote rune, line, col int) Token {
 		if l.ch == '\\' {
 			// 转义序列
 			hadEscape = true
-			l.readChar()
-			switch l.ch {
-			case 'n':
-				sb.WriteRune('\n')
-			case 't':
-				sb.WriteRune('\t')
-			case 'r':
-				sb.WriteRune('\r')
-			case '\\':
-				sb.WriteRune('\\')
-			case '"':
-				sb.WriteRune('"')
-			case '\'':
-				sb.WriteRune('\'')
-			case '`':
-				sb.WriteRune('`')
-			case '$':
-				sb.WriteRune('$')
-			case '0':
-				sb.WriteRune(0)
-			case 'b':
-				sb.WriteRune('\b')
-			case 'f':
-				sb.WriteRune('\f')
-			case 'v':
-				sb.WriteRune('\v')
-			case 'x':
-				// 十六进制转义: \xHH（恰好两位）
-				var hex string
-				for j := 0; j < 2; j++ {
-					l.readChar()
-					hex += string(l.ch)
-				}
-				if r, err := hexToRune(hex); err == nil {
-					sb.WriteRune(r)
-				} else {
-					// 非法 \xHH（规范为 SyntaxError，这里保持宽容还原原文）
-					sb.WriteString("\\x")
-					sb.WriteString(hex)
-				}
-			case 'u':
-				// Unicode 转义: \uXXXX 或 \u{HexDigits...}
-				if l.peekChar() == '{' {
-					l.readChar() // 消费 '{'
-					var hex string
-					for {
-						l.readChar()
-						if l.ch == '}' || l.ch == 0 {
-							break
-						}
-						hex += string(l.ch)
-					}
-					if r, err := hexToRune(hex); err == nil && r <= 0x10FFFF {
-						sb.WriteRune(r)
-					} else {
-						sb.WriteString("\\u{")
-						sb.WriteString(hex)
-						sb.WriteString("}")
-					}
-					break
-				}
-				var hex string
-				for j := 0; j < 4; j++ {
-					l.readChar()
-					hex += string(l.ch)
-				}
-				if r, err := hexToRune(hex); err == nil {
-					sb.WriteRune(r)
-				} else {
-					sb.WriteRune('u')
-					sb.WriteString(hex)
-				}
-			case '\n', '\r':
-				// LineContinuation: 反斜杠 + 行终止符 —— 不产生任何字符。
-				// \r\n 视为单个行终止符, 故吃掉紧随的 \n。
-				if l.ch == '\r' && l.peekChar() == '\n' {
-					l.readChar()
-				}
-				// 不写任何内容 (空串)。
-			default:
-				sb.WriteRune('\\')
-				sb.WriteRune(l.ch)
+			lg, inv := l.scanEscapeSequence(&sb)
+			if lg {
+				legacyOctal = true
 			}
-		} else if l.ch == '\n' {
-			// 普通字符串中不允许换行 (模板字面量除外)
+			if inv != "" && invalidEscape == "" {
+				invalidEscape = inv
+			}
+		} else if l.ch == '\n' || l.ch == '\r' {
+			// 普通字符串中不允许裸换行 (模板字面量除外)
 			return Token{Type: ILLEGAL, Literal: "unterminated string", Line: line, Column: col}
 		} else {
 			sb.WriteRune(l.ch)
@@ -997,7 +1081,15 @@ func (l *Lexer) readString(quote rune, line, col int) Token {
 		l.readChar()
 	}
 
-	return Token{Type: STRING_LITERAL, Literal: sb.String(), Line: line, Column: col, HadEscape: hadEscape}
+	return Token{
+		Type:              STRING_LITERAL,
+		Literal:           sb.String(),
+		Line:              line,
+		Column:            col,
+		HadEscape:         hadEscape,
+		LegacyOctalEscape: legacyOctal,
+		InvalidEscape:     invalidEscape,
+	}
 }
 
 // readTemplateLiteral 开始读取模板字面量。
@@ -1022,6 +1114,9 @@ func (l *Lexer) readTemplateLiteral(line, col int) Token {
 // 以与普通字符串区分 (tagged template 需要)。
 func (l *Lexer) readTemplateString(line, col int, isFirst bool) Token {
 	var sb strings.Builder
+	var raw strings.Builder
+	legacyOctal := false
+	invalidEscape := ""
 
 	for {
 		if l.ch == 0 {
@@ -1035,50 +1130,100 @@ func (l *Lexer) readTemplateString(line, col int, isFirst bool) Token {
 			if l.templateDepth == 0 {
 				l.inTemplate = false
 			}
+			tokType := STRING_LITERAL
 			if isFirst {
-				return Token{Type: BACKTICK, Literal: sb.String(), Line: line, Column: col}
+				tokType = BACKTICK
 			}
-			return Token{Type: STRING_LITERAL, Literal: sb.String(), Line: line, Column: col}
+			return Token{
+				Type:              tokType,
+				Literal:           sb.String(),
+				Line:              line,
+				Column:            col,
+				HadEscape:         true,
+				LegacyOctalEscape: legacyOctal,
+				InvalidEscape:     invalidEscape,
+				Raw:               raw.String(),
+			}
 		}
 
 		if l.ch == '$' && l.peekChar() == '{' {
 			// 模板插值开始 ${...}
 			// 不消费 ${，只返回字符串部分 (可能为空)
 			// 下次 NextToken 调用时由 case '$' 处理 DOLLAR_BRACE
+			tokType := STRING_LITERAL
 			if isFirst {
-				return Token{Type: BACKTICK, Literal: sb.String(), Line: line, Column: col}
+				tokType = BACKTICK
 			}
-			return Token{Type: STRING_LITERAL, Literal: sb.String(), Line: line, Column: col}
+			return Token{
+				Type:              tokType,
+				Literal:           sb.String(),
+				Line:              line,
+				Column:            col,
+				LegacyOctalEscape: legacyOctal,
+				InvalidEscape:     invalidEscape,
+				Raw:               raw.String(),
+			}
 		}
 
-		if l.ch == '\\' {
-			// 转义序列 (与普通字符串相同)
-			l.readChar()
-			switch l.ch {
-			case 'n':
-				sb.WriteRune('\n')
-			case 't':
-				sb.WriteRune('\t')
-			case 'r':
-				sb.WriteRune('\r')
-			case '\\':
-				sb.WriteRune('\\')
-			case '`':
-				sb.WriteRune('`')
-			case '$':
-				sb.WriteRune('$')
-			case '0':
-				sb.WriteRune(0)
-			default:
-				sb.WriteRune('\\')
-				sb.WriteRune(l.ch)
+		rawStart := l.position
+		switch {
+		case l.ch == '\\':
+			// 转义序列 (与普通字符串同一套解码规则)
+			lg, inv := l.scanEscapeSequence(&sb)
+			if lg {
+				legacyOctal = true
 			}
-		} else {
+			if inv != "" && invalidEscape == "" {
+				invalidEscape = inv
+			}
+			raw.WriteString(normalizeRawNewlines(l.sliceFrom(rawStart)))
+		case l.ch == '\r':
+			// 模板中的 <CR><LF> / <CR> 按规范归一为单个 <LF> (TV 与 TRV 同)
+			if l.peekChar() == '\n' {
+				l.readChar()
+			}
+			sb.WriteRune('\n')
+			raw.WriteString("\n")
+		case l.ch == '\n':
+			sb.WriteRune('\n')
+			raw.WriteRune('\n')
+		default:
 			sb.WriteRune(l.ch)
+			raw.WriteRune(l.ch)
 		}
 
 		l.readChar()
 	}
+}
+
+// sliceFrom 返回源码从字节偏移 start 到当前字符 (l.ch) 末尾的切片。
+func (l *Lexer) sliceFrom(start int) string {
+	if l.ch == 0 {
+		if start <= len(l.input) {
+			return l.input[start:]
+		}
+		return ""
+	}
+	end := l.position + utf8.RuneLen(l.ch)
+	if end > len(l.input) {
+		end = len(l.input)
+	}
+	if start < 0 {
+		start = 0
+	}
+	if start >= end {
+		return ""
+	}
+	return l.input[start:end]
+}
+
+// normalizeRawNewlines 把原始模板文本中的 <CR><LF> / <CR> 归一为 <LF>。
+func normalizeRawNewlines(s string) string {
+	if !strings.ContainsRune(s, '\r') {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
 }
 
 // isLineTerminator 报告 r 是否为 JS 的 LineTerminator 码点。

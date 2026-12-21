@@ -703,7 +703,8 @@ func (sl *StringLiteral) expressionNode()      {}
 // 它们交替排列: Quasis[0] + Expressions[0] + Quasis[1] + ...
 type TemplateLiteral struct {
 	Token       lexer.Token  // 起始反引号
-	Quasis      []string     // 静态文本部分
+	Quasis      []string     // 静态文本部分 (cooked)
+	RawQuasis   []string     // 静态文本部分 (raw: 未解码, 仅 CR/CRLF 归一 LF, 供 tagged template)
 	Expressions []Expression // 插值表达式
 }
 
