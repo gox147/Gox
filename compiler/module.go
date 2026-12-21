@@ -32,11 +32,24 @@ func (c *Compiler) compileImportDeclaration(stmt *ast.ImportDeclaration) error {
 		return err
 	}
 	// 登记为静态依赖: 模块加载器在运行本体前先求值全部静态依赖。
-	c.noteStaticImport(stmt.Source)
+	// import defer 是例外 —— 它只做路径解析, 模块本体要等命名空间被规范
+	// 规定的操作触发时才求值, 因此不能进 staticImports (否则 evalModuleDeps
+	// 会在加载期把它提前跑掉)。
+	if stmt.IsDefer {
+		if stmt.Namespace == "" || stmt.DefaultName != "" || len(stmt.NamedImports) != 0 {
+			return fmt.Errorf("import defer 只支持 `import defer * as ns from` 形态")
+		}
+	} else {
+		c.noteStaticImport(stmt.Source)
+	}
 	// 编译模块导入: 加载模块并绑定导出
-	// OP_IMPORT 操作数 = 模块路径常量索引
+	// OP_IMPORT / OP_IMPORT_DEFER 操作数 = 模块路径常量索引
 	sourceIdx := c.constants.AddConstant(object.NewString(stmt.Source))
-	c.emitter.Emit(bytecode.OP_IMPORT, sourceIdx)
+	if stmt.IsDefer {
+		c.emitter.Emit(bytecode.OP_IMPORT_DEFER, sourceIdx)
+	} else {
+		c.emitter.Emit(bytecode.OP_IMPORT, sourceIdx)
+	}
 
 	// 栈顶现在是模块的导出对象
 	// 绑定导入

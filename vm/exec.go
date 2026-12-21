@@ -3525,6 +3525,30 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			// 推入模块命名空间对象 (物化时解析再导出/星号导出, 见 buildNamespace)
 			vm.stack.Push(modExports.buildNamespace(nil))
 
+		case bytecode.OP_IMPORT_DEFER:
+			// operand = 模块路径常量索引。defer 相位只解析路径 (语法错误在
+			// newDeferredNamespace 的预编译里提前暴露), 模块本体推后到首次
+			// 规范触发点才求值。
+			specVal := frame.Constants.Get(operand)
+			spec := ""
+			if s, ok := specVal.(*object.String); ok {
+				spec = s.Value
+			}
+			ns, err := vm.newDeferredNamespace(spec)
+			if err != nil {
+				var errVal object.Value
+				if _, isSyntax := err.(*moduleSyntaxError); isSyntax {
+					errVal = object.NewErrorWithName("SyntaxError", err.Error())
+				} else {
+					errVal = moduleLoadErrorValue(err)
+				}
+				if !vm.handleThrow(errVal) {
+					return &ThrowError{Value: errVal}
+				}
+				continue
+			}
+			vm.stack.Push(ns)
+
 		case bytecode.OP_EXPORT:
 			// operand = 导出名常量索引，栈顶是导出值
 			nameVal := frame.Constants.Get(operand)

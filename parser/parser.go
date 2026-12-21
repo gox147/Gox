@@ -5415,6 +5415,17 @@ func (p *Parser) parseImportDeclaration() *ast.ImportDeclaration {
 	stmt := &ast.ImportDeclaration{Token: p.curToken()}
 	p.nextToken()
 
+	// `import defer * as ns from "..."` (ES2025 import defer)。
+	// 只有紧跟 `* as` 的 `defer` 才是相位关键字; `import defer from "m"`
+	// 是**默认绑定名叫 defer** 的普通 import, `import defer as ns from`
+	// 与 `import defer x from` 保持原样走早错路径 (test262 syntax 族对此
+	// 有负向用例)。转义拼出的 `defer` 也不是关键字。
+	if p.curTokenIs(lexer.IDENTIFIER) && p.curToken().Literal == "defer" &&
+		!p.curToken().IdentHasEscape && p.peekTokenIs(lexer.ASTERISK) {
+		stmt.IsDefer = true
+		p.nextToken()
+	}
+
 	// import "module.js" (副作用导入)
 	if p.curTokenIs(lexer.STRING_LITERAL) {
 		stmt.Source = p.curToken().Literal

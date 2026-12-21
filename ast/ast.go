@@ -601,10 +601,10 @@ func (fe *FunctionExpression) expressionNode() {}
 // 例如: (a, b) => a + b  或  (x) => { return x * 2; }
 // async 箭头: async () => … / async (a, b) => … / async x => …
 type ArrowFunctionExpression struct {
-	Token      lexer.Token // ARROW (=>)
-	IsAsync    bool        // async 箭头函数 (IsAsync 与普通箭头共用同一份编译路径)
+	Token   lexer.Token // ARROW (=>)
+	IsAsync bool        // async 箭头函数 (IsAsync 与普通箭头共用同一份编译路径)
 	// Source 见 FunctionDeclaration.Source。
-	Source string
+	Source     string
 	Parameters []*Parameter
 	Body       Node // *BlockStatement 或 Expression (隐式返回)
 	// Strict 见 FunctionDeclaration.Strict。箭头函数体若为块体且含
@@ -751,7 +751,7 @@ type DynamicImportExpression struct {
 	Phase string
 	// Attributes 是 import(spec, attrs) 的第二实参 (Import Attributes),
 	// 仅解析保存; Gox 的模块加载不做属性校验。
-	Attributes Expression
+	Attributes    Expression
 	HasAttributes bool
 }
 
@@ -1143,7 +1143,7 @@ func (ce *CallExpression) expressionNode() {}
 type MemberExpression struct {
 	// Private 非 nil 时是 this.#name 访问: 值为不带 # 的私有名。
 	// 与 Property 互斥 (私有访问编译为运行时动态键, 不走编译期属性常量)。
-	Private string
+	Private  string
 	Token    lexer.Token // . 或 [
 	Object   Expression
 	Property Expression // Identifier (点访问) 或 Expression (方括号访问)
@@ -1498,6 +1498,10 @@ type ImportDeclaration struct {
 	NamedImports []NamedImport // 命名导入列表 (含别名)
 	Namespace    string        // 命名空间导入名 (可为 "")
 	Source       string        // 模块路径
+	// IsDefer 标记 `import defer * as ns from "..."` (ES2025 import defer)。
+	// 与 namespace 导入共用绑定路径, 但运行时拿到的是**延迟命名空间**:
+	// 模块本体不在加载期求值, 而在规范规定的命名空间操作首次触碰时求值。
+	IsDefer bool
 }
 
 func (id *ImportDeclaration) TokenLiteral() string { return id.Token.Literal }
@@ -1507,7 +1511,11 @@ func (id *ImportDeclaration) String() string {
 		parts = append(parts, id.DefaultName)
 	}
 	if id.Namespace != "" {
-		parts = append(parts, "* as "+id.Namespace)
+		prefix := ""
+		if id.IsDefer {
+			prefix = "defer "
+		}
+		parts = append(parts, prefix+"* as "+id.Namespace)
 	}
 	if len(id.NamedImports) > 0 {
 		names := make([]string, 0, len(id.NamedImports))
