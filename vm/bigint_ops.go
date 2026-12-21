@@ -3,6 +3,7 @@ package vm
 import (
 	"math"
 	"math/big"
+	"unicode/utf16"
 
 	"github.com/14752222/Gox/bytecode"
 	"github.com/14752222/Gox/object"
@@ -100,8 +101,21 @@ func (vm *VM) binaryArithmetic(op bytecode.Opcode, a, b object.Value) (object.Va
 			return object.UndefinedSingleton, nil
 		}
 	}
-	a = unwrapPrimitiveObject(a)
-	b = unwrapPrimitiveObject(b)
+	// 规范 13.4/13.8: ToPrimitive(number) 后 ToNumeric。
+	if !object.IsPrimitiveValue(a) {
+		p, err := vm.toPrimitiveE(a, "number")
+		if err != nil {
+			return nil, err
+		}
+		a = p
+	}
+	if !object.IsPrimitiveValue(b) {
+		p, err := vm.toPrimitiveE(b, "number")
+		if err != nil {
+			return nil, err
+		}
+		b = p
+	}
 
 	aBig, aIsBig := a.(*object.BigInt)
 	bBig, bIsBig := b.(*object.BigInt)
@@ -113,8 +127,14 @@ func (vm *VM) binaryArithmetic(op bytecode.Opcode, a, b object.Value) (object.Va
 		return nil, errMixBigInt
 	}
 
-	bn := toNumber(b)
-	an := toNumber(a)
+	bn, err := vm.toNumberChecked(b)
+	if err != nil {
+		return nil, err
+	}
+	an, err := vm.toNumberChecked(a)
+	if err != nil {
+		return nil, err
+	}
 	switch op {
 	case bytecode.OP_SUB:
 		return object.NewNumber(an - bn), nil
@@ -217,7 +237,10 @@ func bigIntBinary(op bytecode.Opcode, a, b *object.BigInt) (object.Value, error)
 
 // unaryArithmetic 处理一元 - 与 ~。
 func (vm *VM) unaryArithmetic(op bytecode.Opcode, a object.Value) (object.Value, error) {
-	a = unwrapPrimitiveObject(a)
+	a, err := vm.toPrimitiveE(a, "number")
+	if err != nil {
+		return nil, err
+	}
 	if b, ok := a.(*object.BigInt); ok {
 		switch op {
 		case bytecode.OP_NEG:
@@ -226,32 +249,44 @@ func (vm *VM) unaryArithmetic(op bytecode.Opcode, a object.Value) (object.Value,
 			return b.BitNot(), nil
 		}
 	}
+	n, err := vm.toNumberChecked(a)
+	if err != nil {
+		return nil, err
+	}
 	switch op {
 	case bytecode.OP_NEG:
-		return object.NewNumber(-toNumber(a)), nil
+		return object.NewNumber(-n), nil
 	case bytecode.OP_BIT_NOT:
 		// ~x === -x-1，结果按 32 位有符号: ~5 === -6
-		return object.NewNumber(float64(^toInt32JS(toNumber(a)))), nil
+		return object.NewNumber(float64(^toInt32JS(n))), nil
 	}
 	return object.UndefinedSingleton, nil
 }
 
 // toNumberValue 实现一元 + (ToNumber)。
 //
-// BigInt 不参与隐式数值转换，一元 + 对其抛 TypeError。
-func toNumberValue(v object.Value) (object.Value, error) {
-	v = unwrapPrimitiveObject(v)
-	if _, ok := v.(*object.BigInt); ok {
+// BigInt / Symbol 不参与隐式数值转换，一元 + 对其抛 TypeError。
+func (vm *VM) toNumberValue(v object.Value) (object.Value, error) {
+	p, err := vm.toPrimitiveE(v, "number")
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := p.(*object.BigInt); ok {
 		return nil, &jsThrow{"TypeError", "Cannot convert a BigInt value to a number"}
 	}
-	return object.NewNumber(toNumber(v)), nil
+	n, err := vm.toNumberChecked(p)
+	if err != nil {
+		return nil, err
+	}
+	return object.NewNumber(n), nil
 }
 
 // relationalCompare 实现 < > <= >=。
 //
 // 与算术运算不同，关系比较允许 BigInt 与 Number 混合: 规范先做
-// ToPrimitive，再在"同为 BigInt"和"其余"两种情形下分别比较数学值。
-func relationalCompare(op bytecode.Opcode, a, b object.Value) (bool, error) {
+// ToPrimitive(number)，再在"同为 String" (字典序)、"同为 BigInt" 和
+// "其余" (ToNumeric) 几种情形下分别比较。
+func (vm *VM) relationalCompare(op bytecode.Opcode, a, b object.Value) (bool, error) {
 	// T3-4 热点优化六: 数字+数字快路径 (与 addValues/binaryArithmetic 同型)。
 	// 跳过 isTemporalValue 的两次接口动态分派与 BigInt 断言链；
 	// Number 既非 Temporal 也非 BigInt，结果与通用路径一致。
@@ -270,12 +305,46 @@ func relationalCompare(op bytecode.Opcode, a, b object.Value) (bool, error) {
 			}
 		}
 	}
-	a = unwrapPrimitiveObject(a)
-	b = unwrapPrimitiveObject(b)
 	// Temporal 对象的 valueOf 无条件抛 TypeError (spec: 各 Temporal 类的
 	// prototype.valueOf), 关系运算的 ToPrimitive(number) 因此必抛。
 	if isTemporalValue(a) || isTemporalValue(b) {
 		return false, &jsThrow{"TypeError", "Cannot compare Temporal objects with relational operators; use compare() or equals()"}
+	}
+	if !object.IsPrimitiveValue(a) {
+		p, err := vm.toPrimitiveE(a, "number")
+		if err != nil {
+			return false, err
+		}
+		a = p
+	}
+	if !object.IsPrimitiveValue(b) {
+		p, err := vm.toPrimitiveE(b, "number")
+		if err != nil {
+			return false, err
+		}
+		b = p
+	}
+	if _, isSym := a.(*object.Symbol); isSym {
+		return false, &jsThrow{"TypeError", "Cannot convert a Symbol value to a number"}
+	}
+	if _, isSym := b.(*object.Symbol); isSym {
+		return false, &jsThrow{"TypeError", "Cannot convert a Symbol value to a number"}
+	}
+	// 同为 String: 按 UTF-16 码元字典序比较 (规范 IsLessThan 1.a)
+	if as, ok := a.(*object.String); ok {
+		if bs, ok := b.(*object.String); ok {
+			cmp := compareUTF16Strings(as.Value, bs.Value)
+			switch op {
+			case bytecode.OP_LT:
+				return cmp < 0, nil
+			case bytecode.OP_GT:
+				return cmp > 0, nil
+			case bytecode.OP_LTE:
+				return cmp <= 0, nil
+			default:
+				return cmp >= 0, nil
+			}
+		}
 	}
 	aBig, aIsBig := a.(*object.BigInt)
 	bBig, bIsBig := b.(*object.BigInt)
@@ -301,8 +370,14 @@ func relationalCompare(op bytecode.Opcode, a, b object.Value) (bool, error) {
 			cmp = -c
 		}
 	default:
-		bn := toNumber(b)
-		an := toNumber(a)
+		bn, err := vm.toNumberChecked(b)
+		if err != nil {
+			return false, err
+		}
+		an, err := vm.toNumberChecked(a)
+		if err != nil {
+			return false, err
+		}
 		switch op {
 		case bytecode.OP_LT:
 			return an < bn, nil
@@ -325,6 +400,34 @@ func relationalCompare(op bytecode.Opcode, a, b object.Value) (bool, error) {
 	default:
 		return cmp >= 0, nil
 	}
+}
+
+// compareUTF16Strings 按 UTF-16 码元序列字典序比较两个 JS 字符串。
+func compareUTF16Strings(a, b string) int {
+	if a == b {
+		return 0
+	}
+	au := utf16.Encode([]rune(a))
+	bu := utf16.Encode([]rune(b))
+	n := len(au)
+	if len(bu) < n {
+		n = len(bu)
+	}
+	for i := 0; i < n; i++ {
+		if au[i] != bu[i] {
+			if au[i] < bu[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(au) < len(bu) {
+		return -1
+	}
+	if len(au) > len(bu) {
+		return 1
+	}
+	return 0
 }
 
 // compareBigIntWithValue 比较 BigInt 与任意值，返回 (比较结果, 可比较)。

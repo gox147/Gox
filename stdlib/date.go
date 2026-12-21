@@ -205,46 +205,7 @@ func dateFromComponents(args []object.Value) (object.Value, object.Value) {
 // @@toPrimitive 优先 (沿原型链查找, getter 展开, 结果必须为原语),
 // 否则 OrdinaryToPrimitive 按 hint 顺序取 valueOf/toString。
 func dateToPrimitive(v object.Value, hint string) (object.Value, object.Value) {
-	if v == nil || isPrimitiveValue(v) {
-		return v, nil
-	}
-	sym := object.GetGlobalSymbol("Symbol.toPrimitive")
-	if sym != nil {
-		if desc, found := object.LookupSymbolPropertyDescriptorChain(v, sym); found {
-			val := desc.Value
-			if acc, isAcc := val.(*object.Accessor); isAcc {
-				if acc.Getter == nil || !object.IsCallable(acc.Getter) {
-					val = object.UndefinedSingleton
-				} else {
-					val = object.CallFunction(acc.Getter, v)
-					if thr := callbackThrown(); thr != nil {
-						return nil, thr
-					}
-				}
-			}
-			if val != nil && val != object.UndefinedSingleton {
-				if !object.IsCallable(val) {
-					return nil, object.NewTypeError("@@toPrimitive is not a function")
-				}
-				r := object.CallFunction(val, v, object.NewString(hint))
-				if thr := callbackThrown(); thr != nil {
-					return nil, thr
-				}
-				if r == nil {
-					r = object.UndefinedSingleton
-				}
-				if isPrimitiveValue(r) {
-					return r, nil
-				}
-				return nil, object.NewTypeError("Cannot convert object to primitive value")
-			}
-		}
-	}
-	order := []string{"valueOf", "toString"}
-	if hint == "string" {
-		order = []string{"toString", "valueOf"}
-	}
-	return dateOrdinaryToPrimitive(v, order)
+	return object.ToPrimitive(v, hint)
 }
 
 // dateOrdinaryToPrimitive 实现 OrdinaryToPrimitive(O, hint) 的方法调用序列。

@@ -2001,48 +2001,17 @@ func specIndexClamp(v object.Value, n int) (int, object.Value) {
 // toNumberViaPrimitive 对对象做规范的 ToPrimitive(number hint) → ToNumber:
 // 先 valueOf 后 toString，取第一个返回原语的结果；用户代码抛错则原样传播。
 func toNumberViaPrimitive(v object.Value) (float64, object.Value) {
-	// 规范 ToPrimitive(number) 第一步: 优先 @@toPrimitive(hint="number")。
-	// 缺失时再回落 OrdinaryToPrimitive 的 valueOf → toString。
-	if sym := object.GetGlobalSymbol("Symbol.toPrimitive"); sym != nil {
-		if m, found, errv := symbolGetViaChain(v, sym); errv != nil {
-			return 0, errv
-		} else if found && !isUndefinedValue(m) && !isNullValue(m) {
-			if !object.IsCallable(m) {
-				return 0, object.NewTypeError("Symbol.toPrimitive is not a function")
-			}
-			r := object.CallFunction(m, v, object.NewString("number"))
-			if thr := callbackThrown(); thr != nil {
-				return 0, thr
-			}
-			if r == nil {
-				return 0, object.NewTypeError("Cannot convert object to primitive value")
-			}
-			if _, isSym := r.(*object.Symbol); isSym {
-				return 0, object.NewTypeError("Cannot convert a Symbol value to a number")
-			}
-			if isObjectValue(r) {
-				return 0, object.NewTypeError("Cannot convert object to primitive value")
-			}
-			return toFloat(r), nil
-		}
+	prim, errv := object.ToPrimitive(v, "number")
+	if errv != nil {
+		return 0, errv
 	}
-	for _, m := range []string{"valueOf", "toString"} {
-		fn, ok := v.GetProperty(m)
-		if !ok || !object.IsCallable(fn) {
-			continue
-		}
-		r := object.CallFunction(fn, v)
-		if t := callbackThrown(); t != nil {
-			return 0, t
-		}
-		if r != nil && !isObjectValue(r) {
-			if _, isSym := r.(*object.Symbol); isSym {
-				continue
-			}
-			return toFloat(r), nil
-		}
+	switch prim.(type) {
+	case *object.Symbol:
+		return 0, object.NewTypeError("Cannot convert a Symbol value to a number")
+	case *object.BigInt:
+		return 0, object.NewTypeError("Cannot convert a BigInt value to a number")
 	}
-	return 0, object.NewTypeError("Cannot convert object to primitive value")
+	return toFloat(prim), nil
 }
 
 // toLength 实现 ECMAScript 的 ToLength: 转数后钳位到 [0, 2^53-1]。

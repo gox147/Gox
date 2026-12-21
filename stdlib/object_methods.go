@@ -2698,7 +2698,23 @@ func setupGlobalFunctions(env *runtime.Environment, reg *object.RealmRegistry) {
 		if len(args) == 0 {
 			return object.NewString("")
 		}
-		return object.NewString(toStr(args[0]))
+		v := args[0]
+		// 规范 22.1.1.1: String(sym) 返回 SymbolDescriptiveString (不抛);
+		// 对象走 ToString (= ToPrimitive(string) 后若仍是 Symbol 则 TypeError)。
+		if sym, ok := v.(*object.Symbol); ok {
+			return object.NewString(sym.Inspect())
+		}
+		if object.IsPrimitiveValue(v) {
+			return object.NewString(toStr(v))
+		}
+		prim, errv := object.ToPrimitive(v, "string")
+		if errv != nil {
+			return errv
+		}
+		if _, ok := prim.(*object.Symbol); ok {
+			return object.NewTypeError("Cannot convert a Symbol value to a string")
+		}
+		return object.NewString(object.ToString(prim))
 	})
 	strFn.SetProperty("name", object.NewString("String"))
 	// String.fromCharCode(...codes) — 规范: 每个码位按 ToUint16 截断

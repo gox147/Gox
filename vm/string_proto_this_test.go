@@ -179,26 +179,31 @@ func TestStringProtoConcatIsCoercibleNotThisStringValue(t *testing.T) {
 	`)
 }
 
-// TestToStringGuardStillStopsUserRecursion 用户自定义递归仍由 Go 侧 depth 兜住。
+// TestToStringGuardStillStopsUserRecursion 用户自定义递归不会栈溢出。
 //
-// 这条钉住的是"不要因为这次修了 String 就以为递归问题全解决了": object.ToString
-// 的 maxToStringDepth 只对**同一侧**的递归有效 (返回值等于自身、或对象链成环)。
-// 它必须继续有效 —— 不能因为修了跨边界的那一族就把它误删。
+// round40 起 String()/ToString 走规范 ToPrimitive: toString 返回对象时按
+// OrdinaryToPrimitive 应抛 TypeError (而非旧宽松行为回退 "[object Object]")。
+// 这里钉住: 返回自身 / 两个对象互指成环都必须以 TypeError 正常收场,
+// 不能递归爆栈; object.ToString 的 maxToStringDepth 仍为 Inspect/诊断路径兜底。
 func TestToStringGuardStillStopsUserRecursion(t *testing.T) {
 	evalJS(t, `
-		// 返回自身: 触发 r != v 的短路
-		const self = { toString() { return this; } };
-		if (String(self) !== "[object Object]") {
-			throw new Error("返回自身的 toString 应短路为 [object Object], 得到 " + String(self));
+		function mustThrowTypeError(fn, label) {
+			let threw = false;
+			try { fn(); } catch (e) {
+				if (!(e instanceof TypeError)) { throw new Error(label + " 抛的不是 TypeError: " + e); }
+				threw = true;
+			}
+			if (!threw) { throw new Error(label + " 应抛 TypeError"); }
 		}
+		// 返回自身: OrdinaryToPrimitive 两步都拿不到原语 → TypeError
+		const self = { toString() { return this; } };
+		mustThrowTypeError(() => String(self), "String(self)");
 
-		// 两个对象互指成环: 必须靠 depth 计数停住, 不能栈溢出
+		// 两个对象互指成环: 必须靠 depth/类型检查停住, 不能栈溢出
 		const a = {};
 		const b = { toString() { return a; } };
 		a.toString = () => b;
-		// 只要能返回就说明 depth 防御生效 (溢出的话进程已经没了)
-		const r = String(a);
-		if (typeof r !== "string") { throw new Error("String(a) 应返回字符串"); }
+		mustThrowTypeError(() => String(a), "String(a)");
 		"ok";
 	`)
 }

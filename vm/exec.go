@@ -642,7 +642,7 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			a := vm.stack.Pop()
 			result, err := vm.addValues(a, b)
 			if err != nil {
-				if terr := vm.throwJSError(err); terr != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
 					return terr
 				}
 				continue
@@ -656,7 +656,7 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			a := vm.stack.Pop()
 			result, err := vm.binaryArithmetic(op, a, b)
 			if err != nil {
-				if terr := vm.throwJSError(err); terr != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
 					return terr
 				}
 				continue
@@ -666,7 +666,7 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			a := vm.stack.Pop()
 			result, err := vm.unaryArithmetic(op, a)
 			if err != nil {
-				if terr := vm.throwJSError(err); terr != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
 					return terr
 				}
 				continue
@@ -674,14 +674,20 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			vm.stack.Push(result)
 
 		// ===== 比较和逻辑 =====
-		case bytecode.OP_EQ:
+		case bytecode.OP_EQ, bytecode.OP_NOT_EQ:
 			b := vm.stack.Pop()
 			a := vm.stack.Pop()
-			vm.stack.Push(object.NewBoolean(looseEquals(a, b)))
-		case bytecode.OP_NOT_EQ:
-			b := vm.stack.Pop()
-			a := vm.stack.Pop()
-			vm.stack.Push(object.NewBoolean(!looseEquals(a, b)))
+			eq, err := vm.looseEquals(a, b)
+			if err != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
+					return terr
+				}
+				continue
+			}
+			if op == bytecode.OP_NOT_EQ {
+				eq = !eq
+			}
+			vm.stack.Push(object.NewBoolean(eq))
 		case bytecode.OP_STRICT_EQ:
 			b := vm.stack.Pop()
 			a := vm.stack.Pop()
@@ -693,9 +699,9 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 		case bytecode.OP_LT, bytecode.OP_GT, bytecode.OP_LTE, bytecode.OP_GTE:
 			b := vm.stack.Pop()
 			a := vm.stack.Pop()
-			res, err := relationalCompare(op, a, b)
+			res, err := vm.relationalCompare(op, a, b)
 			if err != nil {
-				if terr := vm.throwJSError(err); terr != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
 					return terr
 				}
 				continue
@@ -1530,7 +1536,13 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			}
 		case bytecode.OP_DEF_PROP_DYN:
 			val := vm.stack.Pop()
-			key := vm.stack.Pop()
+			key := vm.toPropertyKey(vm.stack.Pop())
+			if err := vm.checkCallbackErr(); err != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
+					return terr
+				}
+				continue
+			}
 			obj := vm.stack.Peek()
 			if o, ok := obj.(*object.Object); ok {
 				if sym, sok := key.(*object.Symbol); sok {
@@ -1713,7 +1725,13 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			}
 		// 计算键版: 栈 [obj, fn, key] —— 键在栈顶, 弹两留一。
 		case bytecode.OP_SET_METHOD_DYN, bytecode.OP_SET_GETTER_DYN_NE, bytecode.OP_SET_SETTER_DYN_NE:
-			key := vm.stack.Pop()
+			key := vm.toPropertyKey(vm.stack.Pop())
+			if err := vm.checkCallbackErr(); err != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
+					return terr
+				}
+				continue
+			}
 			val := vm.stack.Pop()
 			obj := vm.stack.Peek() // 保留对象在栈上
 			switch o := obj.(type) {
@@ -1807,7 +1825,13 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			}
 		case bytecode.OP_SET_GETTER_DYN, bytecode.OP_SET_SETTER_DYN:
 			// 动态键访问器 (计算属性名): 栈 [obj, fn, key]
-			key := vm.stack.Pop()
+			key := vm.toPropertyKey(vm.stack.Pop())
+			if err := vm.checkCallbackErr(); err != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
+					return terr
+				}
+				continue
+			}
 			fn := vm.stack.Pop()
 			obj := vm.stack.Peek() // 保留对象在栈上
 			// Symbol 键 (get [Symbol.x](){}) 必须落进 SymbolProperties 键空间,
@@ -2242,7 +2266,33 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			// 旧代码向下 peek 并弹走"看起来像字符串"的值，会把模板外的
 			// 操作数 (如二元加法的左操作数) 误并进模板，最终造成栈下溢。
 			val := vm.stack.Pop()
-			str := toJSString(val)
+			// 规范 13.2.8.6 Template Literal: ToString(expr) —— 对象按
+			// ToPrimitive(string) 协议 (toString → valueOf)，Symbol 抛 TypeError。
+			var str string
+			if object.IsPrimitiveValue(val) {
+				if _, isSym := val.(*object.Symbol); isSym {
+					if err := vm.throwNamedError("TypeError", "Cannot convert a Symbol value to a string"); err != nil {
+						return err
+					}
+					continue
+				}
+				str = toJSString(val)
+			} else {
+				prim, err := vm.toPrimitiveE(val, "string")
+				if err != nil {
+					if terr := vm.rethrowBridgeError(err); terr != nil {
+						return terr
+					}
+					continue
+				}
+				if _, isSym := prim.(*object.Symbol); isSym {
+					if err := vm.throwNamedError("TypeError", "Cannot convert a Symbol value to a string"); err != nil {
+						return err
+					}
+					continue
+				}
+				str = toJSString(prim)
+			}
 			depth := len(vm.tplParts)
 			if depth == 0 {
 				// 防御: 字节码不完整时退化为直接把段值压栈
@@ -2931,9 +2981,9 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 		// ===== 类型操作 =====
 		case bytecode.OP_TO_NUMBER:
 			val := vm.stack.Pop()
-			result, err := toNumberValue(val)
+			result, err := vm.toNumberValue(val)
 			if err != nil {
-				if terr := vm.throwJSError(err); terr != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
 					return terr
 				}
 				continue
@@ -2954,9 +3004,9 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				vm.stack.Push(bi.Add(object.NewBigIntInt64(one)))
 				continue
 			}
-			num, err := toNumberValue(val)
+			num, err := vm.toNumberValue(val)
 			if err != nil {
-				if terr := vm.throwJSError(err); terr != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
 					return terr
 				}
 				continue
@@ -2984,7 +3034,7 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				continue
 			}
 			v := vm.stack.Pop()
-			vm.stack.Push(toPropertyKey(v))
+			vm.stack.Push(vm.toPropertyKey(v))
 			// 对象键的转换会调用用户 toString ⇒ 经回调桥可能抛出, 立即重抛,
 			// 否则错误会残留到之后某个不相干的内建调用才被消费 (见 GET_INDEX)。
 			if err := vm.checkCallbackErr(); err != nil {

@@ -900,6 +900,12 @@ func (c *Computed) GetProperty(name string) (Value, bool) {
 			c.invalidate()
 			return UndefinedSingleton
 		}), true
+	case "toString":
+		// 宿主对象字符串化: 与 Observable.toString 同侧, 走 Inspect (诊断形态,
+		// 抛错态读出 RxComputed<Error: ...>, 且不往回调桥写错误)。
+		return NewBuiltin("toString", func(args ...Value) Value {
+			return NewString(c.Inspect())
+		}), true
 	}
 	return nil, false
 }

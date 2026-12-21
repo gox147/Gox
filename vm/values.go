@@ -292,9 +292,23 @@ func (vm *VM) addValues(a, b object.Value) (object.Value, error) {
 			return object.NewNumber(an.Value + bn.Value), nil
 		}
 	}
-	// ToNumeric/ToPrimitive 前先拆 Object(primitive) 包装（BigInt 混合运算等）。
-	a = unwrapPrimitiveObject(a)
-	b = unwrapPrimitiveObject(b)
+	// 规范 13.15.3: lprim = ? ToPrimitive(lval), rprim = ? ToPrimitive(rval)
+	// (hint default)。对象 (含 Object(Symbol()) 等包装) 走完整协议:
+	// @@toPrimitive → valueOf → toString, 钩子抛错立即传播。
+	if !object.IsPrimitiveValue(a) {
+		p, err := vm.toPrimitiveE(a, "default")
+		if err != nil {
+			return nil, err
+		}
+		a = p
+	}
+	if !object.IsPrimitiveValue(b) {
+		p, err := vm.toPrimitiveE(b, "default")
+		if err != nil {
+			return nil, err
+		}
+		b = p
+	}
 	// 字符串拼接
 	if aStr, ok := a.(*object.String); ok {
 		s, err := concatStrings(aStr.Value, toJSString(b))
@@ -310,15 +324,6 @@ func (vm *VM) addValues(a, b object.Value) (object.Value, error) {
 		}
 		return object.NewString(s), nil
 	}
-	// 数组拼接 (简化)
-	if aArr, ok := a.(*object.Array); ok {
-		if bArr, ok := b.(*object.Array); ok {
-			elements := make([]object.Value, 0, len(aArr.Elements)+len(bArr.Elements))
-			elements = append(elements, aArr.Elements...)
-			elements = append(elements, bArr.Elements...)
-			return object.NewArray(elements), nil
-		}
-	}
 	// BigInt 加法。
 	// 字符串拼接已在上面处理 (BigInt 与 String 相加时走 ToString 得到 "1")，
 	// 因此这里只需区分 BigInt+BigInt 与 BigInt+非 BigInt 两种情况。
@@ -331,9 +336,15 @@ func (vm *VM) addValues(a, b object.Value) (object.Value, error) {
 		return nil, errMixBigInt
 	}
 
-	// 数字加法
-	aNum := toNumber(a)
-	bNum := toNumber(b)
+	// 数字加法 (Symbol 抛 TypeError)
+	aNum, err := vm.toNumberChecked(a)
+	if err != nil {
+		return nil, err
+	}
+	bNum, err := vm.toNumberChecked(b)
+	if err != nil {
+		return nil, err
+	}
 	return object.NewNumber(aNum + bNum), nil
 }
 
@@ -1073,13 +1084,18 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 // 非 opcode 调用点 (如内建直接调 getIndex) 由 object 层的回调错误机制兜底。
 
 func (vm *VM) normalizeIndexKey(index object.Value) object.Value {
-	switch index.Type() {
-	case object.STRING_OBJ, object.SYMBOL_OBJ,
-		object.NUMBER_OBJ, object.BOOLEAN_OBJ, object.BIGINT_OBJ,
-		object.NULL_OBJ, object.UNDEFINED_OBJ:
+	// 注意不能按 index.Type() 判定: PrimitiveObject 的 Type() 返回其
+	// 包装的原始类型 (STRING_OBJ / SYMBOL_OBJ ...), 若按 Type() 早退会
+	// 把 Object(Symbol()) 等包装对象当成原语跳过 ToPrimitive 协议。
+	if object.IsPrimitiveValue(index) {
 		return index
 	}
-	return toPropertyKey(index)
+	key, thrown := vm.toPropertyKeyChecked(index)
+	if thrown != nil {
+		vm.recordBridgeThrown(thrown)
+		return object.UndefinedSingleton
+	}
+	return key
 }
 
 // ===== 类型转换辅助函数 =====
@@ -1165,14 +1181,16 @@ func dynamicImportSpecifierString(v object.Value) (string, object.Value) {
 // 只有对象键 (可带用户 toString/valueOf) 需要在此转成字符串一次, 之后
 // GET_INDEX 与 SET_INDEX 共用它, 不再二次触发用户代码。
 
-func toPropertyKey(v object.Value) object.Value {
-	switch v.Type() {
-	case object.STRING_OBJ, object.SYMBOL_OBJ,
-		object.NUMBER_OBJ, object.BOOLEAN_OBJ, object.BIGINT_OBJ,
-		object.NULL_OBJ, object.UNDEFINED_OBJ:
+func (vm *VM) toPropertyKey(v object.Value) object.Value {
+	if object.IsPrimitiveValue(v) {
 		return v
 	}
-	return object.NewString(object.ToString(v))
+	key, thrown := vm.toPropertyKeyChecked(v)
+	if thrown != nil {
+		vm.recordBridgeThrown(thrown)
+		return object.UndefinedSingleton
+	}
+	return key
 }
 
 // safeKeyForError 为「基为 null/undefined」的成员访问错误的**消息**取键的
@@ -1191,11 +1209,70 @@ func safeKeyForError(index object.Value) string {
 	return "[unknown]"
 }
 
-// looseEquals 实现 JavaScript 的 == (宽松相等)。
+// looseEquals 实现 JavaScript 的 == (宽松相等, 规范 7.2.14 IsLooselyEqual)。
+// 对象与原语比较时按规范对对象做 ToPrimitive(default) —— Object(Symbol())
+// == 123 会走 @@toPrimitive/OrdinaryToPrimitive 取用户 valueOf, 钩子抛错
+// 以 *ThrowError 传播。
+func (vm *VM) looseEquals(a, b object.Value) (bool, error) {
+	// 快路径: 同类型数字/字符串
+	if an, ok := a.(*object.Number); ok {
+		if bn, ok := b.(*object.Number); ok {
+			return an.Value == bn.Value, nil
+		}
+	}
+	if as, ok := a.(*object.String); ok {
+		if bs, ok := b.(*object.String); ok {
+			return as.Value == bs.Value, nil
+		}
+	}
+	aObj := !object.IsPrimitiveValue(a)
+	bObj := !object.IsPrimitiveValue(b)
+	if !aObj && !bObj {
+		return looseEqualsPrim(a, b), nil
+	}
+	if aObj && bObj {
+		// 两个对象: 引用同一性
+		return strictEquals(a, b), nil
+	}
+	if aObj {
+		// step 5: Boolean 先转数字再递归
+		if bb, ok := b.(*object.Boolean); ok {
+			if bb.Value {
+				return vm.looseEquals(a, object.NewNumber(1))
+			}
+			return vm.looseEquals(a, object.NewNumber(0))
+		}
+		// step 7: Number/String/BigInt/Symbol vs Object → ToPrimitive(y, default)
+		switch b.(type) {
+		case *object.Number, *object.String, *object.BigInt, *object.Symbol:
+			pa, err := vm.toPrimitiveE(a, "default")
+			if err != nil {
+				return false, err
+			}
+			return vm.looseEquals(pa, b)
+		}
+		return false, nil
+	}
+	// b 是对象
+	if aa, ok := a.(*object.Boolean); ok {
+		if aa.Value {
+			return vm.looseEquals(object.NewNumber(1), b)
+		}
+		return vm.looseEquals(object.NewNumber(0), b)
+	}
+	switch a.(type) {
+	case *object.Number, *object.String, *object.BigInt, *object.Symbol:
+		pb, err := vm.toPrimitiveE(b, "default")
+		if err != nil {
+			return false, err
+		}
+		return vm.looseEquals(a, pb)
+	}
+	return false, nil
+}
 
-func looseEquals(a, b object.Value) bool {
-	a = unwrapPrimitiveObject(a)
-	b = unwrapPrimitiveObject(b)
+// looseEqualsPrim 处理两侧均为原始值的宽松相等 (规范 step 2~6 / 9)。
+func looseEqualsPrim(a, b object.Value) bool {
 	// 同类型直接比较
 	if a.Type() == b.Type() {
 		return strictEquals(a, b)

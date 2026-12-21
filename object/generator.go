@@ -185,6 +185,19 @@ func (g *Generator) GetProperty(name string) (Value, bool) {
 	if v, ok := generatorIteratorFallback(g, name); ok {
 		return v, ok
 	}
+	// 其余属性沿原型链查找 (g.prototype → %GeneratorPrototype% → Object.prototype):
+	// 生成器对象必须能取到 Object.prototype.toString / valueOf (ToPrimitive
+	// 协议 / String(g()) / 计算属性名都依赖它)。此前只做类型魔法, 未命中即
+	// 返回 false, 导致 ToPrimitive(g()) 抛 TypeError (round40 退潮用例)。
+	if proto := g.GetProto(); proto != nil && proto != Value(g) {
+		if po, ok := proto.(*Object); ok {
+			if v, ok := po.getProperty(name, g); ok {
+				return v, true
+			}
+		} else if v, ok := proto.GetProperty(name); ok {
+			return v, true
+		}
+	}
 	return nil, false
 }
 

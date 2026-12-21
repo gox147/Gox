@@ -109,18 +109,32 @@ func thisStringCoerced(this object.Value, proto *object.Object, method string) (
 //     （OrdinaryToPrimitive 的对象结果 = 抛 TypeError，不是静默字符串化）；
 //  3. 其余（Array/Date/RegExp/原始值）→ object.ToString 的既有语义。
 func toPrimitiveToString(v object.Value) (*object.String, object.Value) {
-	u := object.UnwrapPrimitive(v)
-	if _, ok := u.(*object.Symbol); ok {
-		return nil, object.NewTypeError("Cannot convert a Symbol value to a string")
+	if v == nil {
+		v = object.UndefinedSingleton
 	}
-	if obj, ok := u.(*object.Object); ok {
-		tv, errv := ordinaryToPrimitiveString(obj)
+	// 原语直通 (Symbol 原语 ToString 即 TypeError)
+	if object.IsPrimitiveValue(v) {
+		if _, ok := v.(*object.Symbol); ok {
+			return nil, object.NewTypeError("Cannot convert a Symbol value to a string")
+		}
+		return object.NewString(object.ToString(v)), nil
+	}
+	// 普通对象与 Object(primitive) 包装对象 (含 Object(Symbol()) 的
+	// @@toPrimitive / 被删除后的 OrdinaryToPrimitive) 走完整 ToPrimitive(string)。
+	// 过去先 UnwrapPrimitive 会把 Symbol 包装对象直接拆成 Symbol 原语,
+	// 跳过用户覆盖的 @@toPrimitive/valueOf/toString (round40)。
+	switch v.(type) {
+	case *object.Object, *object.PrimitiveObject:
+		prim, errv := object.ToPrimitive(v, "string")
 		if errv != nil {
 			return nil, errv
 		}
-		u = tv
+		if _, ok := prim.(*object.Symbol); ok {
+			return nil, object.NewTypeError("Cannot convert a Symbol value to a string")
+		}
+		return object.NewString(object.ToString(prim)), nil
 	}
-	return object.NewString(object.ToString(u)), nil
+	return object.NewString(object.ToString(v)), nil
 }
 
 // ordinaryToPrimitiveString 实现 ToPrimitive(O, string) 的完整顺序：
@@ -1167,11 +1181,20 @@ func setupStringProto() *object.Object {
 		if !requireObjectCoercible(this) {
 			return thisTypeError("String", "concat", this)
 		}
-		result := toStr(this)
-		for _, arg := range args {
-			result += toStr(arg)
+		parts := make([]string, 0, len(args)+1)
+		s0, errv := toPrimitiveToString(this)
+		if errv != nil {
+			return errv
 		}
-		return object.NewString(result)
+		parts = append(parts, s0.Value)
+		for _, arg := range args {
+			sa, errv := toPrimitiveToString(arg)
+			if errv != nil {
+				return errv
+			}
+			parts = append(parts, sa.Value)
+		}
+		return object.NewString(strings.Join(parts, ""))
 	}))
 
 	// toString()

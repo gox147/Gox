@@ -9,8 +9,9 @@ import (
 // Symbol 表示 JavaScript 的 Symbol 类型。
 // Symbol 是唯一且不可变的原始值，常用作对象属性的键。
 type Symbol struct {
-	Description string // 可选的描述字符串
-	ID          uint64 // 唯一标识符
+	Description    string // 可选的描述字符串
+	HasDescription bool   // false 表示 [[Description]] 为 undefined (Symbol()/Symbol(undefined))
+	ID             uint64 // 唯一标识符
 }
 
 func (s *Symbol) Type() ObjectType { return SYMBOL_OBJ }
@@ -22,9 +23,16 @@ func (s *Symbol) Inspect() string {
 }
 func (s *Symbol) IsTruthy() bool { return true }
 
+// GetProto 使符号键属性沿原型链查找到 %Symbol.prototype% (规范 ToObject):
+// 例如 `Symbol.iterator[Symbol.toPrimitive]` 必须取到 Symbol.prototype 上的方法。
+func (s *Symbol) GetProto() Value { return GetSymbolProto() }
+
 func (s *Symbol) GetProperty(name string) (Value, bool) {
 	switch name {
 	case "description":
+		if !s.HasDescription {
+			return UndefinedSingleton, true
+		}
 		return NewString(s.Description), true
 	}
 	// 其余属性 (toString / valueOf / hasOwnProperty / @@toStringTag ...)
@@ -80,8 +88,23 @@ func NewSymbol(description string) *Symbol {
 	defer symbolMutex.Unlock()
 	symbolCounter++
 	return &Symbol{
-		Description: description,
-		ID:          symbolCounter,
+		Description:    description,
+		HasDescription: true,
+		ID:             symbolCounter,
+	}
+}
+
+// NewSymbolUndefinedDescription 创建一个 [[Description]] 为 undefined 的
+// 符号 (Symbol() / Symbol(undefined))。与 NewSymbol("") (Symbol(”)) 区分:
+// 规范 description getter 前者返回 undefined, 后者返回空串。
+func NewSymbolUndefinedDescription() *Symbol {
+	symbolMutex.Lock()
+	defer symbolMutex.Unlock()
+	symbolCounter++
+	return &Symbol{
+		Description:    "",
+		HasDescription: false,
+		ID:             symbolCounter,
 	}
 }
 
@@ -94,8 +117,9 @@ func GetGlobalSymbol(key string) *Symbol {
 	}
 	symbolCounter++
 	sym := &Symbol{
-		Description: key,
-		ID:          symbolCounter,
+		Description:    key,
+		HasDescription: true,
+		ID:             symbolCounter,
 	}
 	globalSymbols[key] = sym
 	return sym

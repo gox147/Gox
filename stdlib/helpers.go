@@ -72,31 +72,36 @@ func globalToNumber(v object.Value) (float64, object.Value) {
 	if v == nil {
 		v = object.UndefinedSingleton
 	}
-	if _, isSym := object.UnwrapPrimitive(v).(*object.Symbol); isSym {
-		return 0, object.NewTypeError("Cannot convert a Symbol value to a number")
-	}
 	return toFloatE(v)
 }
 
-// toFloatE 是带错误通道的规范 ToNumber: 对象型值走 ToPrimitive(number
-// hint) → ToNumber (先 valueOf 后 toString), 用户钩子抛错原样传播。
-// 原始值与 toFloat 语义一致。
+// toFloatE 是带错误通道的规范 ToNumber: 对象型值 (含 Object(Symbol()) 等
+// 包装对象) 走 ToPrimitive(number hint) → ToNumber, Symbol / BigInt 抛
+// TypeError, 用户钩子抛错原样传播。原始值与 toFloat 语义一致。
 func toFloatE(v object.Value) (float64, object.Value) {
-	uv := object.UnwrapPrimitive(v)
-	switch uv.(type) {
+	if v == nil {
+		v = object.UndefinedSingleton
+	}
+	switch v.(type) {
 	case *object.Number, *object.Boolean, *object.Null, *object.Undefined,
-		*object.Date, *object.String, *object.Array:
-		return toFloat(uv), nil
+		*object.String:
+		return toFloat(v), nil
+	case *object.Symbol:
+		return 0, object.NewTypeError("Cannot convert a Symbol value to a number")
+	case *object.BigInt:
+		return 0, object.NewTypeError("Cannot convert a BigInt value to a number")
 	}
-	// 其余对象型: 规范 ToPrimitive → ToNumber
-	if isObjectValue(uv) {
-		n, errVal := toNumberViaPrimitive(uv)
-		if errVal != nil {
-			return 0, errVal
-		}
-		return n, nil
+	if object.IsPrimitiveValue(v) {
+		return toFloat(v), nil
 	}
-	return toFloat(uv), nil
+	prim, errVal := object.ToPrimitive(v, "number")
+	if errVal != nil {
+		return 0, errVal
+	}
+	if object.IsPrimitiveValue(prim) {
+		return toFloatE(prim)
+	}
+	return 0, object.NewTypeError("Cannot convert object to primitive value")
 }
 
 // stringToNumber 实现 ECMAScript 的 StringToNumber。

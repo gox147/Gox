@@ -5,112 +5,110 @@ import (
 	"github.com/14752222/Gox/runtime"
 )
 
-// setupSymbol 设置 Symbol 全局对象。
-func setupSymbol(env *runtime.Environment) {
-	symbolObj := object.NewObject()
-
-	// Symbol.for(key): 全局 Symbol 注册表
-	symbolObj.SetProperty("for", object.NewBuiltin("for", func(args ...object.Value) object.Value {
-		key := ""
-		if len(args) > 0 {
-			key = toStr(args[0])
-		}
-		return object.GetGlobalSymbol(key)
-	}))
-
-	// Symbol.keyFor(sym): 查找全局 Symbol 的 key
-	symbolObj.SetProperty("keyFor", object.NewBuiltin("keyFor", func(args ...object.Value) object.Value {
-		if len(args) == 0 {
-			return object.UndefinedSingleton
-		}
-		if sym, ok := args[0].(*object.Symbol); ok {
-			if key, found := object.KeyForSymbol(sym); found {
-				return object.NewString(key)
-			}
-		}
-		return object.UndefinedSingleton
-	}))
-
-	// Well-known symbols
-	// 必须走 GetGlobalSymbol 注册表 (而非 NewSymbol): 引擎内部
-	// (GetIterable / 迭代协议) 与 JS 侧 Symbol.iterator 必须是同一
-	// Symbol 实例, 否则 SymbolProperties 按 ID 存储后互查不到。
-	symbolObj.SetProperty("iterator", object.GetGlobalSymbol("Symbol.iterator"))
-	symbolObj.SetProperty("asyncIterator", object.GetGlobalSymbol("Symbol.asyncIterator"))
-	symbolObj.SetProperty("toPrimitive", object.GetGlobalSymbol("Symbol.toPrimitive"))
-	symbolObj.SetProperty("toStringTag", object.GetGlobalSymbol("Symbol.toStringTag"))
-	symbolObj.SetProperty("hasInstance", object.GetGlobalSymbol("Symbol.hasInstance"))
-	symbolObj.SetProperty("species", object.GetGlobalSymbol("Symbol.species"))
-	symbolObj.SetProperty("match", object.GetGlobalSymbol("Symbol.match"))
-	symbolObj.SetProperty("replace", object.GetGlobalSymbol("Symbol.replace"))
-	symbolObj.SetProperty("search", object.GetGlobalSymbol("Symbol.search"))
-	symbolObj.SetProperty("split", object.GetGlobalSymbol("Symbol.split"))
-	symbolObj.SetProperty("isConcatSpreadable", object.GetGlobalSymbol("Symbol.isConcatSpreadable"))
-	symbolObj.SetProperty("unscopables", object.GetGlobalSymbol("Symbol.unscopables"))
-	symbolObj.SetProperty("matchAll", object.GetGlobalSymbol("Symbol.matchAll"))
-	// ES2023 explicit resource management: using / await using 的释放协议键。
-	// 与其它 well-known symbol 一样必须走 GetGlobalSymbol 注册表 ——
-	// VM 的 OP_DISPOSE_ADD/EXIT 按同一实例取方法。
-	symbolObj.SetProperty("dispose", object.SymbolDispose())
-	symbolObj.SetProperty("asyncDispose", object.SymbolAsyncDispose())
-
-	env.Declare("Symbol", symbolObj, false)
-}
-
 // setupSymbolFunction 设置 Symbol() 调用函数。
 // 在 JS 中 Symbol() 是函数而非构造器，不能用 new 调用。
-// 我们通过 BuiltinFunction 实现，在调用时检查是否是 new 调用。
 func setupSymbolFunction(env *runtime.Environment, reg *object.RealmRegistry) {
-	// Symbol 作为函数调用
-	symbolFn := object.NewBuiltin("Symbol", func(args ...object.Value) object.Value {
-		desc := ""
-		if len(args) > 0 && args[0] != object.UndefinedSingleton {
-			desc = toStr(args[0])
+	// Symbol(description): 参数按规范 ToString(description) 转换 (Symbol
+	// 参数抛 TypeError, 对象走 ToPrimitive(string) 且钩子异常原样传播);
+	// description 为 undefined 时 [[Description]] 是 undefined (与
+	// Symbol('') 的空串描述区分, description getter 依赖这一区别)。
+	var symbolFn *object.BuiltinFunction
+	symbolFn = object.NewBuiltin("Symbol", func(args ...object.Value) object.Value {
+		// 规范 20.4.1.1 step 1: NewTarget 不为 undefined 时抛 TypeError。
+		// Symbol 函数对象本身有 [[Construct]] (isConstructor(Symbol) 为 true),
+		// 只是经 new / super() 调用时函数体抛 TypeError —— 不能用
+		// NotConstructable 标记 (那会让 isConstructor(Symbol) 变成 false)。
+		// RequiresNew 仅用于让 VM 在经 new 调用时开启构造窗口;
+		// 这里再核对 pending target 是本函数 (或派生构造器的 new.target,
+		// 即 super() 到 Symbol), 避免 new Promise(() => Symbol()) 这类
+		// 嵌套普通调用被外层构造窗口误伤。
+		if object.IsConstructCall() {
+			target := object.PendingConstructTarget()
+			if target == symbolFn {
+				return object.NewTypeError("Symbol is not a constructor")
+			}
+			if _, isClosure := target.(*object.Closure); isClosure {
+				// class X extends Symbol {} 的 super() (new.target 是派生构造器)
+				return object.NewTypeError("Symbol is not a constructor")
+			}
+		}
+		if len(args) == 0 || args[0] == nil || isUndefinedValue(args[0]) {
+			return object.NewSymbolUndefinedDescription()
+		}
+		desc, errv := errorValueToString(args[0])
+		if errv != nil {
+			return errv
 		}
 		return object.NewSymbol(desc)
 	})
+	symbolFn.RequiresNew = true
+	symbolFn.SetFunctionLength(0)
 
-	// 复制 Symbol 对象的属性到函数
-	symbolObj := object.NewObject()
-	symbolObj.SetProperty("for", object.NewBuiltin("for", func(args ...object.Value) object.Value {
-		key := ""
-		if len(args) > 0 {
-			key = toStr(args[0])
+	// Symbol.for(key): 全局 Symbol 注册表。key 按规范 ToString(key) 转换。
+	forFn := object.NewBuiltin("for", func(args ...object.Value) object.Value {
+		key := "undefined"
+		if len(args) > 0 && args[0] != nil {
+			s, errv := errorValueToString(args[0])
+			if errv != nil {
+				return errv
+			}
+			key = s
 		}
 		return object.GetGlobalSymbol(key)
-	}))
-	symbolObj.SetProperty("keyFor", object.NewBuiltin("keyFor", func(args ...object.Value) object.Value {
+	})
+	forFn.SetFunctionLength(1)
+	symbolFn.DefineOwn("for", object.BuiltinProperty(forFn))
+
+	// Symbol.keyFor(sym): 参数必须是 Symbol 原始值 (包装对象也不行),
+	// 否则抛 TypeError。
+	keyForFn := object.NewBuiltin("keyFor", func(args ...object.Value) object.Value {
 		if len(args) == 0 {
-			return object.UndefinedSingleton
+			return object.NewTypeError("Symbol.keyFor requires that 'sym' be a Symbol")
 		}
-		if sym, ok := args[0].(*object.Symbol); ok {
-			if key, found := object.KeyForSymbol(sym); found {
-				return object.NewString(key)
-			}
+		sym, ok := args[0].(*object.Symbol)
+		if !ok {
+			return object.NewTypeError("Symbol.keyFor requires that 'sym' be a Symbol")
+		}
+		if key, found := object.KeyForSymbol(sym); found {
+			return object.NewString(key)
 		}
 		return object.UndefinedSingleton
-	}))
-	symbolObj.SetProperty("iterator", object.GetGlobalSymbol("Symbol.iterator"))
-	symbolObj.SetProperty("asyncIterator", object.GetGlobalSymbol("Symbol.asyncIterator"))
-	symbolObj.SetProperty("toPrimitive", object.GetGlobalSymbol("Symbol.toPrimitive"))
-	symbolObj.SetProperty("toStringTag", object.GetGlobalSymbol("Symbol.toStringTag"))
-	symbolObj.SetProperty("hasInstance", object.GetGlobalSymbol("Symbol.hasInstance"))
-	symbolObj.SetProperty("species", object.GetGlobalSymbol("Symbol.species"))
-	symbolObj.SetProperty("match", object.GetGlobalSymbol("Symbol.match"))
-	symbolObj.SetProperty("replace", object.GetGlobalSymbol("Symbol.replace"))
-	symbolObj.SetProperty("search", object.GetGlobalSymbol("Symbol.search"))
-	symbolObj.SetProperty("split", object.GetGlobalSymbol("Symbol.split"))
-	symbolObj.SetProperty("isConcatSpreadable", object.GetGlobalSymbol("Symbol.isConcatSpreadable"))
-	symbolObj.SetProperty("unscopables", object.GetGlobalSymbol("Symbol.unscopables"))
-	symbolObj.SetProperty("matchAll", object.GetGlobalSymbol("Symbol.matchAll"))
-	// ES2023 explicit resource management (见 setupSymbol 同款说明)。
-	symbolObj.SetProperty("dispose", object.SymbolDispose())
-	symbolObj.SetProperty("asyncDispose", object.SymbolAsyncDispose())
+	})
+	keyForFn.SetFunctionLength(1)
+	symbolFn.DefineOwn("keyFor", object.BuiltinProperty(keyForFn))
 
-	// 将 Symbol 对象的属性复制到函数上
-	for _, k := range symbolObj.Keys() {
-		val, _ := symbolObj.GetProperty(k)
-		symbolFn.SetProperty(k, val)
+	// Well-known symbols: 规范 20.4.2.x 的属性描述符一律是
+	// { [[Writable]]: false, [[Enumerable]]: false, [[Configurable]]: false }。
+	// 必须走 DefineOwn + BuiltinConstProperty —— SetProperty 会把它们定义成
+	// 可写可配置, Symbol/*/prop-desc.js 逐位比对描述符时失败。
+	// 必须走 GetGlobalSymbol 注册表 (而非 NewSymbol): 引擎内部
+	// (GetIterable / 迭代协议) 与 JS 侧 Symbol.iterator 必须是同一
+	// Symbol 实例, 否则 SymbolProperties 按 ID 存储后互查不到。
+	wellKnown := []struct {
+		name string
+		sym  *object.Symbol
+	}{
+		{"iterator", object.GetGlobalSymbol("Symbol.iterator")},
+		{"asyncIterator", object.GetGlobalSymbol("Symbol.asyncIterator")},
+		{"toPrimitive", object.GetGlobalSymbol("Symbol.toPrimitive")},
+		{"toStringTag", object.GetGlobalSymbol("Symbol.toStringTag")},
+		{"hasInstance", object.GetGlobalSymbol("Symbol.hasInstance")},
+		{"species", object.GetGlobalSymbol("Symbol.species")},
+		{"match", object.GetGlobalSymbol("Symbol.match")},
+		{"replace", object.GetGlobalSymbol("Symbol.replace")},
+		{"search", object.GetGlobalSymbol("Symbol.search")},
+		{"split", object.GetGlobalSymbol("Symbol.split")},
+		{"isConcatSpreadable", object.GetGlobalSymbol("Symbol.isConcatSpreadable")},
+		{"unscopables", object.GetGlobalSymbol("Symbol.unscopables")},
+		{"matchAll", object.GetGlobalSymbol("Symbol.matchAll")},
+		// ES2023 explicit resource management: using / await using 的释放协议键。
+		// 与其它 well-known symbol 一样必须走 GetGlobalSymbol 注册表 ——
+		// VM 的 OP_DISPOSE_ADD/EXIT 按同一实例取方法。
+		{"dispose", object.SymbolDispose()},
+		{"asyncDispose", object.SymbolAsyncDispose()},
+	}
+	for _, wk := range wellKnown {
+		symbolFn.DefineOwn(wk.name, object.BuiltinConstProperty(wk.sym))
 	}
 
 	// ===== %Symbol.prototype% =====
@@ -136,17 +134,16 @@ func setupSymbolFunction(env *runtime.Environment, reg *object.RealmRegistry) {
 	}))
 	// ES2024 20.4.3.2 %Symbol.prototype%[description]: 只读访问器,
 	// { enumerable: false, configurable: true }。this 非 Symbol/包装对象
-	// 抛 TypeError; 描述为空 (Symbol()/Symbol(undefined)/Symbol('')) 返回
-	// undefined (空串在规范里归一为 undefined)。
-	// 此前完全未装配, Symbol/prototype/description/* 的 descriptor 读不到
-	// getter, this-val-* 用例也无法测到类型校验。
+	// 抛 TypeError; [[Description]] 为 undefined (Symbol()/Symbol(undefined))
+	// 返回 undefined, Symbol('') 返回空串。此前把 Description == "" 一律
+	// 当作 undefined, 导致 Symbol('').description 返回 undefined。
 	symbolProto.DefineBuiltinAccessor("description",
 		object.NewBuiltinMethod("get description", func(this object.Value, args ...object.Value) object.Value {
 			sym, ok := thisSymbolValue(this)
 			if !ok {
 				return object.NewTypeError("Symbol.prototype.description requires that 'this' be a Symbol")
 			}
-			if sym.Description == "" {
+			if !sym.HasDescription {
 				return object.UndefinedSingleton
 			}
 			return object.NewString(sym.Description)

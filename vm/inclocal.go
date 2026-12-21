@@ -64,12 +64,12 @@ func (vm *VM) execIncLocal(frame *Frame, slot int, delta int64, lexical bool) er
 	if bi, ok := val.(*object.BigInt); ok {
 		newVal = bi.Add(object.NewBigIntInt64(delta))
 	} else {
-		num, err := toNumberValue(val)
+		num, err := vm.toNumberValue(val)
 		if err != nil {
-			// OP_INC 同款错误面: throwJSError 可能已把异常交给 try/catch
+			// OP_INC 同款错误面: rethrowBridgeError 可能已把异常交给 try/catch
 			// (返回 nil ⇒ 当作已处理, 剩余 STORE/POP 不再执行 —— 与逐条
 			// 执行"抛在 INC 上"的栈效应一致, catch 会把栈截回 try 基线)。
-			if terr := vm.throwJSError(err); terr != nil {
+			if terr := vm.rethrowBridgeError(err); terr != nil {
 				return terr
 			}
 			return nil

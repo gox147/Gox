@@ -29,7 +29,9 @@ func (w *PrimitiveObject) GetProperty(name string) (Value, bool) {
 			}
 		}
 	}
-	return w.Object.GetProperty(name)
+	// 原型链上的访问器 getter 必须以包装对象本身为 receiver: 规范 this
+	// 是 wrapper (Object(Symbol()).description 需要 thisSymbolValue 认出包装)。
+	return w.Object.getProperty(name, w)
 }
 
 // Type 返回包装对象对应的内置类型 (Boolean/Number/String/Symbol 包装),
