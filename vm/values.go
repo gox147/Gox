@@ -807,12 +807,60 @@ func hasSymbolProps(val object.Value) bool {
 // 由 resolveSymbolIterator 在 @@iterator 非可调用 / 不可迭代时返回, 提示
 // OP_GET_ITERATOR 直接 continue 重新取指, 不再执行后续兜底逻辑。
 
+// privateWriteIsReadOnly 报告对混编码私有键 pk 的写入是否命中"只读私有方法
+// 或访问器" (应抛 TypeError)。
+//
+// 规范 (sec-class-privateelements PrivateSet): 私有字段可写, 但私有方法和
+// 访问器不可写。Gox 的建模里私有字段在构造期以 SET_INDEX 落**实例自有**属性,
+// 私有方法/访问器在类定义期以 OP_SET_PROP/OP_SET_METHOD 落**原型**对象。
+// 因此判据为:
+//   - 实例自有该键 (OwnDescriptor 命中) ⇒ 私有字段, 允许写入;
+//   - 否则沿原型链找到该键 ⇒ 私有方法/访问器, 只读, 拒绝写入。
+//
+// 混编码键含类专属前缀 (compiler.privateKey), 不会与原型链上其它类的私有键
+// 相撞; 普通 JS 属性键不以 NUL 开头, 调用方已用 privateHiddenKey 过滤。
+func privateWriteIsReadOnly(obj object.Value, pk string) bool {
+	if store, ok := obj.(object.OwnPropertyStore); ok {
+		if d, found := store.OwnDescriptor(pk); found && !d.Deleted {
+			return false // 实例自有 = 私有字段, 可写
+		}
+	}
+	for p := object.ProtoOf(obj); p != nil; p = object.ProtoOf(p) {
+		if store, ok := p.(object.OwnPropertyStore); ok {
+			if d, found := store.OwnDescriptor(pk); found && !d.Deleted {
+				// 访问器交给原 [[Set]] 路径: 有 setter 的私有 accessor 写入
+				// 合法 (调用 setter), 仅 getter 的由 setPropProtoAware 返回
+				// false → 严格模式 TypeError。两者都不是"只读私有方法"。
+				if _, isAcc := d.Value.(*object.Accessor); isAcc {
+					return false
+				}
+				return true // 原型链上的数据属性 = 私有方法, 只读
+			}
+		}
+	}
+	return false
+}
+
 func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 	// 键归一 (ToPropertyKey): 见 getIndex 同款说明。简单赋值 base[prop] = v
 	// 的键转换在此发生 ⇒ 晚于右值求值 (assignment/
 	// target-member-computed-reference.js)。复合赋值等已在编译期转过一次,
 	// 这里是幂等的。
 	index = vm.normalizeIndexKey(index)
+	// 私有方法/访问器是只读的 (PrivateSet 对 method / 无 setter 的 accessor
+	// 抛 TypeError, sec-class-privateelements)。Gox 把私有名编译成 \x00 混编码
+	// 键: 私有字段在构造期落实例自有属性, 私有方法/访问器定义在原型 (proto)
+	// 上且为可写数据属性 —— 于是 `this.#m &&= 1` / `this.#m += 1` 这类复合
+	// 赋值经 PutValue → [[Set]] 会静默改写原型上的方法, 不抛错 (test262
+	// logical-assignment/compound-assignment 的 left-hand-side-private-reference
+	// -method-* 族整片失败)。这里补齐: 私有键若非实例自有字段、却在原型链上
+	// 解析为方法/访问器, 视为 PrivateSet 命中只读方法 → TypeError。
+	// 判据靠"定义位置"而非"值是否为函数": 私有字段也可存函数, 但字段恒落
+	// 实例自有属性; 同名混编码键含类专属前缀, 不会与父类原型链键相撞。
+	if pk, isPrivate := privateHiddenKey(index); isPrivate && privateWriteIsReadOnly(obj, pk) {
+		return vm.throwNamedOrHandled("TypeError",
+			"Cannot assign to a private method or accessor")
+	}
 	// 原始值基的属性写入: 规范 ToObject 只产生临时包装, [[Set]] 恒 false;
 	// 严格模式按 PutValue step 6.b 抛 TypeError。
 	if isPrimitiveBaseForSet(obj) && vm.currentFrameIsStrict() {
