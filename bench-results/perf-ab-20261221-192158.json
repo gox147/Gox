@@ -1,0 +1,66 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-21T19:21:58Z",
+  "label": "round51: 模块命名空间 exotic 对象根因簇",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 6,
+  "base": {
+    "rev": "HEAD",
+    "commit": "0d71b67",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "0d71b67",
+    "dirty": true
+  },
+  "ns_per_op": {
+    "base_median": 140640136.5,
+    "candidate_median": 135072041.0,
+    "gain_pct": 3.9591084299040054
+  },
+  "b_per_op": {
+    "base_median": 10739549.0,
+    "candidate_median": 10740382.5
+  },
+  "allocs_per_op": {
+    "base_median": 402941.0,
+    "candidate_median": 402942.0
+  },
+  "rounds_candidate_faster": 6,
+  "rounds_counted": 6,
+  "outlier": "keep",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      140760046.0,
+      140520227.0,
+      140266887.0,
+      139926329.0,
+      146732418.0,
+      141608170.0
+    ],
+    "candidate": [
+      137549934.0,
+      134343238.0,
+      134035920.0,
+      136909672.0,
+      135742597.0,
+      134401485.0
+    ]
+  }
+}
