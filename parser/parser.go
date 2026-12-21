@@ -4793,6 +4793,54 @@ func (p *Parser) isSourcePhaseImportAhead() bool {
 	return p.peekTokenIs(lexer.DOT) && p.peek2TokenIs(lexer.IDENTIFIER) && p.peek3TokenIs(lexer.LPAREN)
 }
 
+// parseImportCallAttributes 解析 ImportCall 在 source 实参之后的「第二实参
+// (Import Attributes) + 可选尾逗号」部分, 并把 cur 停在收口的 ')' 上。
+//
+// 规范 (sec-import-call) 的 ImportCall 两种形态:
+//
+//	import( AssignmentExpression )
+//	import( AssignmentExpression , AssignmentExpression ,opt )
+//
+// 第二实参之后允许一个尾逗号 (`import(spec, attrs,)`)。调用前 cur 停在 source
+// 表达式的末 token (parseExpression 遇 COMMA 即停, 故逗号在 peek); 调用后 cur
+// 停在 ')' 上, 与无属性形态的 expectPeek 收口位置一致 —— 调用方 parseExpression
+// 的中缀循环据此继续吃 `.then` 等后缀。
+//
+// 历史 bug (持续攻坚 round45): 旧实现把第二实参解析完后用 curTokenIs(COMMA)
+// 判尾逗号, 但 parseExpression 把 cur 停在属性表达式末 token、逗号留在 peek,
+// 于是尾逗号没被吃掉, 紧跟着的 expectPeek(RPAREN) 撞上逗号报
+// "expected RPAREN, got COMMA" —— test262 的 *-import-attributes-trailing-comma
+// -second 族整片编译期失败。另一处 curTokenIs(RPAREN) 分支错误地 p.nextToken()
+// 越过 ')' 才返回, 使 `import(spec,)` 形态的 cur 停在 ')' 之后, 链式 `.then`
+// 丢失。这里统一为「逗号在 peek 就吃, 收口停在 ')'」。
+func (p *Parser) parseImportCallAttributes(di *ast.DynamicImportExpression) bool {
+	// 第二实参前的逗号 (source 之后)。parseExpression 在 COMMA 处停 ⇒ 在 peek。
+	if p.peekTokenIs(lexer.COMMA) {
+		p.nextToken() // cur=COMMA
+		p.nextToken() // cur=第二实参首 token 或 RPAREN (空段+尾逗号形态 import(spec,))
+		if !p.curTokenIs(lexer.RPAREN) {
+			di.HasAttributes = true
+			di.Attributes = p.parseExpression(LOWEST)
+			// 尾逗号: parseExpression 后 cur 停在属性表达式末 token, 逗号在 peek。
+			if p.peekTokenIs(lexer.COMMA) {
+				p.nextToken() // cur=COMMA(尾逗号)
+			}
+		}
+		// 空段形态 (import(spec,)): cur 已在 import 的 ')' 上, 直接收口。
+		// 注意此判断必须限制在本分支内 —— 无逗号形态里 cur 也可能是内层调用的
+		// ')' (如 import(foo())), 那时收口的 ')' 在 peek, 不能提前返回。
+		if p.curTokenIs(lexer.RPAREN) {
+			return true
+		}
+	}
+	// 收口: expectPeek 把 cur 停在 import 的 ')' 上。
+	if !p.expectPeek(lexer.RPAREN) {
+		p.addError("expected ')' after import specifier")
+		return false
+	}
+	return true
+}
+
 // parseDynamicImport 解析动态 import() 表达式。
 // import("./mod.js") 返回 Promise。
 func (p *Parser) parseDynamicImport() ast.Expression {
@@ -4819,24 +4867,7 @@ func (p *Parser) parseDynamicImport() ast.Expression {
 			di.IsSourcePhase = true
 		}
 		di.Source = p.parseExpression(LOWEST)
-		// 属性实参 + 尾逗号 (与下方 import() 同规则)
-		if p.peekTokenIs(lexer.COMMA) {
-			p.nextToken()
-			p.nextToken()
-			if !p.curTokenIs(lexer.RPAREN) {
-				di.HasAttributes = true
-				di.Attributes = p.parseExpression(LOWEST)
-			}
-			if p.curTokenIs(lexer.COMMA) {
-				p.nextToken()
-			}
-			if p.curTokenIs(lexer.RPAREN) {
-				p.nextToken()
-				return di
-			}
-		}
-		if !p.expectPeek(lexer.RPAREN) {
-			p.addError("expected ')' after import specifier")
+		if !p.parseImportCallAttributes(di) {
 			return nil
 		}
 		return di
@@ -4847,25 +4878,9 @@ func (p *Parser) parseDynamicImport() ast.Expression {
 	}
 	p.nextToken()
 	di.Source = p.parseExpression(LOWEST)
-	// import(spec, attrs [,]): ImportCall 的属性实参 (Import Attributes),
-	// 允许一个尾逗号。parseExpression 后 cur 停在 Source 末 token。
-	if p.peekTokenIs(lexer.COMMA) {
-		p.nextToken() // cur=COMMA
-		p.nextToken() // cur=attrs 首token 或 RPAREN (空段+尾逗号形态)
-		if !p.curTokenIs(lexer.RPAREN) {
-			di.HasAttributes = true
-			di.Attributes = p.parseExpression(LOWEST)
-		}
-		if p.curTokenIs(lexer.COMMA) {
-			p.nextToken() // 尾逗号 → cur=RPAREN
-		}
-		if p.curTokenIs(lexer.RPAREN) {
-			p.nextToken() // 消费 import 的 ')' (attrs 路径自行收口)
-			return di
-		}
-	}
-	if !p.expectPeek(lexer.RPAREN) {
-		p.addError("expected ')' after import specifier")
+	// import(spec, attrs [,]): ImportCall 的属性实参 (Import Attributes) +
+	// 可选尾逗号, 统一由 parseImportCallAttributes 收口到 ')'。
+	if !p.parseImportCallAttributes(di) {
 		return nil
 	}
 	return di
