@@ -13,6 +13,10 @@ import "sync"
 type WeakRef struct {
 	Target Value
 	bag    PropBag
+	// proto 是实例级原型 (默认 %WeakRef.prototype%, 派生类 super() 时为
+	// newTarget.prototype)。此前 WeakRef 无原型槽位, GetProperty 只认
+	// bag 与虚拟 deref, instanceof / Object.getPrototypeOf 全断在实例处。
+	proto Value
 	// nonExtensible 记录 Object.preventExtensions 状态。
 	nonExtensible bool
 }
@@ -36,9 +40,19 @@ func (w *WeakRef) IsExtensible() bool           { return !w.nonExtensible }
 func (w *WeakRef) PreventExtensions()           { w.nonExtensible = true }
 func (w *WeakRef) freezeProperties(freeze bool) { w.bag.Freeze(freeze) }
 
+func (w *WeakRef) GetProto() Value { return w.proto }
+
+// SetProto 设置实例原型 (默认 %WeakRef.prototype% 或派生类 prototype)。
+func (w *WeakRef) SetProto(p Value) { w.proto = p }
+
 func (w *WeakRef) GetProperty(name string) (Value, bool) {
 	if v, ok := w.bag.Get(name, w); ok {
 		return v, true
+	}
+	// 原型链: 默认 %WeakRef.prototype% 上有 constructor / deref。
+	// 实例已挂原型时以原型为准 (与普通对象 [[Get]] 口径一致)。
+	if w.proto != nil {
+		return w.proto.GetProperty(name)
 	}
 	switch name {
 	case "deref":

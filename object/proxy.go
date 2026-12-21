@@ -144,10 +144,11 @@ func IsObjectLike(v Value) bool {
 		TEMPORAL_PLAIN_TIME_OBJ, TEMPORAL_PLAIN_YM_OBJ, TEMPORAL_PLAIN_MD_OBJ,
 		TEMPORAL_ZONED_DATETIME_OBJ, TEMPORAL_DURATION_OBJ, TEMPORAL_TIMEZONE_OBJ,
 		TEMPORAL_CALENDAR_OBJ,
-		GENERATOR_OBJ, ASYNC_GENERATOR_OBJ, GLOBAL_OBJ:
-		// 注: WEAKREF_OBJ 刻意不在此列 —— WeakRef 实例无 Proto 字段, 加入后
-		// Reflect.construct(newTarget≠WeakRef) 的结果回传路径会把无原型的
-		// 内建实例当规范对象返回, 破坏 prototype-from-newtarget 族用例。
+		GENERATOR_OBJ, ASYNC_GENERATOR_OBJ, GLOBAL_OBJ, WEAKREF_OBJ:
+		// WEAKREF_OBJ 此前刻意排除 (WeakRef 实例无 Proto 字段, 结果回传路径
+		// 会把无原型的内建实例当规范对象返回)。现已补实例级 proto 槽位
+		// (SetInstanceProto / ProtoOf 分支), WeakRef 是规范对象, 须参与
+		// instanceof 与 IsObjectLike 判定 (subclass-WeakRef 族)。
 		return true
 	}
 	return false

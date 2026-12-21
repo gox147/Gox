@@ -135,7 +135,10 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 	// 编译 constructor
 	prevSuper := c.currentSuperClass
 	c.currentSuperClass = superName
+	prevSH := c.superHome
+	c.superHome = superHomeCtx{Kind: superHomeClassInstance, Name: className, SuperName: superName}
 	ctorMeta, err := c.compileClassConstructor(fields, ctor, className, superName)
+	c.superHome = prevSH
 	if err == nil {
 		// 类构造器的 [[SourceText]] 是整个 class 定义 (显式与隐式构造器一致)。
 		ctorMeta.SourceText = classSrc
@@ -166,6 +169,8 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 		if m.IsPrivate && m.Body != nil {
 			prevSuperP := c.currentSuperClass
 			c.currentSuperClass = superName
+			prevSHP := c.superHome
+			c.superHome = superHomeCtx{Kind: superHomeClassInstance, Name: className, SuperName: superName}
 			// class 方法是"方法定义": 无 [[Construct]] / 无 prototype。
 			c.methodFnDepth++
 			meta, err := c.compileFunctionWithStrict(true, m.Name, m.Parameters, m.Body, false, m.IsGenerator, m.IsAsync)
@@ -173,6 +178,7 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 			if err == nil {
 				meta.SourceText = m.Source
 			}
+			c.superHome = prevSHP
 			c.currentSuperClass = prevSuperP
 			if err != nil {
 				return err
@@ -190,7 +196,7 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 			}
 			continue
 		}
-		if err := c.compileClassMethodToObject(m, superName); err != nil {
+		if err := c.compileClassMethodToObject(m, className, superName); err != nil {
 			return err
 		}
 	} // [ctor, proto]
@@ -351,9 +357,13 @@ func (c *Compiler) compileStaticInitFn(className, superName string, statics []*a
 	}
 	// 类对象 = this, 压在栈底供各元素写入 (compileStaticElements 假定它在栈顶)。
 	c.emitter.EmitNoOperand(bytecode.OP_THIS)
+	prevSH := c.superHome
+	c.superHome = superHomeCtx{Kind: superHomeClassStatic, Name: className, SuperName: superName}
 	if err := c.compileStaticElements(superName, statics); err != nil {
+		c.superHome = prevSH
 		return nil, err
 	}
+	c.superHome = prevSH
 	c.emitter.EmitNoOperand(bytecode.OP_RETURN_VOID)
 
 	fnIns := c.emitter.Bytes()
@@ -773,14 +783,17 @@ func (c *Compiler) compileClassConstructor(fields []*ast.ClassField, ctor *ast.C
 //     null 不触发默认, 会原样进入解构并触发 RequireObjectCoercible)。
 //   - 解构模式: LOAD 隐藏槽 → 解构到各绑定 (默认值已在此之前填入隐藏槽)。
 
-func (c *Compiler) compileClassMethodToObject(m *ast.ClassMethod, superName string) error {
+func (c *Compiler) compileClassMethodToObject(m *ast.ClassMethod, className, superName string) error {
 	prevSuper := c.currentSuperClass
 	c.currentSuperClass = superName
+	prevSH := c.superHome
+	c.superHome = superHomeCtx{Kind: superHomeClassInstance, Name: className, SuperName: superName}
 	// class 方法是"方法定义": 无 [[Construct]] / 无 prototype (构造函数走
 	// compileClassConstructor, 不经此路径, 保留 prototype)。
 	c.methodFnDepth++
 	meta, err := c.compileFunctionWithStrict(true, m.Name, m.Parameters, m.Body, false, m.IsGenerator, m.IsAsync)
 	c.methodFnDepth--
+	c.superHome = prevSH
 	c.currentSuperClass = prevSuper
 	if err != nil {
 		return err

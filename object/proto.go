@@ -99,6 +99,8 @@ func ProtoOf(v Value) Value {
 		return GetAsyncGeneratorProto()
 	case *Promise:
 		return t.GetProto()
+	case *WeakRef:
+		return t.GetProto()
 	// DataView 的原型在类型注册表里 (object.DataViewProto, 见 dataview.go)。
 	case *DataView:
 		return t.GetProto()
@@ -112,4 +114,60 @@ func ProtoOf(v Value) Value {
 		return ErrorProtoOf(t)
 	}
 	return nil
+}
+
+// SetInstanceProto 覆盖**实例级** [[Prototype]]，返回是否命中可写的槽位。
+//
+// 与 SetXxxProto（包级/realm 默认原型）不同，这里只改单个对象：派生类
+// super() 返回的内建实例必须把 [[Prototype]] 换成 new.target.prototype，
+// 不能改全局默认原型。各内建类型的实例原型槽位此前散落在 vm/callback.go
+// 的 if/else 链里，每加一种类型就要改一处；统一收敛到这里，缺槽位的类型
+// 返回 false（调用方仍可把结果绑为 this，只是原型保持构造器给的值）。
+func SetInstanceProto(v, p Value) bool {
+	if p == nil {
+		return false
+	}
+	switch o := v.(type) {
+	case *Object:
+		o.Proto = p
+	case *PrimitiveObject:
+		o.Proto = p
+	case *Array:
+		o.SetProto(p)
+	case *Date:
+		o.SetProto(p)
+	case *Map:
+		o.SetProto(p)
+	case *Set:
+		o.SetProto(p)
+	case *DataView:
+		o.SetProto(p)
+	case *ArrayBuffer:
+		o.Proto = p
+	case *Error:
+		o.Proto = p
+	case *RegExp:
+		o.ProtoOverride = p
+	case *TypedArray:
+		o.ProtoOverride = p
+	case *Closure:
+		o.FuncPrototype = p
+	case *BuiltinFunction:
+		o.FuncPrototype = p
+	case *BuiltinMethod:
+		o.FuncPrototype = p
+	case *Generator:
+		o.Proto = p
+	case *AsyncGenerator:
+		o.Proto = p
+	case *DisposableStack:
+		o.SetProto(p)
+	case *Promise:
+		o.SetProto(p)
+	case *WeakRef:
+		o.SetProto(p)
+	default:
+		return false
+	}
+	return true
 }

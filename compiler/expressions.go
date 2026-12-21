@@ -775,6 +775,20 @@ func (c *Compiler) compileDelete(target ast.Expression) error {
 		if member.Private != "" {
 			return fmt.Errorf("compiler: SyntaxError: 'delete' of private member '%s' is not allowed", member.Private)
 		}
+		// delete super.x / delete super[k]: 规范 13.5.1.2 —— 若 ref 是
+		// SuperReference, 先求值 key 表达式(不做 ToPropertyKey), 然后一律抛
+		// ReferenceError。无 super home 语境时交回原路径报错。
+		if _, isSuper := member.Object.(*ast.SuperExpression); isSuper &&
+			(c.evalSuperHome != nil || c.superHome.Kind != superHomeNone) {
+			if member.Computed {
+				if err := c.compileExpression(member.Property); err != nil {
+					return err
+				}
+				c.emitter.EmitNoOperand(bytecode.OP_POP)
+			}
+			c.emitThrowNamedError("ReferenceError", "Unsupported reference to 'super'")
+			return nil
+		}
 		// 编译对象
 		if err := c.compileExpression(member.Object); err != nil {
 			return err
@@ -946,6 +960,14 @@ func (c *Compiler) compileAssignmentCore(node *ast.AssignmentExpression, discard
 		return false, nil
 
 	case *ast.MemberExpression:
+		// super.prop = val / super[key] = val: receiver 感知的 [[Set]] (规范
+		// MakeSuperPropertyReference 的 SuperReference)。eval 单元与复合赋值
+		// 暂未覆盖, 保留原有报错路径。
+		if _, isSuper := left.Object.(*ast.SuperExpression); isSuper &&
+			c.evalSuperHome == nil && c.superHome.Kind != superHomeNone &&
+			node.Operator == "=" {
+			return false, c.compileSuperAssign(node, left)
+		}
 		// obj.prop = val / obj[key] OP= val 共用同一条路径:
 		// 先压 [obj, key]，简单赋值直接 SET_INDEX，复合赋值走 DUP2 取旧值写回。
 		// (成员赋值结果始终留在栈上, discard 不适用 —— 语句级照常 POP。)
@@ -1442,23 +1464,25 @@ func (c *Compiler) compileCallExpression(node *ast.CallExpression) error {
 	// 求值序也顺带修正: 旧路径先算实参再算 obj[k], 规范是 obj → k → 实参。
 	if member, ok := node.Function.(*ast.MemberExpression); ok && member.Computed &&
 		member.Private == "" {
-		if _, isSuperObj := member.Object.(*ast.SuperExpression); !isSuperObj {
-			if err := c.compileExpression(member.Object); err != nil {
-				return err
-			} // [obj]
-			c.emitter.EmitNoOperand(bytecode.OP_DUP) // [obj, obj]
+		if _, isSuperObj := member.Object.(*ast.SuperExpression); isSuperObj {
+			// super[k](args): base 走 SuperProperty 的 home 解析; 方法调用
+			// 的接收者仍是 this (与 super.m() 一致)。
+			if c.evalSuperHome == nil && c.superHome.Kind == superHomeNone {
+				return fmt.Errorf("compiler: super method call outside class")
+			}
 			if err := c.compileExpression(member.Property); err != nil {
 				return err
-			} // [obj, obj, key]
-			c.emitter.EmitNoOperand(bytecode.OP_GET_INDEX) // [obj, fn]
-			c.emitter.EmitNoOperand(bytecode.OP_SWAP)      // [fn, obj]
-			// 带 spread 的计算成员调用 (obj[k](...args)): 实参收进数组后走
-			// CALL_METHOD_SPREAD —— 接收者绑定必须与非 spread 路径一致。
-			// 此前该形态落入通用裸调用路径, receiver 丢失成 undefined。
+			} // [key]
+			if err := c.emitSuperPropertyBase(); err != nil {
+				return err
+			} // [key, base]
+			c.emitter.EmitNoOperand(bytecode.OP_SWAP)      // [base, key]
+			c.emitter.EmitNoOperand(bytecode.OP_GET_INDEX) // [fn]
+			c.emitter.EmitNoOperand(bytecode.OP_THIS)      // [fn, this]
 			if hasSpreadArgs(node.Arguments) {
 				if err := c.compileArgumentsArray(node.Arguments); err != nil {
 					return err
-				} // [fn, obj, argsArray]
+				} // [fn, this, argsArray]
 				c.emitter.EmitNoOperand(bytecode.OP_CALL_METHOD_SPREAD)
 				return nil
 			}
@@ -1466,29 +1490,49 @@ func (c *Compiler) compileCallExpression(node *ast.CallExpression) error {
 				if err := c.compileExpression(arg); err != nil {
 					return err
 				}
-			} // [fn, obj, arg1, ..., argN]
+			} // [fn, this, arg1, ..., argN]
 			c.emitter.Emit(bytecode.OP_CALL_METHOD, uint16(len(node.Arguments)))
 			return nil
 		}
-		// super[k]() 不在本单范围内, 落到下面的通用路径 (维持原行为)。
+		if err := c.compileExpression(member.Object); err != nil {
+			return err
+		} // [obj]
+		c.emitter.EmitNoOperand(bytecode.OP_DUP) // [obj, obj]
+		if err := c.compileExpression(member.Property); err != nil {
+			return err
+		} // [obj, obj, key]
+		c.emitter.EmitNoOperand(bytecode.OP_GET_INDEX) // [obj, fn]
+		c.emitter.EmitNoOperand(bytecode.OP_SWAP)      // [fn, obj]
+		// 带 spread 的计算成员调用 (obj[k](...args)): 实参收进数组后走
+		// CALL_METHOD_SPREAD —— 接收者绑定必须与非 spread 路径一致。
+		// 此前该形态落入通用裸调用路径, receiver 丢失成 undefined。
+		if hasSpreadArgs(node.Arguments) {
+			if err := c.compileArgumentsArray(node.Arguments); err != nil {
+				return err
+			} // [fn, obj, argsArray]
+			c.emitter.EmitNoOperand(bytecode.OP_CALL_METHOD_SPREAD)
+			return nil
+		}
+		for _, arg := range node.Arguments {
+			if err := c.compileExpression(arg); err != nil {
+				return err
+			}
+		} // [fn, obj, arg1, ..., argN]
+		c.emitter.Emit(bytecode.OP_CALL_METHOD, uint16(len(node.Arguments)))
+		return nil
 	}
 
 	// 检查是否是方法调用: obj.method(args)
 	if member, ok := node.Function.(*ast.MemberExpression); ok && !member.Computed {
 		// super.method(args): 从父 prototype 取方法, this 绑定当前 this
 		if _, isSuperObj := member.Object.(*ast.SuperExpression); isSuperObj {
-			if c.evalSuperHome != nil {
-				// 直接 eval 单元 (roiE5Z): SuperProperty 语境下 super.method()
-				// 合法 —— base 与 super.x 同一套 home 解析。
-				if err := c.emitEvalSuperBase(); err != nil {
-					return err
-				}
-			} else if c.currentSuperClass == "" {
+			if c.evalSuperHome == nil && c.superHome.Kind == superHomeNone {
 				return fmt.Errorf("compiler: super method call outside class")
-			} else {
-				c.emitSuperLoad(c.currentSuperClass)
-				pidx := c.constants.AddConstant(object.NewString("prototype"))
-				c.emitter.Emit(bytecode.OP_GET_PROP, pidx)
+			}
+			// base 统一走 emitSuperPropertyBase: eval 单元 / 类实例 / 类静态 /
+			// 对象字面量方法各自的 home 解析 (见该函数注释)。
+			if err := c.emitSuperPropertyBase(); err != nil {
+				return err
 			}
 			// super.#m(): 规范早错, 解析器已拦; 兜底防 Property 断言 panic。
 			if member.Private != "" {
@@ -1716,23 +1760,10 @@ func (c *Compiler) compileMemberExpression(node *ast.MemberExpression) error {
 		if c.evalSuperHome != nil {
 			return c.emitEvalSuperProperty(node)
 		}
-		if c.currentSuperClass == "" {
+		if c.superHome.Kind == superHomeNone {
 			return fmt.Errorf("compiler: super property access outside class")
 		}
-		c.emitSuperLoad(c.currentSuperClass)
-		pidx := c.constants.AddConstant(object.NewString("prototype"))
-		c.emitter.Emit(bytecode.OP_GET_PROP, pidx)
-		if node.Computed {
-			if err := c.compileExpression(node.Property); err != nil {
-				return err
-			}
-			c.emitter.EmitNoOperand(bytecode.OP_GET_INDEX)
-		} else {
-			propName := node.Property.(*ast.Identifier).Value
-			idx := c.constants.AddConstant(object.NewString(propName))
-			c.emitter.Emit(bytecode.OP_GET_PROP, idx)
-		}
-		return nil
+		return c.emitSuperPropertyRef(node)
 	}
 
 	// 编译对象
@@ -1801,6 +1832,118 @@ func (c *Compiler) emitEvalSuperProperty(node *ast.MemberExpression) error {
 	propName := node.Property.(*ast.Identifier).Value
 	idx := c.constants.AddConstant(object.NewString(propName))
 	c.emitter.Emit(bytecode.OP_GET_PROP, idx)
+	return nil
+}
+
+// emitSuperPropertyBase 发射 SuperProperty 的 base 对象 (栈: [] → [base])。
+// 规范 MakeSuperPropertyReference: base = home.[[GetPrototypeOf]]()。
+//   - 对象字面量方法/访问器: home 是字面量对象本身 (无名字可加载), 取
+//     getProto(this) 近似 —— 直接 obj.m() 调用时 this 即 home;
+//   - 类实例语境: 派生类 base = <Super>.prototype; 基类 base =
+//     getProto(<Class>.prototype) (= Object.prototype); 匿名类退化为
+//     getProto(getProto(this));
+//   - 类静态语境: 派生类 base = <Super> (父类构造器本身); 基类 base =
+//     getProto(<Class>) (= Function.prototype); 匿名类退化为 getProto(this)。
+// 直接 eval 单元走 evalSuperHome 另一套 (见 emitEvalSuperBase)。
+func (c *Compiler) emitSuperPropertyBase() error {
+	if c.evalSuperHome != nil {
+		return c.emitEvalSuperBase()
+	}
+	h := c.superHome
+	switch h.Kind {
+	case superHomeObjectLiteral:
+		c.emitter.EmitNoOperand(bytecode.OP_THIS)
+		c.emitter.EmitNoOperand(bytecode.OP_GET_PROTO)
+	case superHomeClassInstance:
+		if h.SuperName != "" {
+			c.emitSuperLoad(h.SuperName)
+			pidx := c.constants.AddConstant(object.NewString("prototype"))
+			c.emitter.Emit(bytecode.OP_GET_PROP, pidx)
+			return nil
+		}
+		if h.Name != "" && h.Name != "<anonymous>" {
+			c.emitSuperLoad(h.Name)
+			pidx := c.constants.AddConstant(object.NewString("prototype"))
+			c.emitter.Emit(bytecode.OP_GET_PROP, pidx)
+			c.emitter.EmitNoOperand(bytecode.OP_GET_PROTO)
+			return nil
+		}
+		c.emitter.EmitNoOperand(bytecode.OP_THIS)
+		c.emitter.EmitNoOperand(bytecode.OP_GET_PROTO)
+		c.emitter.EmitNoOperand(bytecode.OP_GET_PROTO)
+	case superHomeClassStatic:
+		if h.SuperName != "" {
+			c.emitSuperLoad(h.SuperName)
+			return nil
+		}
+		if h.Name != "" && h.Name != "<anonymous>" {
+			c.emitSuperLoad(h.Name)
+			c.emitter.EmitNoOperand(bytecode.OP_GET_PROTO)
+			return nil
+		}
+		c.emitter.EmitNoOperand(bytecode.OP_THIS)
+		c.emitter.EmitNoOperand(bytecode.OP_GET_PROTO)
+	default:
+		return fmt.Errorf("compiler: super property access outside class")
+	}
+	return nil
+}
+
+// emitSuperPropertyRef 编译 super.prop / super[expr] (非 eval 单元)。
+// 栈: [] → [value]。按规范求值序: 计算属性表达式 (若为 computed) 先于
+// GetSuperBase —— base 在属性表达式之后快照 (prop-expr-getsuperbase-...)。
+func (c *Compiler) emitSuperPropertyRef(node *ast.MemberExpression) error {
+	// receiver 感知读取: 栈序与 OP_GET_SUPER_* 约定一致 (见 bytecode/opcode.go)。
+	if node.Computed {
+		if err := c.compileExpression(node.Property); err != nil {
+			return err
+		} // [key]
+		if err := c.emitSuperPropertyBase(); err != nil {
+			return err
+		} // [key, base]
+		c.emitter.EmitNoOperand(bytecode.OP_THIS)            // [key, base, receiver]
+		c.emitter.EmitNoOperand(bytecode.OP_GET_SUPER_INDEX) // [val]
+		return nil
+	}
+	if err := c.emitSuperPropertyBase(); err != nil {
+		return err
+	} // [base]
+	c.emitter.EmitNoOperand(bytecode.OP_THIS) // [base, receiver]
+	propName := node.Property.(*ast.Identifier).Value
+	idx := c.constants.AddConstant(object.NewString(propName))
+	c.emitter.Emit(bytecode.OP_GET_SUPER_PROP, idx)
+	return nil
+}
+
+// compileSuperAssign 编译 super.prop = val / super[key] = val (简单赋值)。
+// 求值序: 键表达式 → base 快照(GetSuperBase) → 右值 → ToPropertyKey 与
+// [[Set]](receiver=this)。键对象在 ToPropertyKey 时修改原型不会影响已
+// 快照的 base (prop-expr-getsuperbase-before-topropertykey-putvalue)。
+func (c *Compiler) compileSuperAssign(node *ast.AssignmentExpression, m *ast.MemberExpression) error {
+	if m.Computed {
+		if err := c.compileExpression(m.Property); err != nil {
+			return err
+		} // [key]
+		if err := c.emitSuperPropertyBase(); err != nil {
+			return err
+		} // [key, base]
+		c.emitter.EmitNoOperand(bytecode.OP_THIS) // [key, base, receiver]
+		if err := c.compileExpression(node.Right); err != nil {
+			return err
+		} // [key, base, receiver, val]
+		c.emitter.EmitNoOperand(bytecode.OP_SET_SUPER_INDEX)
+		return nil
+	}
+	if err := c.emitSuperPropertyBase(); err != nil {
+		return err
+	} // [base]
+	c.emitter.EmitNoOperand(bytecode.OP_THIS) // [base, receiver]
+	if err := c.compileExpression(node.Right); err != nil {
+		return err
+	} // [base, receiver, val]
+	propName := m.Property.(*ast.Identifier).Value
+	idx := c.constants.AddConstant(object.NewString(propName))
+	c.emitter.Emit(bytecode.OP_SET_SUPER_PROP, idx)
 	return nil
 }
 
@@ -1926,7 +2069,12 @@ func (c *Compiler) compileObjectLiteral(node *ast.ObjectLiteral) error {
 	withThisHome := func(fn func() error) error {
 		prev := c.evalHome
 		c.evalHome = evalHomeCtx{ThisHome: true}
-		defer func() { c.evalHome = prev }()
+		prevSH := c.superHome
+		c.superHome = superHomeCtx{Kind: superHomeObjectLiteral}
+		defer func() {
+			c.evalHome = prev
+			c.superHome = prevSH
+		}()
 		return fn()
 	}
 	for _, prop := range node.Properties {

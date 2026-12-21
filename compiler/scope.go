@@ -94,6 +94,32 @@ type evalSuperHomeCtx struct {
 	ThisHome  bool
 }
 
+// superHomeKind 区分 SuperProperty 的 home 宿主类别 (决定 base 的求法)。
+type superHomeKind uint8
+
+const (
+	// superHomeNone: 当前不在任何方法宿主内 —— super.x 是 SyntaxError。
+	superHomeNone superHomeKind = iota
+	// superHomeClassInstance: 类实例语境 (constructor / 实例方法 / 字段
+	// 初始化器)。home = <Class>.prototype; base = 派生类的 <Super>.prototype,
+	// 基类为 getProto(<Class>.prototype) = Object.prototype。
+	superHomeClassInstance
+	// superHomeClassStatic: 类静态语境 (static 方法 / 静态块 / 静态字段)。
+	// home = <Class> 构造器; base = 派生类的 <Super>, 基类为
+	// getProto(<Class>) = Function.prototype。
+	superHomeClassStatic
+	// superHomeObjectLiteral: 对象字面量方法/访问器。home = 字面量对象本身,
+	// 无名字可加载 —— 运行期取 this 的原型作 base (近似: 直接 obj.m() 调用)。
+	superHomeObjectLiteral
+)
+
+// superHomeCtx 是当前 SuperProperty 的 home 语境 (见 Compiler.superHome)。
+type superHomeCtx struct {
+	Kind      superHomeKind
+	Name      string // 类名; 匿名类为 "<anonymous>" (不可加载)
+	SuperName string // 派生类父类名; 空表示无 extends (基类)
+}
+
 // SetModuleMode 设置模块编译模式。
 
 func (c *Compiler) SetEvalSuperHome(h *object.EvalSuperHome) {

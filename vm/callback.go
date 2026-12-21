@@ -203,9 +203,13 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 		// 规范里 super() 走 [[Construct]], 内建构造器的 tgCtorGuard 依赖
 		// IsConstructCall() 判定 new.target !== undefined。此处临时进入
 		// 构造调用窗口, 让派生类的 super() 不被误判为普通函数调用。
+		// 先快照 new.target: 内建构造器 (如 Promise) 会在执行期间同步调用
+		// 用户回调 (executor), 嵌套的闭包调用会把 vm.pendingNewTarget 消费
+		// 清零 —— 之后再取就丢了派生类构造器, 原型覆盖与 this 回填全失效。
+		superNewTarget := vm.pendingNewTarget
 		if superCall {
 			object.EnterConstructCall()
-			object.SetPendingConstructTarget(vm.pendingNewTarget)
+			object.SetPendingConstructTarget(superNewTarget)
 		}
 		result := callee.Fn(args...)
 		if superCall {
@@ -228,7 +232,7 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 				// 派生类实例的 [[Prototype]] 应为派生类原型 (MyU8.prototype),
 				// 而非同类型的 Uint8Array.prototype。new.target 即派生构造器闭包,
 				// 取其 prototype 作为覆盖。
-				if nt, ok := vm.pendingNewTarget.(*object.Closure); ok {
+				if nt, ok := superNewTarget.(*object.Closure); ok {
 					if pv, found := nt.GetProperty("prototype"); found && pv != nil {
 						ta.ProtoOverride = pv
 					}
@@ -242,7 +246,7 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 				// (GetProto / GetProperty 原型回退段都会优先走它), 并让它
 				// 成为帧 this —— 否则派生实例只是普通对象, re.source 报
 				// "incompatible receiver", exec 覆写也接不进 regExpExec。
-				if nt, ok := vm.pendingNewTarget.(*object.Closure); ok {
+				if nt, ok := superNewTarget.(*object.Closure); ok {
 					if pv, found := nt.GetProperty("prototype"); found && pv != nil {
 						re.ProtoOverride = pv
 					}
@@ -261,7 +265,7 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 					target = f.This
 				}
 				if target != nil && object.StoreDisposableSlot(target, d) {
-					if nt, ok := vm.pendingNewTarget.(*object.Closure); ok {
+					if nt, ok := superNewTarget.(*object.Closure); ok {
 						if pv, found := nt.GetProperty("prototype"); found && pv != nil {
 							if o, ok := target.(*object.Object); ok {
 								o.Proto = pv
@@ -284,7 +288,7 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 					target = f.This
 				}
 				if target != nil && object.IsObjectValue(target) {
-					if nt, ok := vm.pendingNewTarget.(*object.Closure); ok {
+					if nt, ok := superNewTarget.(*object.Closure); ok {
 						if pv, found := nt.GetProperty("prototype"); found && pv != nil {
 							if o, ok := target.(*object.Object); ok {
 								o.Proto = pv
@@ -303,7 +307,7 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 				// 成为派生构造器帧的 this, 且 [[Prototype]] 取派生类 prototype
 				// (new.target = 派生构造器闭包) —— 否则派生实例只是普通 *Object,
 				// Error.isError / instanceof / 原型方法全部失配。
-				if nt, ok := vm.pendingNewTarget.(*object.Closure); ok {
+				if nt, ok := superNewTarget.(*object.Closure); ok {
 					if pv, found := nt.GetProperty("prototype"); found && pv != nil {
 						errObj.Proto = pv
 					}
@@ -317,7 +321,7 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 				// [[Prototype]] 取派生类 prototype (c tor 已按 new.target 设置,
 				// 此处再兜底覆盖)。否则派生实例只是普通对象, byteLength 等
 				// 内建访问器的接收者校验全部失败。
-				if nt, ok := vm.pendingNewTarget.(*object.Closure); ok {
+				if nt, ok := superNewTarget.(*object.Closure); ok {
 					if pv, found := nt.GetProperty("prototype"); found && pv != nil {
 						ab.Proto = pv
 					}
@@ -332,13 +336,35 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 				// [[Prototype]], 并成为派生构造器帧的 this (new Iterator()
 				// 直接构造时原型已是 Iterator.prototype, 这里按 new.target
 				// 覆盖)。
-				if nt, ok := vm.pendingNewTarget.(*object.Closure); ok {
+				if nt, ok := superNewTarget.(*object.Closure); ok {
 					if pv, found := nt.GetProperty("prototype"); found && pv != nil {
 						o.Proto = pv
 					}
 				}
 				if f := vm.currentFrame(); f != nil {
 					f.This = o
+				}
+			} else if object.IsObjectValue(result) {
+				// 其余内建基类 (Array / Boolean / Number / String / Date /
+				// Map / Set / WeakMap / WeakSet / DataView / Function ...):
+				// 与上面逐个枚举的类型同根因 —— super() 走 [[Construct]],
+				// 内建构造器返回的对象才是派生实例，必须成为构造器帧的 this；
+				// 其 [[Prototype]] 按 new.target 取派生类 prototype。
+				// 保留帧 this 会让原型方法收到普通对象，报 "incompatible
+				// receiver" 或读不到自有属性 (Array.length 等)。
+				if nt, ok := superNewTarget.(*object.Closure); ok {
+					if pv, found := nt.GetProperty("prototype"); found && pv != nil {
+						object.SetInstanceProto(result, pv)
+					}
+				}
+				// super() 可由派生构造器内的箭头函数发出，此时 currentFrame
+				// 是箭头帧；真正拥有 super 词法绑定的是最近的派生构造器帧。
+				targetFrame := superCallerFrame
+				if targetFrame == nil {
+					targetFrame = vm.currentFrame()
+				}
+				if targetFrame != nil {
+					targetFrame.This = result
 				}
 			}
 			vm.hasPendingNewTarget = false

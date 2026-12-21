@@ -37,6 +37,11 @@ type Promise struct {
 	PropDescs map[string]PropertyDescriptor
 	// propKeyOrder 记录自有键的创建顺序 (OwnKeys 口径)。
 	propKeyOrder []string
+	// proto 是实例级原型覆盖 (派生类 super() / Reflect.construct 的
+	// newTarget.prototype); nil 时回退到 realm 的 %Promise.prototype%。
+	// Promise 此前没有这个槽位 —— SetInstanceProto 无法命中，派生类
+	// super() 得到的 Promise 实例原型退化回 %Promise.prototype%。
+	proto Value
 }
 
 // PromiseCallback 存储回调函数和创建的后续 Promise。
@@ -97,7 +102,15 @@ func (p *Promise) IsTruthy() bool { return true }
 // 事实来源是鸭子类型入口 `interface{ GetProto() Value }`。此前 *Promise 缺
 // 这个方法 (只靠 object_proto.go 的类型穷举兜底), 链式查找 (symbol 成员 /
 // Object.getPrototypeOf 的统一通道) 在实例处断掉。
-func (p *Promise) GetProto() Value { return GetPromiseProto() }
+func (p *Promise) GetProto() Value {
+	if p.proto != nil {
+		return p.proto
+	}
+	return GetPromiseProto()
+}
+
+// SetProto 设置实例原型 (派生类 super() 的 newTarget.prototype 路径)。
+func (p *Promise) SetProto(pv Value) { p.proto = pv }
 
 // GetProperty 两级查找: 自有属性 (含 getter 触发) → %Promise.prototype%。
 func (p *Promise) GetProperty(name string) (Value, bool) {
@@ -117,8 +130,8 @@ func (p *Promise) GetProperty(name string) (Value, bool) {
 	}
 	// (2) 原型: 全量委托。此前只认 then/catch/finally, 于是 p.constructor /
 	//     p[@@toStringTag] 一律"不存在" —— 与 *Object / *RegExp 的口径不一致。
-	if p := GetPromiseProto(); p != nil {
-		return p.GetProperty(name)
+	if proto := p.GetProto(); proto != nil {
+		return proto.GetProperty(name)
 	}
 	return nil, false
 }

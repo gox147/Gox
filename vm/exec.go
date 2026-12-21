@@ -1694,6 +1694,138 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				}
 				continue
 			}
+		// super 属性读写: receiver = 当前 this, base = home 的原型
+		// (见 vm/super_prop.go 与 bytecode/opcode.go)。
+		case bytecode.OP_GET_SUPER_PROP:
+			propName := ""
+			if s, ok := frame.Constants.Get(operand).(*object.String); ok {
+				propName = s.Value
+			}
+			receiver := vm.stack.Pop()
+			base := vm.stack.Pop()
+			if base == object.NullSingleton || base == object.UndefinedSingleton {
+				if err := vm.throwNamedError("TypeError",
+					"Cannot read properties of %s (reading '%s')", base.Inspect(), propName); err != nil {
+					return err
+				}
+				continue
+			}
+			val, found, gerr := vm.getSuperProperty(base, receiver, nil, propName, false)
+			if gerr != nil {
+				if terr := vm.rethrowBridgeError(gerr); terr != nil {
+					return terr
+				}
+				continue
+			}
+			if err := vm.checkCallbackErr(); err != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
+					return terr
+				}
+				continue
+			}
+			if !found {
+				vm.stack.Push(object.UndefinedSingleton)
+			} else {
+				vm.stack.Push(val)
+			}
+		case bytecode.OP_GET_SUPER_INDEX:
+			receiver := vm.stack.Pop()
+			base := vm.stack.Pop()
+			key := vm.stack.Pop()
+			if base == object.NullSingleton || base == object.UndefinedSingleton {
+				if err := vm.throwNamedError("TypeError",
+					"Cannot read properties of %s (reading '%s')", base.Inspect(), safeKeyForError(key)); err != nil {
+					return err
+				}
+				continue
+			}
+			val, found, gerr := vm.getSuperProperty(base, receiver, key, "", true)
+			if gerr != nil {
+				if terr := vm.rethrowBridgeError(gerr); terr != nil {
+					return terr
+				}
+				continue
+			}
+			if err := vm.checkCallbackErr(); err != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
+					return terr
+				}
+				continue
+			}
+			if !found {
+				vm.stack.Push(object.UndefinedSingleton)
+			} else {
+				vm.stack.Push(val)
+			}
+		case bytecode.OP_SET_SUPER_PROP:
+			propName := ""
+			if s, ok := frame.Constants.Get(operand).(*object.String); ok {
+				propName = s.Value
+			}
+			val := vm.stack.Pop()
+			receiver := vm.stack.Pop()
+			base := vm.stack.Pop()
+			if base == object.NullSingleton || base == object.UndefinedSingleton {
+				if err := vm.throwNamedError("TypeError",
+					"Cannot set properties of %s (setting '%s')", base.Inspect(), propName); err != nil {
+					return err
+				}
+				continue
+			}
+			okSet, serr := vm.setSuperProperty(base, receiver, nil, val, propName, false)
+			if serr != nil {
+				if terr := vm.rethrowBridgeError(serr); terr != nil {
+					return terr
+				}
+				continue
+			}
+			if !okSet && vm.currentFrameIsStrict() {
+				if err := vm.throwNamedError("TypeError",
+					"Cannot assign to read only property '%s' of object", propName); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := vm.checkCallbackErr(); err != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
+					return terr
+				}
+				continue
+			}
+			vm.stack.Push(val)
+		case bytecode.OP_SET_SUPER_INDEX:
+			val := vm.stack.Pop()
+			receiver := vm.stack.Pop()
+			base := vm.stack.Pop()
+			key := vm.stack.Pop()
+			if base == object.NullSingleton || base == object.UndefinedSingleton {
+				if err := vm.throwNamedError("TypeError",
+					"Cannot set properties of %s (setting '%s')", base.Inspect(), safeKeyForError(key)); err != nil {
+					return err
+				}
+				continue
+			}
+			okSet, serr := vm.setSuperProperty(base, receiver, key, val, "", true)
+			if serr != nil {
+				if terr := vm.rethrowBridgeError(serr); terr != nil {
+					return terr
+				}
+				continue
+			}
+			if !okSet && vm.currentFrameIsStrict() {
+				if err := vm.throwNamedError("TypeError",
+					"Cannot assign to read only property '%s' of object", safeKeyForError(key)); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := vm.checkCallbackErr(); err != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
+					return terr
+				}
+				continue
+			}
+			vm.stack.Push(val)
 		// class 方法定义 (规范 MakeMethod: DefineProperty, enumerable: false)。
 		// 栈序与 OP_SET_PROP/SET_GETTER/SET_SETTER 一致, 只换描述符的
 		// [[Enumerable]]。见 bytecode/opcode.go 里 OP_SET_METHOD 的说明。

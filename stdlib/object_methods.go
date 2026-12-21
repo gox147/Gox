@@ -2691,30 +2691,54 @@ func setupNumberFunctions(env *runtime.Environment) {
 // 这里是 String / Number / Boolean 三个构造器的**唯一注册点**。
 // 过去 stdlib.go 会先用 setupStringGlobal/setupNumberGlobal/setupBooleanGlobal
 // 注册一次，这里再注册一次，而 Environment.Declare 是覆盖写，导致前者的
+// primitiveWrapperForNewTarget 让 Boolean/Number/String 构造器满足
+// ES2024 §20.3.1.1 / §21.1.1.1 / §22.1.1.1: 作为函数调用返回原语，
+// 作为构造器调用（含派生类 super()）必须返回包装对象，其 [[Prototype]]
+// 取 GetPrototypeFromConstructor(new.target)。此前三个构造器一律返回原语，
+// 于是 `new Boolean(false).valueOf()` 与 `class C extends Boolean{}` 的
+// 派生实例都拿到原语，原型方法 brand 校验全部失败。
+func primitiveWrapperForNewTarget(prim object.Value, defaultProto object.Value) object.Value {
+	if !object.IsConstructCall() {
+		return prim
+	}
+	nt := object.PendingConstructTarget()
+	if nt == nil || nt == object.UndefinedSingleton {
+		return prim
+	}
+	proto := defaultProto
+	if ctor, ok := nt.(interface{ GetProperty(string) (object.Value, bool) }); ok {
+		if pv, found := ctor.GetProperty("prototype"); found && object.IsObjectValue(pv) {
+			proto = pv
+		}
+	}
+	return object.NewPrimitiveObject(prim, proto)
+}
+
 // 静态成员 (Number.MAX_VALUE、Number.parseInt 等) 全部丢失。
 func setupGlobalFunctions(env *runtime.Environment, reg *object.RealmRegistry) {
 	// ===== String() 构造器 =====
 	strFn := object.NewBuiltin("String", func(args ...object.Value) object.Value {
-		if len(args) == 0 {
-			return object.NewString("")
+		var prim object.Value = object.NewString("")
+		if len(args) > 0 {
+			v := args[0]
+			// 规范 22.1.1.1: String(sym) 返回 SymbolDescriptiveString (不抛);
+			// 对象走 ToString (= ToPrimitive(string) 后若仍是 Symbol 则 TypeError)。
+			if sym, ok := v.(*object.Symbol); ok {
+				prim = object.NewString(sym.Inspect())
+			} else if object.IsPrimitiveValue(v) {
+				prim = object.NewString(toStr(v))
+			} else {
+				converted, errv := object.ToPrimitive(v, "string")
+				if errv != nil {
+					return errv
+				}
+				if _, ok := converted.(*object.Symbol); ok {
+					return object.NewTypeError("Cannot convert a Symbol value to a string")
+				}
+				prim = object.NewString(object.ToString(converted))
+			}
 		}
-		v := args[0]
-		// 规范 22.1.1.1: String(sym) 返回 SymbolDescriptiveString (不抛);
-		// 对象走 ToString (= ToPrimitive(string) 后若仍是 Symbol 则 TypeError)。
-		if sym, ok := v.(*object.Symbol); ok {
-			return object.NewString(sym.Inspect())
-		}
-		if object.IsPrimitiveValue(v) {
-			return object.NewString(toStr(v))
-		}
-		prim, errv := object.ToPrimitive(v, "string")
-		if errv != nil {
-			return errv
-		}
-		if _, ok := prim.(*object.Symbol); ok {
-			return object.NewTypeError("Cannot convert a Symbol value to a string")
-		}
-		return object.NewString(object.ToString(prim))
+		return primitiveWrapperForNewTarget(prim, object.GetStringProto())
 	})
 	strFn.SetProperty("name", object.NewString("String"))
 	// String.fromCharCode(...codes) — 规范: 每个码位按 ToUint16 截断
@@ -2768,23 +2792,25 @@ func setupGlobalFunctions(env *runtime.Environment, reg *object.RealmRegistry) {
 
 	// ===== Number() 构造器 =====
 	numFn := object.NewBuiltin("Number", func(args ...object.Value) object.Value {
-		if len(args) == 0 {
-			return object.NewNumber(0)
+		var prim object.Value = object.NewNumber(0)
+		if len(args) > 0 {
+			// 规范 sec-number-constructor: ToNumeric 语义 —— Number(BigInt) 是
+			// 唯一允许 BigInt 的数值转换 (𝔽(ℝ(value))), 例如 Number(2n) === 2。
+			// 不能走 toFloat (它把 BigInt 当未知类型返回 NaN), 否则 test262
+			// 的 ToNumbers/Convert 等 harness 辅助把 BigInt 元素读成 NaN。
+			if bi, ok := object.UnwrapPrimitive(args[0]).(*object.BigInt); ok {
+				prim = object.NewNumber(bi.ToFloat64())
+			} else {
+				// 规范 ToNumber: 对象走 ToPrimitive(number) 且钩子抛错原样传播,
+				// Symbol 抛 TypeError (return-abrupt-tonumber-* 族, round22)。
+				f, errVal := globalToNumber(args[0])
+				if errVal != nil {
+					return errVal
+				}
+				prim = object.NewNumber(f)
+			}
 		}
-		// 规范 sec-number-constructor: ToNumeric 语义 —— Number(BigInt) 是
-		// 唯一允许 BigInt 的数值转换 (𝔽(ℝ(value))), 例如 Number(2n) === 2。
-		// 不能走 toFloat (它把 BigInt 当未知类型返回 NaN), 否则 test262
-		// 的 ToNumbers/Convert 等 harness 辅助把 BigInt 元素读成 NaN。
-		if bi, ok := object.UnwrapPrimitive(args[0]).(*object.BigInt); ok {
-			return object.NewNumber(bi.ToFloat64())
-		}
-		// 规范 ToNumber: 对象走 ToPrimitive(number) 且钩子抛错原样传播,
-		// Symbol 抛 TypeError (return-abrupt-tonumber-* 族, round22)。
-		f, errVal := globalToNumber(args[0])
-		if errVal != nil {
-			return errVal
-		}
-		return object.NewNumber(f)
+		return primitiveWrapperForNewTarget(prim, object.GetNumberProto())
 	})
 	numFn.SetProperty("name", object.NewString("Number"))
 	numFn.DefineOwn("MAX_SAFE_INTEGER", object.PropertyDescriptor{Value: object.NewNumber(9007199254740991), Writable: false, Enumerable: false, Configurable: false})
@@ -2851,10 +2877,11 @@ func setupGlobalFunctions(env *runtime.Environment, reg *object.RealmRegistry) {
 
 	// ===== Boolean() 构造器 =====
 	boolFn := object.NewBuiltin("Boolean", func(args ...object.Value) object.Value {
-		if len(args) == 0 {
-			return object.NewBoolean(false)
+		var prim object.Value = object.NewBoolean(false)
+		if len(args) > 0 {
+			prim = object.NewBoolean(toBool(args[0]))
 		}
-		return object.NewBoolean(toBool(args[0]))
+		return primitiveWrapperForNewTarget(prim, object.GetBooleanProto())
 	})
 	boolFn.SetProperty("name", object.NewString("Boolean"))
 	// Boolean.prototype: Boolean 原始值没有自有属性，属性访问 (含

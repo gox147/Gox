@@ -87,6 +87,13 @@ type Compiler struct {
 	// 仅在编译 class 方法时非空。
 	currentSuperClass string
 
+	// superHome 是「SuperProperty (super.x / super[x] / super.m()) 的 home
+	// 语境」——规范 MakeSuperPropertyReference 里 base = home.[[GetPrototypeOf]]()。
+	// 与 currentSuperClass 的分工: 后者只决定父类构造器名 (super() 调用与
+	// 派生构造器身份), 前者覆盖全部方法宿主 (含基类方法 / 静态方法 /
+	// 对象字面量方法与访问器), 并区分实例 / 静态 / 字面量三种 base 求法。
+	superHome superHomeCtx
+
 	// evalHome 是「当前编译位置外围的 home object 上下文」——规范意义即
 	// 外层函数的 [[HomeObject]] 是否可得。仅在**直接 eval 调用点**被读取
 	// (emitEvalMarks): 非空时把 home 上下文随 OP_EVAL_MARK 家族的指令带出,

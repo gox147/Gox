@@ -364,6 +364,9 @@ func setupIteratorGlobal(reg *object.RealmRegistry) *object.BuiltinFunction {
 // 回收"。这里的实现保持 API 兼容: WeakRef.deref() 在目标存在时返回它；
 // FinalizationRegistry 的清理回调不会自动触发 (cleanupSome 可手动触发)。
 func setupWeakRefGlobals(env *runtime.Environment, reg *object.RealmRegistry) {
+	// weakProto 在构造器闭包创建之后才装配, 故先声明捕获变量再赋值 ——
+	// 构造 WeakRef 实例时挂上默认原型, instanceof / getPrototypeOf 才成立。
+	var weakRefProto object.Value
 	weakRefFn := object.NewBuiltin("WeakRef", func(args ...object.Value) object.Value {
 		var target object.Value
 		if len(args) > 0 {
@@ -372,12 +375,24 @@ func setupWeakRefGlobals(env *runtime.Environment, reg *object.RealmRegistry) {
 		if target != nil && !object.IsObjectValue(target) {
 			return object.NewTypeError("WeakRef: target must be an object, got %s", toStr(target))
 		}
-		return object.NewWeakRef(target)
+		wr := object.NewWeakRef(target)
+		if weakRefProto != nil {
+			wr.SetProto(weakRefProto)
+			if nt := object.PendingConstructTarget(); nt != nil {
+				if ctor, ok := nt.(interface{ GetProperty(string) (object.Value, bool) }); ok {
+					if pv, found := ctor.GetProperty("prototype"); found && object.IsObjectValue(pv) {
+						wr.SetProto(pv)
+					}
+				}
+			}
+		}
+		return wr
 	})
 	// WeakRef.prototype: 实例的 deref 是虚拟属性 (object.WeakRef.GetProperty),
 	// 但 %WeakRef.prototype% 上此前没有可见的函数对象 —— WeakRef.prototype.deref
 	// === undefined (T4 r8DmKW: not-a-constructor 族)。这里补注册。
 	weakProto := object.NewObjectWithProto(realmObjProto(reg))
+	weakRefProto = weakProto
 	weakProto.SetBuiltinProperty("constructor", weakRefFn)
 	weakProto.SetBuiltinProperty("deref", object.NewBuiltinMethod("deref", func(this object.Value, args ...object.Value) object.Value {
 		wr, ok := this.(*object.WeakRef)

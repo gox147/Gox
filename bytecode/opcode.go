@@ -472,6 +472,22 @@ const (
 	// OP_DEF_PROP_DYN 栈: [obj, key, val] → [obj], 键为运行期值 (计算键)。
 	OP_DEF_PROP     Opcode = 0xF9
 	OP_DEF_PROP_DYN Opcode = 0xFA
+
+	// OP_GET_SUPER_PROP / OP_GET_SUPER_INDEX / OP_SET_SUPER_PROP /
+	// OP_SET_SUPER_INDEX: super 属性访问的 receiver 感知指令 (规范
+	// MakeSuperPropertyReference 的 base = home.[[GetPrototypeOf]]() 与
+	// receiver = this 分离)。读写走 OrdinaryGet/OrdinarySet 的 receiver 参数,
+	// 使 super.x 的 getter/setter 的 this 是当前 this, 而非 base 本身。
+	//
+	// 栈约定 (为保持「键表达式先于 base 求值」的既有顺序):
+	//   OP_GET_SUPER_PROP  (operand=名字常量): [base, receiver] → [val]
+	//   OP_GET_SUPER_INDEX:                    [key, base, receiver] → [val]
+	//   OP_SET_SUPER_PROP  (operand=名字常量): [base, receiver, val] → [val]
+	//   OP_SET_SUPER_INDEX:                    [key, base, receiver, val] → [val]
+	OP_GET_SUPER_PROP  Opcode = 0xFB
+	OP_GET_SUPER_INDEX Opcode = 0xFC
+	OP_SET_SUPER_PROP  Opcode = 0xFD
+	OP_SET_SUPER_INDEX Opcode = 0xFE
 )
 
 // InstructionSize 是每条指令的字节长度 (固定 3 字节)。
@@ -564,6 +580,10 @@ var opcodeNames = map[Opcode]string{
 	OP_GET_PROTO:          "GET_PROTO",
 	OP_DELETE_GLOBAL:      "DELETE_GLOBAL",
 	OP_ITER_CLOSE_ABRUPT: "ITER_CLOSE_ABRUPT",
+	OP_GET_SUPER_PROP:  "GET_SUPER_PROP",
+	OP_GET_SUPER_INDEX: "GET_SUPER_INDEX",
+	OP_SET_SUPER_PROP:  "SET_SUPER_PROP",
+	OP_SET_SUPER_INDEX: "SET_SUPER_INDEX",
 }
 
 // Name 返回操作码的可读名称。
