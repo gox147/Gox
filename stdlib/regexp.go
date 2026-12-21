@@ -9,6 +9,9 @@ import (
 	"github.com/14752222/Gox/runtime"
 )
 
+// 内建 @@方法原始函数对象的 identity 记录在原型对象自身的隐藏槽里
+// (object.Object.SetBuiltinSymbolOriginal), 随 Realm 一起回收。
+
 // setupRegExp 设置 RegExp 构造器。
 func setupRegExp(env *runtime.Environment, reg *object.RealmRegistry) {
 	// RegExp 作为函数/构造器
@@ -16,7 +19,10 @@ func setupRegExp(env *runtime.Environment, reg *object.RealmRegistry) {
 		pattern := ""
 		flags := ""
 		if len(args) > 0 {
-			pattern = toStr(args[0])
+			// 规范 22.2.3.1: pattern 为 undefined 时取空串, 不是 "undefined"。
+			if !isUndefinedValue(args[0]) {
+				pattern = toStr(args[0])
+			}
 		}
 		if len(args) > 1 {
 			flags = toStr(args[1])
@@ -164,7 +170,10 @@ func regExpBuiltinExec(re *object.RegExp, input string) object.Value {
 			object.SetCallbackError(cb)
 			return object.UndefinedSingleton
 		}
-		lf := toFloat(lv)
+		lf, lerr := toFloatE(lv)
+		if lerr != nil {
+			return lerr
+		}
 		// ToLength: NaN/负数归零, 超过 2^53-1 截断 (Infinity 同样截断,
 		// 避免 int(f) 对越界浮点的平台相关未定义转换)。
 		const maxSafeLen = float64(1 << 53)
@@ -184,7 +193,17 @@ func regExpBuiltinExec(re *object.RegExp, input string) object.Value {
 	}
 
 	searchStr := input[lastIndex:]
-	loc := re.FindStringSubmatchIndex(searchStr)
+	var loc []int
+	if full := re.FindStringSubmatchIndexAt(input, lastIndex); full != nil {
+		loc = make([]int, len(full))
+		for i, v := range full {
+			if v >= 0 {
+				loc[i] = v - lastIndex
+			} else {
+				loc[i] = -1
+			}
+		}
+	}
 	if loc == nil {
 		if re.Global || re.Sticky {
 			if !re.SetLastIndexStrict(0) {
@@ -419,7 +438,11 @@ func regExpSetLastIndexStrict(rx object.Value, n int) bool {
 // 则调用; 否则 rx 必须是带内部槽的 *RegExp 才能走内建 exec, 否则按规范抛
 // TypeError。
 func regExpExecGeneric(rx object.Value, input string) object.Value {
-	if exec, ok := rx.GetProperty("exec"); ok && exec != nil && object.IsCallable(exec) {
+	exec, ok := rx.GetProperty("exec")
+	if thr := callbackThrown(); thr != nil {
+		return thr
+	}
+	if ok && exec != nil && object.IsCallable(exec) {
 		if re, isRe := rx.(*object.RegExp); isRe && isBuiltinRegExpExec(exec) {
 			return regExpBuiltinExec(re, input)
 		}
@@ -521,56 +544,10 @@ func setupRegExpProto(regexpCtor object.Value) *object.Object {
 		return object.NewString("")
 	}))
 
-	// [Symbol.match](string): 用于 String.prototype.match
-	//
-	// 规范 22.2.5.6: global / sticky 时先 Set(rx,"lastIndex",0,true)
-	// (步骤 8.c), 之后每轮 RegExpExec 推进 lastIndex —— 两处写入都是
-	// **严格**的, 写不进去即抛 TypeError。此前这里用 FindAllString 一次算完,
-	// 既不读 exec 也不碰 lastIndex, 于是 8 个断言 TypeError 的用例全假阳性。
-	// (B7: @@match/@@matchAll/@@search/@@replace 是规范定义的泛化方法,
-	// receiver 只要是对象即可 —— fake 对象 {lastIndex, exec} 必须走通,
-	// 此前一刀切 regExpThis 拒掉了 22+ 条 this-val/自定义 exec 用例。)
+	// [Symbol.match](string): 用于 String.prototype.match。
+	// 完整规范步骤见 regExpSymbolMatch。
 	p.SetBuiltinProperty(object.NewSymbol("Symbol.match").Inspect(), object.NewBuiltinMethod("[Symbol.match]", func(this object.Value, args ...object.Value) object.Value {
-		if this == nil || !object.IsObjectValue(this) {
-			return object.NewTypeError("RegExp.prototype method called on incompatible receiver")
-		}
-		rx := this
-		input := ""
-		if len(args) > 0 {
-			input = toStr(args[0])
-		}
-
-		// 规范步骤 5: global = ToBoolean(Get(rx, "global")) —— 必须走属性读
-		// 而非内部槽: 用户 defineProperty 覆写 global 属性后, 单次 exec /
-		// 循环收集的分支决策跟着变 (builtin-success-g-set-lastindex 族:
-		// /b/g 覆写 global=false ⇒ 只 exec 一次, 收尾 lastIndex=e=2)。
-		gv, _ := rx.GetProperty("global")
-		global := toBool(gv)
-		if !global {
-			// 步骤 7: global 为 false ⇒ 直接 RegExpExec(rx, S)。
-			res := regExpExecGeneric(rx, input)
-			if isErrorResult(res) {
-				return res
-			}
-			return res
-		}
-
-		// 步骤 8.c
-		if !regExpSetLastIndexStrict(rx, 0) {
-			return lastIndexTypeError()
-		}
-		results, errVal := collectExecResults(rx, input)
-		if errVal != nil {
-			return errVal
-		}
-		if len(results) == 0 {
-			return object.NullSingleton
-		}
-		out := make([]object.Value, len(results))
-		for i, res := range results {
-			out[i] = object.NewString(matchStringOfResult(res))
-		}
-		return object.NewArray(out)
+		return regExpSymbolMatch(this, args)
 	}))
 
 	// [Symbol.matchAll](string): 规范 sec-regexp.prototype-%symbol.matchall%
@@ -670,6 +647,9 @@ func setupRegExpProto(regexpCtor object.Value) *object.Object {
 	// 查不到 (prop-desc 族失败)、getOwnPropertyNames 多出伪字符串键、
 	// getOwnPropertySymbols 为空。统一迁到真正的 SymbolProperties 键槽
 	// (descriptor: writable:true, enumerable:false, configurable:true)。
+	// 记录安装时的原始函数对象 (记在原型对象自身的隐藏槽里, 避免包级
+	// map[*object.Object] 让原型对象无法回收 —— memdrift 长跑内存漂移)，
+	// 供 String.prototype 派发做 identity 判断。
 	for _, e := range []struct {
 		key string
 		n   int
@@ -691,6 +671,7 @@ func setupRegExpProto(regexpCtor object.Value) *object.Object {
 		sym := object.GetGlobalSymbol(e.key)
 		p.DefineOwnSymbolProperty(sym, object.BuiltinProperty(m))
 		p.DeleteProperty(strKey)
+		p.SetBuiltinSymbolOriginal(sym, m)
 	}
 
 	// ===== 访问器属性族 (source/global/flags/...) =====
@@ -886,21 +867,84 @@ func splitAdvanceStringIndex(s string, idx int, unicode bool) int {
 	return idx + 2
 }
 
-// regExpSymbolSplit 实现规范 23.2.4.4 RegExp.prototype[@@split]。
-// regExpSymbolMatchAll 实现规范 sec-regexp.prototype-%symbol.matchall%:
-//  1. rx 必须是 Object，否则 TypeError。
-//  2. S = ToString(string)。
-//  3. C = SpeciesConstructor(rx, %RegExp%)。
-//  4. flags = ToString(Get(rx, "flags"))；matcher = Construct(C, «rx, flags»)。
-//  5. global = ToBoolean(Get(matcher, "global"))，unicode = ToBoolean(Get(matcher,"unicode"))
-//     —— 两次属性读的 getter 抛错原样传播 (species-regexp-get-global-throws 族)。
-//  6. Set(matcher, "lastIndex", 0, true)。
-//  7. 返回 %RegExp String Iterator%: global 时每轮 RegExpExec 推进；非 global
-//     时只 exec 一次即 done (现行规范已移除 "要求 g flag" 的约束，检查挪到
-//     String.prototype.matchAll；直接调 @@matchAll 允许非全局正则)。
-//
-// 与 @@split 共用 speciesConstructorOrDefault / splitSpecGet / splitSpecToString /
-// ConstructFunction 一套原语，保证属性读写的抛错语义逐条对齐。
+// regExpSymbolMatch implements RegExp.prototype[@@match].
+func regExpSymbolMatch(rx object.Value, args []object.Value) object.Value {
+	if rx == nil || !object.IsObjectValue(rx) {
+		return object.NewTypeError("RegExp.prototype method called on incompatible receiver")
+	}
+	var strArg object.Value = object.UndefinedSingleton
+	if len(args) > 0 {
+		strArg = args[0]
+	}
+	S, errv := splitSpecToString(strArg)
+	if errv != nil {
+		return errv
+	}
+	fv, errv := splitSpecGet(rx, "flags")
+	if errv != nil {
+		return errv
+	}
+	if _, errv := splitSpecToString(fv); errv != nil {
+		return errv
+	}
+	gv, errv := splitSpecGet(rx, "global")
+	if errv != nil {
+		return errv
+	}
+	if !toBool(gv) {
+		return regExpExecGeneric(rx, S)
+	}
+	uv, errv := splitSpecGet(rx, "unicode")
+	if errv != nil {
+		return errv
+	}
+	fullUnicode := toBool(uv)
+	if !regExpSetLastIndexStrict(rx, 0) {
+		return lastIndexTypeError()
+	}
+	var out []object.Value
+	for i := 0; i < len(S)+2; i++ {
+		res := regExpExecGeneric(rx, S)
+		if thr := callbackThrown(); thr != nil {
+			return thr
+		}
+		if isErrorResult(res) {
+			return res
+		}
+		if isNullishExecResult(res) {
+			if len(out) == 0 {
+				return object.NullSingleton
+			}
+			return object.NewArray(out)
+		}
+		mv, errv := splitSpecGet(res, "0")
+		if errv != nil {
+			return errv
+		}
+		ms, errv := splitSpecToString(mv)
+		if errv != nil {
+			return errv
+		}
+		out = append(out, object.NewString(ms))
+		if ms == "" {
+			lv, errv := splitSpecGet(rx, "lastIndex")
+			if errv != nil {
+				return errv
+			}
+			lf, errv := splitSpecToNumber(lv)
+			if errv != nil {
+				return errv
+			}
+			next := splitAdvanceStringIndex(S, splitSpecToLength(lf), fullUnicode)
+			if !regExpSetLastIndexStrict(rx, next) {
+				return lastIndexTypeError()
+			}
+		}
+	}
+	return object.NewArray(out)
+}
+
+// regExpSymbolMatchAll implements RegExp.prototype[@@matchAll].
 func regExpSymbolMatchAll(rx object.Value, args []object.Value, defaultCtor object.Value) object.Value {
 	if rx == nil || !object.IsObjectValue(rx) {
 		return object.NewTypeError("RegExp.prototype method called on incompatible receiver")
@@ -925,9 +969,11 @@ func regExpSymbolMatchAll(rx object.Value, args []object.Value, defaultCtor obje
 	if errv != nil {
 		return errv
 	}
-	// Construct(C, «rx, flags») —— 注意 flags 原样传入，不追加 'g'：
-	// species 构造器自行决定新正则的 flags (species-constructor.js 断言
-	// callArgs == [rx, 'u'])。
+	if C == defaultCtor {
+		if _, errv := isRegExpValue(rx); errv != nil {
+			return errv
+		}
+	}
 	matcher := object.ConstructFunction(C, rx, object.NewString(flagsStr))
 	if thr := callbackThrown(); thr != nil {
 		return thr
@@ -935,22 +981,22 @@ func regExpSymbolMatchAll(rx object.Value, args []object.Value, defaultCtor obje
 	if matcher == nil {
 		matcher = object.UndefinedSingleton
 	}
-	gv, errv := splitSpecGet(matcher, "global")
+	lv, errv := splitSpecGet(rx, "lastIndex")
 	if errv != nil {
 		return errv
 	}
-	global := toBool(gv)
-	// unicode 在现行 @@matchAll 主流程中不参与判定，但规范要求读取该属性
-	// (覆写 getter 抛错要传播)，保留这次读取以对齐可观察行为。
-	if _, errv := splitSpecGet(matcher, "unicode"); errv != nil {
+	lf, errv := splitSpecToNumber(lv)
+	if errv != nil {
 		return errv
 	}
-	if !regExpSetLastIndexStrict(matcher, 0) {
+	if !regExpSetLastIndexStrict(matcher, splitSpecToLength(lf)) {
 		if thr := callbackThrown(); thr != nil {
 			return thr
 		}
 		return lastIndexTypeError()
 	}
+	global := strings.Contains(flagsStr, "g")
+	fullUnicode := strings.ContainsAny(flagsStr, "uv")
 	var it *object.JSIterator
 	done := false
 	it = &object.JSIterator{Name: "RegExp String Iterator", NextFn: func() (object.Value, bool) {
@@ -958,6 +1004,11 @@ func regExpSymbolMatchAll(rx object.Value, args []object.Value, defaultCtor obje
 			return object.UndefinedSingleton, true
 		}
 		res := regExpExecGeneric(matcher, S)
+		if thr := callbackThrown(); thr != nil {
+			it.PendingErr = thr
+			done = true
+			return object.UndefinedSingleton, true
+		}
 		if isErrorResult(res) {
 			it.PendingErr = res
 			done = true
@@ -968,10 +1019,34 @@ func regExpSymbolMatchAll(rx object.Value, args []object.Value, defaultCtor obje
 			done = true
 			return object.UndefinedSingleton, true
 		}
-		// 非 global: exec 一次后即完成 (next-iteration.js 的第二次 next)。
 		if !global {
 			it.MarkExhausted()
 			done = true
+			return res, false
+		}
+		if matchStringOfResult(res) == "" {
+			lv, errv := splitSpecGet(matcher, "lastIndex")
+			if errv != nil {
+				it.PendingErr = errv
+				done = true
+				return object.UndefinedSingleton, true
+			}
+			lf, errv := splitSpecToNumber(lv)
+			if errv != nil {
+				it.PendingErr = errv
+				done = true
+				return object.UndefinedSingleton, true
+			}
+			next := splitAdvanceStringIndex(S, splitSpecToLength(lf), fullUnicode)
+			if !regExpSetLastIndexStrict(matcher, next) {
+				if thr := callbackThrown(); thr != nil {
+					it.PendingErr = thr
+				} else {
+					it.PendingErr = lastIndexTypeError()
+				}
+				done = true
+				return object.UndefinedSingleton, true
+			}
 		}
 		return res, false
 	}}

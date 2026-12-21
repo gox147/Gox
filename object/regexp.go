@@ -74,6 +74,35 @@ func (r *RegExp) GetProto() Value {
 	return GetRegExpProto()
 }
 
+// getProtoProperty 沿原型链查 name, 并以 r 作为 receiver 调用访问器 getter。
+// 用于 flags 这类规范上定义在 %RegExp.prototype% 的访问器: 用户覆写/重定义
+// 原型上的 flags getter 时必须命中覆写版本, 而不能被实例侧快路径截胡。
+func (r *RegExp) getProtoProperty(name string) (Value, bool) {
+	lookup := func(proto Value) (Value, bool) {
+		if proto == nil {
+			return nil, false
+		}
+		if p, ok := proto.(*Object); ok {
+			return p.getProperty(name, r)
+		}
+		if gr, ok := proto.(interface {
+			GetPropertyWithReceiver(string, Value) (Value, bool)
+		}); ok {
+			return gr.GetPropertyWithReceiver(name, r)
+		}
+		return proto.GetProperty(name)
+	}
+	if r.ProtoOverride != nil {
+		if v, ok := lookup(r.ProtoOverride); ok {
+			return v, true
+		}
+	}
+	if p := GetRegExpProto(); p != nil {
+		return lookup(p)
+	}
+	return nil, false
+}
+
 // protoChainGet 沿 ProtoOverride (若派生类原型存在) 或 RegExpProto 链查 name,
 // 供 GetProperty 的原型回退段使用。override 原型优先于内建原型。
 func (r *RegExp) protoChainGet(name string) (Value, bool) {
@@ -122,8 +151,13 @@ func (r *RegExp) GetProperty(name string) (Value, bool) {
 	case "source":
 		return NewString(r.Pattern), true
 	case "flags":
-		// 规范 sec-get-regexp.prototype.flags: 返回 d g i m s u v y 固定序,
-		// 与构造传入的原始顺序无关 (return-order.js: yusmigd → dgimsuy)。
+		// 规范里 flags 是 %RegExp.prototype% 上的泛型访问器, 实例没有自有
+		// "flags" 属性。引擎快路径若直接拼内部标志位, 会无视原型上被重定义
+		// 的 flags getter (matchAll/flags-undefined-throws 等用例)。
+		if v, ok := r.getProtoProperty("flags"); ok {
+			return v, true
+		}
+		// 回落: 原型缺失时按 sec-get-regexp.prototype.flags 顺序拼 d g i m s u v y。
 		// 与 stdlib/regexp.go 的泛型 flags getter 保持一致口径。
 		var b strings.Builder
 		if r.HasIndices {
@@ -466,6 +500,10 @@ func jsToGoRegex(pattern string, ignoreCase, multiline, dotAll, unicode, unicode
 			// 语法错误: 注入超出 Unicode 上限的码点令 RE2 必然编译失败
 			// (规格要求的 SyntaxError), 与既有 Translate 失败路径同款。
 			result = `\x{110000}`
+		} else {
+			// 类集合解析器只处理字符类内的 \p{...}; 类外裸属性转义
+			// (如 /\p{Script=Han}/v) 仍需在此翻译为 RE2 区间。
+			result = translateBarePropertyEscapes(result)
 		}
 	} else if unicode {
 		// \p{...}/\P{...} 属性转义 (rFXXbq: RegExp/property-escapes 447 例):
@@ -911,6 +949,59 @@ func propCanonicalName(s string) string {
 // '_' 与空格 (loose-matching-12: \p{gc=uppercaseletter} 必须 SyntaxError)。
 func propCanonicalValue(s string) string {
 	return strings.ToLower(s)
+}
+
+// translateBarePropertyEscapes 只翻译字符类之外的 \p{...}/\P{...} (v 模式)。
+// translateVModeClasses 已经把类集合内部的属性转义物化成 RE2 区间, 这里不能再
+// 整串跑 translatePropertyEscapes (会重写已物化区间、并误判类内量词花括号)。
+// 类深度用方括号计数; v 模式类内嵌套, 逐层加减即可正确跳过。
+func translateBarePropertyEscapes(pattern string) string {
+	var b strings.Builder
+	b.Grow(len(pattern))
+	depth := 0
+	for i := 0; i < len(pattern); {
+		c := pattern[i]
+		if c == '\\' && i+1 < len(pattern) {
+			next := pattern[i+1]
+			if depth == 0 && (next == 'p' || next == 'P') && i+2 < len(pattern) && pattern[i+2] == '{' {
+				end := strings.IndexByte(pattern[i+3:], '}')
+				if end >= 0 {
+					raw := pattern[i : i+3+end+1]
+					// RE2 原生认识的属性 (ASCII/Han/General_Category 短名等) 保留原样:
+					// v 模式 + i 下的补集大小写折叠由 RE2 原生语义处理更准确; 只有
+					// RE2 不认的 (Script=Han 带值形态/长名/4 字母别名) 才物化。
+					if _, cerr := regexp.Compile(raw); cerr == nil {
+						b.WriteString(raw)
+					} else {
+						content := pattern[i+3 : i+3+end]
+						if repl, ok := translateOnePropertyEscape(next == 'P', content, false); ok {
+							b.WriteString(repl)
+						} else {
+							b.WriteString(`\x{110000}`)
+						}
+					}
+					i += 3 + end + 1
+					continue
+				}
+			}
+			// 普通转义/双反斜杠: 原样成对拷贝, 避免把 \" 的下一字节误当类括号。
+			b.WriteByte(c)
+			b.WriteByte(next)
+			i += 2
+			continue
+		}
+		switch c {
+		case '[':
+			depth++
+		case ']':
+			if depth > 0 {
+				depth--
+			}
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
 }
 
 // translatePropertyEscapes 把 u 标志模式中的 \p{...}/\P{...} 翻译为 RE2 语法。

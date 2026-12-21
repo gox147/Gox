@@ -248,6 +248,11 @@ const (
 	// Promise reject 成 SyntaxError。与 OP_DYNAMIC_IMPORT 同栈序, 不同语义。
 	OP_IMPORT_SOURCE Opcode = 0x89
 
+	// OP_NEW_REGEXP 弹出栈顶的 flags、pattern 两个字符串常量, 构造一个全新的
+	// RegExp 实例压栈。正则字面量每次求值都必须产生新对象 (12.2.5.2
+	// CreateRegExpLiteral), 不能像普通常量一样复用同一实例。
+	OP_NEW_REGEXP Opcode = 0x8B
+
 	// OP_AWAIT 是 async generator 体内的 await 挂起点。
 	// 帧语义与 OP_YIELD 完全相同 (暂停帧, 恢复时压入传入值), 唯一区别是
 	// VM 会把 Generator.LastYieldIsAwait 置真, 让异步生成器驱动知道这是
@@ -564,6 +569,7 @@ var opcodeNames = map[Opcode]string{
 	OP_SET_METHOD_DYN:    "SET_METHOD_DYN",
 	OP_SET_GETTER_DYN_NE: "SET_GETTER_DYN_NE", OP_SET_SETTER_DYN_NE: "SET_SETTER_DYN_NE",
 	OP_IMPORT_SOURCE: "IMPORT_SOURCE",
+	OP_NEW_REGEXP:    "NEW_REGEXP",
 	OP_AWAIT:         "AWAIT",
 	OP_DESTRUCTURE:   "DESTRUCTURE", OP_SPREAD: "SPREAD",
 	OP_PACK_ARRAY: "PACK_ARRAY", OP_PACK_OBJECT: "PACK_OBJECT",

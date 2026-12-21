@@ -208,6 +208,40 @@ func (r *RegExp) FindStringIndex(s string) []int {
 	return locs[0]
 }
 
+// FindStringSubmatchIndexAt 在完整字符串 s 上从 byte 偏移 startByte 起查找
+// 首个匹配, 返回**相对 s 的完整串** byte 偏移 loc 数组。
+// 与 `FindStringSubmatchIndex(s[startByte:])` 的区别: 降级引擎仍能看到匹配点
+// 之前的上下文 —— lookbehind / \b / ^ 等依赖前文的断言不会因切片而失效。
+func (r *RegExp) FindStringSubmatchIndexAt(s string, startByte int) []int {
+	if !r.hasFallbackEngine() {
+		if startByte < 0 || startByte > len(s) {
+			return nil
+		}
+		loc := r.Regexp.FindStringSubmatchIndex(s[startByte:])
+		if loc == nil {
+			return nil
+		}
+		for i := range loc {
+			if loc[i] >= 0 {
+				loc[i] += startByte
+			}
+		}
+		return loc
+	}
+	if startByte < 0 {
+		startByte = 0
+	}
+	if startByte > len(s) {
+		return nil
+	}
+	pos := runeIdxOf(s, startByte)
+	m, err := r.Regexp2.FindStringMatchStartingAt(s, pos)
+	if err != nil || m == nil {
+		return nil
+	}
+	return matchLocs(s, m)
+}
+
 func (r *RegExp) FindStringSubmatchIndex(s string) []int {
 	if !r.hasFallbackEngine() {
 		return r.Regexp.FindStringSubmatchIndex(s)

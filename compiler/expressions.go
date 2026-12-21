@@ -46,13 +46,17 @@ func (c *Compiler) compileExpression(expr ast.Expression) error {
 		c.emitter.EmitNoOperand(bytecode.OP_UNDEFINED)
 		return nil
 	case *ast.RegexLiteral:
-		// 将正则字面量编译为常量 (RegExp 对象)
-		re, err := object.NewRegExp(node.Pattern, node.Flags)
-		if err != nil {
+		// 正则字面量每次求值都要新建 RegExp 对象 (12.2.5.2 CreateRegExpLiteral):
+		// 不能落进常量池复用同一实例, 否则 `function f(){return /a/g}; f()===f()`
+		// 为 true, 且实例上 defineProperty / lastIndex 状态会跨求值串染。
+		if _, err := object.NewRegExp(node.Pattern, node.Flags); err != nil {
 			return err
 		}
-		idx := c.constants.AddConstant(re)
-		c.emitter.Emit(bytecode.OP_CONST, idx)
+		pIdx := c.constants.AddConstant(object.NewString(node.Pattern))
+		fIdx := c.constants.AddConstant(object.NewString(node.Flags))
+		c.emitter.Emit(bytecode.OP_CONST, pIdx)
+		c.emitter.Emit(bytecode.OP_CONST, fIdx)
+		c.emitter.EmitNoOperand(bytecode.OP_NEW_REGEXP)
 		return nil
 	case *ast.Identifier:
 		return c.compileIdentifier(node)

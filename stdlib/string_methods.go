@@ -254,19 +254,18 @@ func getMethodViaSymbol(obj object.Value, sym *object.Symbol) (object.Value, obj
 	return m, nil
 }
 
-// builtinProtoMethod 取内建原型上注册的 sym 方法（identity 比较，用于
-// 区分"用户覆盖"与"引擎自带"）。用户在自己的对象上挂 @@replace 派发进去，
-// 而普通 RegExp 实例沿链查到的还是内建方法 —— 后者跳过派发、走字符串侧
-// 快路径，避免行为回归。
+// builtinProtoMethod 取内建原型上**原始**注册的 sym 方法（identity 比较，
+// 用于区分"用户覆盖"与"引擎自带"）。必须与安装时记录的原始函数对象比，
+// 不能与原型上的实时属性比 —— 后者在用户覆写后会恒等，导致派发被跳过
+// （String.prototype.match/search/matchAll 覆写 RegExp.prototype[@@*] 的
+// invoke-builtin-* / regexp-prototype-*-invocation 族）。
+// 用户在自己的对象上挂 @@method 仍会派发进去。
 func builtinProtoMethod(proto *object.Object, sym *object.Symbol) object.Value {
 	if proto == nil || sym == nil {
 		return nil
 	}
-	if desc, ok := proto.GetSymbolPropertyDescriptor(sym); ok && desc.Value != nil {
-		return desc.Value
-	}
-	if v, ok := proto.GetProperty(object.ToString(sym)); ok {
-		return v
+	if m := proto.BuiltinSymbolOriginal(sym); m != nil {
+		return m
 	}
 	return nil
 }
@@ -1270,7 +1269,7 @@ func setupStringProto() *object.Object {
 	}))
 
 	// match(regexp): 匹配正则表达式，无匹配返回 null
-	p.SetBuiltinProperty("match", object.NewBuiltinMethod("match", func(this object.Value, args ...object.Value) object.Value {
+	matchFn := object.NewBuiltinMethod("match", func(this object.Value, args ...object.Value) object.Value {
 		// 规范步骤 1: RequireObjectCoercible(this) 必须先于派发（this=undefined
 		// 时即便 regexp 带 @@match 也要 TypeError）。
 		if !requireObjectCoercible(this) {
@@ -1287,91 +1286,133 @@ func setupStringProto() *object.Object {
 		if errv != nil {
 			return errv
 		}
-		if len(args) == 0 {
-			return object.NullSingleton
-		}
-		re, errVal := toRegExpArg(args[0], "")
-		if errVal != nil {
-			return errVal
-		}
-		if re.Global {
-			matches := re.FindAllString(s.Value, -1)
-			if matches == nil {
-				return object.NullSingleton
+		var re *object.RegExp
+		var errVal object.Value
+		if len(args) == 0 || isUndefinedValue(args[0]) {
+			nre, err := object.NewRegExp("", "")
+			if err != nil {
+				return object.NewErrorWithName("SyntaxError", err.Error())
 			}
-			result := make([]object.Value, len(matches))
-			for i, m := range matches {
-				result[i] = object.NewString(m)
+			re = nre
+		} else {
+			re, errVal = toRegExpArg(args[0], "")
+			if errVal != nil {
+				return errVal
 			}
-			return object.NewArray(result)
 		}
+		matcher, errv := getMethodViaSymbol(re, object.GetGlobalSymbol("Symbol.match"))
+		if errv != nil {
+			return errv
+		}
+		if matcher == nil {
+			return object.NewTypeError("RegExp.prototype[Symbol.match] is not a function")
+		}
+		r := object.CallFunction(matcher, re, object.NewString(s.Value))
+		if thr := callbackThrown(); thr != nil {
+			return thr
+		}
+		if r == nil {
+			r = object.UndefinedSingleton
+		}
+		return r
+	})
+	matchFn.SetFunctionLength(1)
+	p.SetBuiltinProperty("match", matchFn)
 
-		// 非 global：规范步骤 7 直接返回 RegExpExec(rx, S) 的结果数组
-		// （未参与捕获组是 undefined 而非 ""；groups 属性由 exec 统一构建）。
-		// 此前这里用 FindStringSubmatchIndex 手工拼装，空捕获串、缺
-		// groups 通道与 exec 内建不一致。
-		return regExpExec(re, s.Value)
-	}))
-
-	// matchAll(regexp): 返回所有匹配（规范为 %RegExp String Iterator%，
-	// 数组快路径已改为真迭代器，见下方 NextFn）
-	p.SetBuiltinProperty("matchAll", object.NewBuiltinMethod("matchAll", func(this object.Value, args ...object.Value) object.Value {
+	// matchAll(regexp)
+	matchAllFn := object.NewBuiltinMethod("matchAll", func(this object.Value, args ...object.Value) object.Value {
 		if !requireObjectCoercible(this) {
 			return thisTypeError("String", "matchAll", this)
 		}
-		// 规范步骤 2: regexp 非 undefined/null 时先走 @@matchAll 派发。
-		if r, done, errv := dispatchSymbolMethod(object.GetGlobalSymbol("Symbol.matchAll"), object.RegExpProto.(*object.Object), this, args, this); done || errv != nil {
-			if errv != nil {
-				return errv
-			}
-			return r
+		var rxArg object.Value = object.UndefinedSingleton
+		if len(args) > 0 {
+			rxArg = args[0]
 		}
 		s, errv := thisStringCoerced(this, p, "matchAll")
 		if errv != nil {
 			return errv
 		}
-		if len(args) == 0 {
-			return object.NewArray([]object.Value{})
-		}
-		// 规范: 非全局正则应抛 TypeError
-		re, errVal := toRegExpArg(args[0], "g")
-		if errVal != nil {
-			return errVal
-		}
-		if !re.Global {
-			return object.NewErrorWithName("TypeError",
-				"String.prototype.matchAll called with a non-global RegExp argument")
-		}
-		// 规范: matchAll 返回 %RegExp String Iterator%（不是数组）。
-		// 逐轮 exec（与 @@replace 同一条 regExpExec 管线），空匹配按
-		// AdvanceStringIndex 推进 lastIndex 防死循环。
-		if !re.SetLastIndexStrict(0) {
-			return lastIndexTypeError()
-		}
-		var it *object.JSIterator
-		it = &object.JSIterator{Name: "RegExp String Iterator", NextFn: func() (object.Value, bool) {
-			res := regExpExec(re, s.Value)
-			if isErrorResult(res) {
-				it.PendingErr = res
-				return object.UndefinedSingleton, true
+		if object.IsObjectValue(rxArg) {
+			isRe, errv := isRegExpValue(rxArg)
+			if errv != nil {
+				return errv
 			}
-			if isNullishExecResult(res) {
-				it.MarkExhausted()
-				return object.UndefinedSingleton, true
-			}
-			if matchStringOfResult(res) == "" {
-				if !re.SetLastIndexStrict(re.LastIndex + 1) {
-					it.PendingErr = lastIndexTypeError()
-					return object.UndefinedSingleton, true
+			if isRe {
+				fv, errv := splitSpecGet(rxArg, "flags")
+				if errv != nil {
+					return errv
+				}
+				if isUndefinedValue(fv) || isNullValue(fv) {
+					return object.NewTypeError("flags is undefined or null")
+				}
+				fs, errv := splitSpecToString(fv)
+				if errv != nil {
+					return errv
+				}
+				if !strings.Contains(fs, "g") {
+					return object.NewTypeError("String.prototype.matchAll called with a non-global RegExp argument")
 				}
 			}
-			return res, false
-		}}
-		return it
-	}))
+			matcher, errv := getMethodViaSymbol(rxArg, object.GetGlobalSymbol("Symbol.matchAll"))
+			if errv != nil {
+				return errv
+			}
+			if matcher != nil {
+				r := object.CallFunction(matcher, rxArg, object.NewString(s.Value))
+				if thr := callbackThrown(); thr != nil {
+					return thr
+				}
+				if r == nil {
+					r = object.UndefinedSingleton
+				}
+				return r
+			}
+		}
+		var re *object.RegExp
+		if orig, ok := rxArg.(*object.RegExp); ok {
+			fl := orig.Flags
+			if !strings.Contains(fl, "g") {
+				fl += "g"
+			}
+			nre, err := object.NewRegExp(orig.Pattern, fl)
+			if err != nil {
+				return object.NewErrorWithName("SyntaxError", err.Error())
+			}
+			re = nre
+		} else if isUndefinedValue(rxArg) {
+			nre, err := object.NewRegExp("", "g")
+			if err != nil {
+				return object.NewErrorWithName("SyntaxError", err.Error())
+			}
+			re = nre
+		} else {
+			var errVal object.Value
+			re, errVal = toRegExpArg(rxArg, "g")
+			if errVal != nil {
+				return errVal
+			}
+		}
+		matcher, errv := getMethodViaSymbol(re, object.GetGlobalSymbol("Symbol.matchAll"))
+		if errv != nil {
+			return errv
+		}
+		if matcher == nil {
+			return object.NewTypeError("RegExp.prototype[Symbol.matchAll] is not a function")
+		}
+		r := object.CallFunction(matcher, re, object.NewString(s.Value))
+		if thr := callbackThrown(); thr != nil {
+			return thr
+		}
+		if r == nil {
+			r = object.UndefinedSingleton
+		}
+		return r
+	})
+	matchAllFn.SetFunctionLength(1)
+	p.SetBuiltinProperty("matchAll", matchAllFn)
 
 	// search(regexp): 返回第一个匹配的码元索引，未找到返回 -1
-	p.SetBuiltinProperty("search", object.NewBuiltinMethod("search", func(this object.Value, args ...object.Value) object.Value {
+	searchFn := object.NewBuiltinMethod("search", func(this object.Value, args ...object.Value) object.Value {
 		if !requireObjectCoercible(this) {
 			return thisTypeError("String", "search", this)
 		}
@@ -1386,20 +1427,38 @@ func setupStringProto() *object.Object {
 		if errv != nil {
 			return errv
 		}
-		if len(args) == 0 {
-			return object.NewNumber(-1)
+		var re *object.RegExp
+		var errVal object.Value
+		if len(args) == 0 || isUndefinedValue(args[0]) {
+			nre, err := object.NewRegExp("", "")
+			if err != nil {
+				return object.NewErrorWithName("SyntaxError", err.Error())
+			}
+			re = nre
+		} else {
+			re, errVal = toRegExpArg(args[0], "")
+			if errVal != nil {
+				return errVal
+			}
 		}
-		re, errVal := toRegExpArg(args[0], "")
-		if errVal != nil {
-			return errVal
+		matcher, errv := getMethodViaSymbol(re, object.GetGlobalSymbol("Symbol.search"))
+		if errv != nil {
+			return errv
 		}
-		loc := re.FindStringIndex(s.Value)
-		if loc == nil {
-			return object.NewNumber(-1)
+		if matcher == nil {
+			return object.NewTypeError("RegExp.prototype[Symbol.search] is not a function")
 		}
-		// 字节偏移换算为 UTF-16 码元索引
-		return object.NewNumber(float64(object.UTF16Len(s.Value[:loc[0]])))
-	}))
+		r := object.CallFunction(matcher, re, object.NewString(s.Value))
+		if thr := callbackThrown(); thr != nil {
+			return thr
+		}
+		if r == nil {
+			r = object.UndefinedSingleton
+		}
+		return r
+	})
+	searchFn.SetFunctionLength(1)
+	p.SetBuiltinProperty("search", searchFn)
 
 	return p
 }

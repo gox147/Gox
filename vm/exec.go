@@ -225,6 +225,27 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 		// ===== 常量加载 =====
 		case bytecode.OP_CONST:
 			vm.stack.Push(frame.Constants.Get(operand))
+		case bytecode.OP_NEW_REGEXP:
+			// 栈: [pattern, flags] → [全新 RegExp]
+			flagsV := vm.stack.Pop()
+			patternV := vm.stack.Pop()
+			pattern, _ := patternV.(*object.String)
+			flags, _ := flagsV.(*object.String)
+			patStr, flgStr := "", ""
+			if pattern != nil {
+				patStr = pattern.Value
+			}
+			if flags != nil {
+				flgStr = flags.Value
+			}
+			re, rerr := object.NewRegExp(patStr, flgStr)
+			if rerr != nil {
+				if err := vm.throwNamedError("SyntaxError", "%s", rerr.Error()); err != nil {
+					return err
+				}
+				break
+			}
+			vm.stack.Push(re)
 		case bytecode.OP_NULL:
 			vm.stack.Push(object.NullSingleton)
 		case bytecode.OP_UNDEFINED:

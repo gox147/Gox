@@ -106,6 +106,30 @@ type Object struct {
 	// (ECMA-262 10.4.6): 自带 exotic 内部方法 (动态查询导出、排序键、恒不可
 	// 扩展/原型为 null、[[Set]] 恒 false、未初始化绑定抛 ReferenceError)。
 	Namespace NamespaceProvider
+	// builtinSymbolOriginals 记录原型安装的"原始内建 @@方法" (用户覆写后
+	// 仍能凭 identity 区分引擎自带与覆盖版本)。挂在对象自身上, 随对象一起
+	// 回收 —— 不能用全局 map[*Object] 做注册表, 否则每个新建 Realm 的原型
+	// 都会被全局表永久引用, 造成长跑内存漂移 (tools/memdrift)。
+	builtinSymbolOriginals map[uint64]Value
+}
+
+// SetBuiltinSymbolOriginal 登记内建原型安装的原始 @@方法函数对象。
+func (o *Object) SetBuiltinSymbolOriginal(sym *Symbol, v Value) {
+	if o == nil || sym == nil {
+		return
+	}
+	if o.builtinSymbolOriginals == nil {
+		o.builtinSymbolOriginals = make(map[uint64]Value)
+	}
+	o.builtinSymbolOriginals[sym.ID] = v
+}
+
+// BuiltinSymbolOriginal 取登记的原始 @@方法 (未登记返回 nil)。
+func (o *Object) BuiltinSymbolOriginal(sym *Symbol) Value {
+	if o == nil || sym == nil || o.builtinSymbolOriginals == nil {
+		return nil
+	}
+	return o.builtinSymbolOriginals[sym.ID]
 }
 
 func (o *Object) Type() ObjectType { return OBJECT_OBJ }
