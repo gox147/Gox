@@ -125,15 +125,18 @@ func (vm *VM) callerEvalContext() (object.Value, bool) {
 	}
 	if frame.This != nil {
 		strict := frame.Closure != nil && frame.Closure.Fn != nil && frame.Closure.Fn.IsStrict
+		if frame.Closure == nil && vm.mainStrict {
+			strict = true
+		}
 		return frame.This, strict
 	}
 	if frame.Closure == nil {
-		// 主帧: script 顶层 this = globalThis (非严格); module 顶层 = undefined
-		// (模块恒严格)。
+		// 主帧: script 顶层 this = globalThis (严格性按 MainStrict);
+		// module 顶层 = undefined (模块恒严格)。
 		if vm.moduleMode {
 			return object.UndefinedSingleton, true
 		}
-		return vm.globalThisValue(), false
+		return vm.globalThisValue(), vm.mainStrict
 	}
 	strict := frame.Closure.Fn != nil && frame.Closure.Fn.IsStrict
 	if frame.Closure.This != nil {

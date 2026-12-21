@@ -232,6 +232,19 @@ let i = 0, j = 100;
 for (let k = 0; k < 3; k++) { j = i++; }
 console.log("j=" + j + " i=" + i);
 `},
+	// ⑱ 存储后紧跟另一条存储指令再接 POP: `o.p = (x += 1)` 的字节码是
+	// DUP; STORE_GLOBAL(x); SET_INDEX; POP。配对判定必须落在"本条存储之后
+	// 的 POP"上, 不能把下一条存储及其 POP 当成自己的配对被吞掉 (否则
+	// SET_INDEX 整条被跳过, 赋值静默丢失且空基不抛 TypeError)。
+	{"store-followed-by-store-pop", `
+var o = { p: 0 }, a = [9, 9], x = 1, i = 1;
+var msg = "";
+try { o.p = x += 1; msg += JSON.stringify(o) + x; } catch (e) { msg += "E1:" + e.constructor.name; }
+try { a[i] = x -= 1; msg += JSON.stringify(a) + x; } catch (e) { msg += "E2:" + e.constructor.name; }
+var nullBase = null;
+try { nullBase.p = x += 1; msg += "NO_THROW"; } catch (e) { msg += "E3:" + e.constructor.name; }
+console.log(msg);
+`},
 }
 
 // TestSuperInsnSemanticsParity 是本批的验收闸门: 逐条语料, 开/关旋钮的

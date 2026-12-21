@@ -324,16 +324,23 @@ func (g *GlobalObject) GetProperty(name string) (Value, bool) {
 }
 
 func (g *GlobalObject) SetProperty(name string, val Value) {
+	g.SetPropertyResult(name, val)
+}
+
+// SetPropertyResult 与 SetProperty 语义相同, 返回 [[Set]] 是否成功。
+// false (不可写数据属性 / 无 setter 访问器) 时严格模式 VM 抛 TypeError。
+func (g *GlobalObject) SetPropertyResult(name string, val Value) bool {
 	// 已存在的全局绑定遵循其描述符: 访问器调用 setter；不可写数据属性静默失败。
 	if d, ok := g.OwnDescriptor(name); ok {
 		if acc, isAcc := d.Value.(*Accessor); isAcc {
 			if acc.Setter != nil && IsCallable(acc.Setter) {
 				CallFunction(acc.Setter, g, val)
+				return true
 			}
-			return
+			return false
 		}
 		if !d.Writable {
-			return
+			return false
 		}
 	}
 	if err := g.Env.Set(name, val); err != nil {
@@ -342,10 +349,11 @@ func (g *GlobalObject) SetProperty(name string, val Value) {
 			DeclareImplicit(string, Value)
 		}); ok {
 			imp.DeclareImplicit(name, val)
-			return
+			return true
 		}
 		g.Env.Declare(name, val, false)
 	}
+	return true
 }
 
 // bindingProvider 取全局环境的绑定枚举能力。

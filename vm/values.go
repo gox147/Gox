@@ -108,10 +108,29 @@ func (vm *VM) inOperator(obj, key object.Value) object.Value {
 // 主帧 script 恒非严格)。供 delete/赋值的严格失败 TypeError 判据使用。
 func (vm *VM) currentFrameIsStrict() bool {
 	frame := vm.currentFrame()
-	if frame == nil || frame.Closure == nil || frame.Closure.Fn == nil {
+	if frame == nil {
+		return false
+	}
+	if frame.Closure == nil {
+		// 主帧 (script/module 顶层): 无 Closure, 严格性由编译期 MainStrict 盖章。
+		return vm.mainStrict
+	}
+	if frame.Closure.Fn == nil {
 		return false
 	}
 	return frame.Closure.Fn.IsStrict
+}
+
+// isPrimitiveBaseForSet 报告 obj 是否是原始值基 (String/Number/Boolean/
+// Symbol/BigInt)。对原始值的属性赋值只作用于临时 ToObject 包装, 规范
+// [[Set]] 恒 false ⇒ 严格模式抛 TypeError (see setIndex / OP_SET_PROP
+// 的严格检查)。null/undefined 另有 unconditional TypeError 路径。
+func isPrimitiveBaseForSet(v object.Value) bool {
+	switch v.(type) {
+	case *object.String, *object.Number, *object.Boolean, *object.Symbol, *object.BigInt:
+		return true
+	}
+	return false
 }
 
 // instanceOf 实现 `obj instanceof Constructor` 语义。
@@ -783,6 +802,12 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 	// target-member-computed-reference.js)。复合赋值等已在编译期转过一次,
 	// 这里是幂等的。
 	index = vm.normalizeIndexKey(index)
+	// 原始值基的属性写入: 规范 ToObject 只产生临时包装, [[Set]] 恒 false;
+	// 严格模式按 PutValue step 6.b 抛 TypeError。
+	if isPrimitiveBaseForSet(obj) && vm.currentFrameIsStrict() {
+		return vm.throwNamedOrHandled("TypeError",
+			"Cannot create property '%s' on %s", toJSString(index), obj.Inspect())
+	}
 	switch o := obj.(type) {
 	case *object.Array:
 		// Symbol 键: 数组此前没有符号键槽, arr[Symbol.iterator] = fn 被静默
@@ -796,8 +821,16 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 		// SetProperty 的描述符语义 (访问器调 setter / 不可写静默失败)。
 		// PropDescs 为空时走下方快速路径, 行为与此前完全一致。
 		if len(o.PropDescs) > 0 {
-			o.SetProperty(toJSString(index), val)
-			return vm.checkCallbackErr()
+			name := toJSString(index)
+			okSet := o.SetPropertyResult(name, val)
+			if err := vm.checkCallbackErr(); err != nil {
+				return err
+			}
+			if !okSet && vm.currentFrameIsStrict() {
+				return vm.throwNamedOrHandled("TypeError",
+					"Cannot assign to read only property '%s' of object", name)
+			}
+			return nil
 		}
 		// "length" 写入: 规范 15.4.5.1 ArraySetLength —— ToUint32(newLen) ≠
 		// ToNumber(newLen) (负数/非整数/≥2^32/NaN/Infinity) → RangeError;
@@ -827,10 +860,20 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 				if iv >= object.MaxDenseArrayElements {
 					// 合法数组索引但超出密实表示上限 (无稀疏数组): 如实报
 					// RangeError 快失败, 而不是物化亿级元素挂死。
-					return vm.throwNamedError("RangeError",
+					return vm.throwNamedOrHandled("RangeError",
 						"array index exceeds implementation limit")
 				}
 				idx := int(iv)
+				// 越界新增索引等价于新增自有属性: [[Extensible]] 为 false
+				// 时 [[Set]] 失败 → 严格模式 TypeError (OrdinarySet 1.d)。
+				if idx >= len(o.Elements) && !o.IsExtensible() {
+					if vm.currentFrameIsStrict() {
+						return vm.throwNamedOrHandled("TypeError",
+							"Cannot assign to read only property '%d' of object",
+							idx)
+					}
+					return nil
+				}
 				// 跳位写 (arr[5]=1) 产生的空缺是洞 (nil), 不是 undefined 元素
 				for len(o.Elements) <= idx {
 					o.Elements = append(o.Elements, nil)
@@ -840,18 +883,41 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 			}
 			// 非数组索引数字键: 按规范字符串键 (NumberToString 规范化,
 			// o[1.5] === o["1.5"]) 走普通属性
-			o.SetProperty(object.NumberToString(iv), val)
-			return vm.checkCallbackErr()
+			name := object.NumberToString(iv)
+			okSet := o.SetPropertyResult(name, val)
+			if err := vm.checkCallbackErr(); err != nil {
+				return err
+			}
+			if !okSet && vm.currentFrameIsStrict() {
+				return vm.throwNamedOrHandled("TypeError",
+					"Cannot assign to read only property '%s' of object", name)
+			}
+			return nil
 		}
 		// 非数字索引 (如 arr.foo = 1) 走通用属性设置
 		if s, ok := index.(*object.String); ok {
-			o.SetProperty(s.Value, val)
-			return vm.checkCallbackErr()
+			okSet := o.SetPropertyResult(s.Value, val)
+			if err := vm.checkCallbackErr(); err != nil {
+				return err
+			}
+			if !okSet && vm.currentFrameIsStrict() {
+				return vm.throwNamedOrHandled("TypeError",
+					"Cannot assign to read only property '%s' of object", s.Value)
+			}
+			return nil
 		}
 		// 其余原始键 (Boolean 等, normalizeIndexKey 已保证是原语):
 		// ToPropertyKey 落普通属性 (x[true] === x["true"], S15.4.5.1_A2.1_T1)
-		o.SetProperty(toJSString(index), val)
-		return vm.checkCallbackErr()
+		name := toJSString(index)
+		okSet := o.SetPropertyResult(name, val)
+		if err := vm.checkCallbackErr(); err != nil {
+			return err
+		}
+		if !okSet && vm.currentFrameIsStrict() {
+			return vm.throwNamedOrHandled("TypeError",
+				"Cannot assign to read only property '%s' of object", name)
+		}
+		return nil
 	case *object.TypedArray:
 		if sym, ok := index.(*object.Symbol); ok {
 			o.SetSymbolProperty(sym, val)
@@ -877,7 +943,7 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 			}
 			if !okSet {
 				if vm.currentFrameIsStrict() {
-					return vm.throwNamedError("TypeError",
+					return vm.throwNamedOrHandled("TypeError",
 						"Cannot assign to read only property '%s' of object", s.Value)
 				}
 				return nil
@@ -912,8 +978,13 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 		} else {
 			name = toJSString(index)
 		}
-		if err := vm.setPropProtoAware(o, name, val); err != nil {
+		okSet, err := vm.setPropProtoAware(o, name, val)
+		if err != nil {
 			return err
+		}
+		if !okSet && vm.currentFrameIsStrict() {
+			return vm.throwNamedOrHandled("TypeError",
+				"Cannot assign to read only property '%s' of object", name)
 		}
 		// setter 的回调桥错误由调用方 (OP_SET_INDEX 之后的 checkCallbackErr
 		// + rethrowBridgeError) 消费 —— 这里提前 return 会绕过 try/catch 桥,
@@ -931,9 +1002,37 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 			return nil
 		}
 		name := toJSString(index)
-		o.SetProperty(name, val)
+		okSet := true
+		switch fn := o.(type) {
+		case *object.Closure:
+			okSet = fn.SetPropertyResult(name, val)
+		case *object.BuiltinFunction:
+			okSet = fn.SetPropertyResult(name, val)
+		default:
+			fn.SetProperty(name, val)
+		}
+		if !okSet && vm.currentFrameIsStrict() {
+			return vm.throwNamedOrHandled("TypeError",
+				"Cannot assign to read only property '%s' of object", name)
+		}
 		// 函数对象的计算键赋值: 与 OP_SET_PROP 一致地转可枚举。
-		vm.markAssignmentEnumerable(o, name, val, inStaticInit)
+		if okSet {
+			vm.markAssignmentEnumerable(o, name, val, inStaticInit)
+		}
+	case *object.GlobalObject:
+		if _, isSym := index.(*object.Symbol); isSym {
+			return nil
+		}
+		name := toJSString(index)
+		okSet := o.SetPropertyResult(name, val)
+		if err := vm.checkCallbackErr(); err != nil {
+			return err
+		}
+		if !okSet && vm.currentFrameIsStrict() {
+			return vm.throwNamedOrHandled("TypeError",
+				"Cannot assign to read only property '%s' of object", name)
+		}
+		return nil
 	default:
 		// 其余类型 (Error/RegExp/Promise/Date/Map/Set/DataView/Generator
 		// /Temporal 等) 的键赋值统一走 Value 接口。基础类型

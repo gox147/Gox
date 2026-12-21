@@ -293,21 +293,28 @@ func writesFunctionSlot(val Value) bool {
 }
 
 func (c *Closure) SetProperty(name string, val Value) {
+	c.SetPropertyResult(name, val)
+}
+
+// SetPropertyResult 与 SetProperty 语义相同, 返回 [[Set]] 是否成功。
+// false 时严格模式 VM 按 6.2.3.2 PutValue step 6.b 抛 TypeError。
+func (c *Closure) SetPropertyResult(name string, val Value) bool {
 	// 显式定义过的描述符优先: 访问器调用 setter (this = 闭包本身);
 	// 不可写数据属性静默失败 (与 GetProperty 的 PropDescs 分支对称)。
 	if d, ok := c.PropDescs[name]; ok {
 		if acc, isAcc := d.Value.(*Accessor); isAcc {
 			if acc.Setter != nil && IsCallable(acc.Setter) {
 				CallFunction(acc.Setter, c, val)
+				return true
 			}
-			return
+			return false
 		}
 		if !d.Writable {
-			return
+			return false
 		}
 		d.Value = val
 		c.PropDescs[name] = d
-		return
+		return true
 	}
 	// 规范: 函数对象的 length / name 是 { [[Writable]]: false } 自有属性
 	// (SetFunctionName / 内建函数定义)。普通赋值在非严格模式静默失败。
@@ -321,11 +328,11 @@ func (c *Closure) SetProperty(name string, val Value) {
 	// 一个函数/访问器 —— 这种"值是函数/访问器"的写入放行 (test262
 	// *-init-fn-name-class 系列), 字符串/数字等普通赋值拒绝。
 	if (name == "length" || name == "name") && !writesFunctionSlot(val) {
-		return
+		return false
 	}
 	if name == "prototype" {
 		c.Proto = val
-		return
+		return true
 	}
 	// 已有访问器且写入的不是新访问器: 调用 setter (this = 类本身)
 	if c.Props != nil {
@@ -334,8 +341,9 @@ func (c *Closure) SetProperty(name string, val Value) {
 				if _, valIsAcc := val.(*Accessor); !valIsAcc {
 					if acc.Setter != nil && IsCallable(acc.Setter) {
 						CallFunction(acc.Setter, c, val)
+						return true
 					}
-					return
+					return false
 				}
 			}
 		}
@@ -348,16 +356,18 @@ func (c *Closure) SetProperty(name string, val Value) {
 			if acc := funcProtoAccessorSetter(c, name); acc != nil {
 				if acc.Setter != nil && IsCallable(acc.Setter) {
 					CallFunction(acc.Setter, c, val)
+					return true
 				}
-				return
+				return false
 			}
 		}
 	} else if !skipProtoSetter {
 		if acc := funcProtoAccessorSetter(c, name); acc != nil {
 			if acc.Setter != nil && IsCallable(acc.Setter) {
 				CallFunction(acc.Setter, c, val)
+				return true
 			}
-			return
+			return false
 		}
 	}
 	if c.Props == nil {
@@ -370,6 +380,7 @@ func (c *Closure) SetProperty(name string, val Value) {
 	// 期间用 SetProperty 注册的内建静态成员 (String.fromCharCode 等) 天然
 	// 不可枚举, 无需逐点迁移。
 	c.SetNonEnumerableProperty(name)
+	return true
 }
 
 // MarkEnumerable 把函数对象上的自有属性标记为可枚举 (用户赋值 / class 静态
@@ -551,6 +562,12 @@ func (b *BuiltinFunction) GetProperty(name string) (Value, bool) {
 }
 
 func (b *BuiltinFunction) SetProperty(name string, val Value) {
+	b.SetPropertyResult(name, val)
+}
+
+// SetPropertyResult 与 SetProperty 语义相同, 返回 [[Set]] 是否成功。
+// false 时严格模式 VM 按 6.2.3.2 PutValue step 6.b 抛 TypeError。
+func (b *BuiltinFunction) SetPropertyResult(name string, val Value) bool {
 	// 显式定义过的描述符优先 (与 GetProperty / OwnDescriptor 的优先级对称):
 	// 访问器调用 setter; 不可写则静默失败, 可写则只改值。
 	if d, ok := b.PropDescs[name]; ok {
@@ -558,22 +575,24 @@ func (b *BuiltinFunction) SetProperty(name string, val Value) {
 			if acc := funcProtoAccessorSetter(b, name); acc != nil {
 				if acc.Setter != nil && IsCallable(acc.Setter) {
 					CallFunction(acc.Setter, b, val)
+					return true
 				}
-				return
+				return false
 			}
 		} else {
 			if acc, isAcc := d.Value.(*Accessor); isAcc {
 				if acc.Setter != nil && IsCallable(acc.Setter) {
 					CallFunction(acc.Setter, b, val)
+					return true
 				}
-				return
+				return false
 			}
 			if !d.Writable {
-				return
+				return false
 			}
 			d.Value = val
 			b.PropDescs[name] = d
-			return
+			return true
 		}
 	}
 	// 规范: length / name 是 { [[Writable]]: false } 自有属性。Gox 里内建名
@@ -582,24 +601,25 @@ func (b *BuiltinFunction) SetProperty(name string, val Value) {
 	// 需要改内建 length 请用 DefineOwn (显式写 PropDescs)。
 	switch name {
 	case "length", "name":
-		return
+		return false
 	}
 	// 无自有数据属性: 沿 [[Prototype]] 链找访问器 setter (如 Function.prototype
 	// 上的毒化 caller/arguments 访问器 —— 赋值须抛 TypeError)。
 	if acc := funcProtoAccessorSetter(b, name); acc != nil {
 		if acc.Setter != nil && IsCallable(acc.Setter) {
 			CallFunction(acc.Setter, b, val)
+			return true
 		}
-		return
+		return false
 	}
 	if b.Properties != nil {
 		if _, exists := b.Properties[name]; exists {
 			b.Properties[name] = val
-			return
+			return true
 		}
 	}
 	if b.NonExtensible {
-		return
+		return false
 	}
 	if b.Properties == nil {
 		b.Properties = make(map[string]Value)
@@ -611,6 +631,7 @@ func (b *BuiltinFunction) SetProperty(name string, val Value) {
 		b.NonEnumProps = make(map[string]bool)
 	}
 	b.NonEnumProps[name] = true
+	return true
 }
 
 // MarkEnumerable 把内建函数对象上的自有属性标记为可枚举 (用户赋值)。

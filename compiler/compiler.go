@@ -34,6 +34,13 @@ type Compiler struct {
 	// FunctionMetadata.IsStrict 盖章。
 	strict bool
 
+	// mainStrict 记录**主单元** (script/module 顶层) 的严格性 —— 由 Compile
+	// 入口按 program.Strict||moduleMode 一次盖章, 不随嵌套函数编译恢复。
+	// vm 用它给主帧/主单元挂严格印章 (主帧没有 Closure, 不能从 Fn.IsStrict 取;
+	// 此前顶格 "use strict" 脚本帧恒被判非严格, 严格 delete / 严格 [[Set]]
+	// 失败 TypeError 等顶层严格语义全部漏掉)。
+	mainStrict bool
+
 	// methodFnDepth > 0 表示正在编译"方法定义"函数 (对象字面量简洁方法 /
 	// 访问器 / class 方法/静态方法)。compileFunctionSelf 入口据此给
 	// FunctionMetadata 盖 IsMethod, 并在编译函数体前清 0 —— 函数体内
@@ -267,6 +274,11 @@ func (c *Compiler) SetModuleMode(v bool) { c.moduleMode = v }
 
 func (c *Compiler) HasTopLevelAwait() bool { return c.topLevelAwait }
 
+// MainStrict 报告主单元 (script 顶层或 module) 是否严格模式。区别于 c.strict
+// (编译过程中的当前上下文, 会随嵌套函数/类体设置与恢复): 主帧没有 Closure,
+// 运行期严格性判定 (严格 delete / 严格 [[Set]] 失败 TypeError) 需要这个值。
+func (c *Compiler) MainStrict() bool { return c.mainStrict }
+
 // StaticImports 返回模块顶层静态依赖的模块说明符 (去重、保序)。
 
 func (c *Compiler) StaticImports() []string { return c.staticImports }
@@ -288,6 +300,7 @@ func (c *Compiler) NumLocals() int { return c.scope.NumLocals() }
 func (c *Compiler) Compile(program *ast.Program) error {
 	// 严格性: ScriptBody 含 "use strict" 指令, 或本单元是 module (恒严格)。
 	c.strict = program.Strict || c.moduleMode
+	c.mainStrict = c.strict
 	stmts := programStatements(program)
 	// 模块顶层可能有 using 声明: 在主单元建立释放作用域 (程序结束/异常时释放)。
 	return c.withDisposeScope(stmts, func() error {

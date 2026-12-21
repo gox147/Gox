@@ -85,6 +85,11 @@ type VM struct {
 	// moduleMode 标记"本 VM 的主帧是模块顶层"。仅影响主帧 this 取值:
 	// script 顶层 this = globalThis, module 顶层 this = undefined (见 OP_THIS)。
 	moduleMode bool
+	// mainStrict 标记"本 VM 的主单元 (script/module 顶层) 是严格模式"。
+	// 主帧没有 Closure (Closure.Fn.IsStrict 取不到), 运行期严格性判定
+	// (currentFrameIsStrict: 严格 delete / [[Set]] 失败 TypeError / eval 继承)
+	// 必须看它。由 RunCompiled / RunCompiledAsync 从 compiler.MainStrict() 盖章。
+	mainStrict bool
 
 	// generator 支持
 	currentGenerator *object.Generator // 当前正在执行的 generator (OP_YIELD 时使用)
@@ -338,6 +343,7 @@ func (vm *VM) Run() error {
 func (vm *VM) RunCompiled(c *compiler.Compiler) error {
 	vm.frames[0] = NewFrame(c.Bytes(), c.Constants(), c.NumLocals())
 	vm.frameIdx = 0
+	vm.mainStrict = c.MainStrict()
 	return vm.execute()
 }
 
@@ -360,6 +366,7 @@ func (vm *VM) RunCompiled(c *compiler.Compiler) error {
 // Closure==nil 的生成器强制复用数组)。
 
 func (vm *VM) RunCompiledAsync(c *compiler.Compiler) error {
+	vm.mainStrict = c.MainStrict()
 	gen := &object.Generator{
 		PC:            0,
 		Started:       false,

@@ -254,6 +254,16 @@ func (o *Object) getProperty(name string, receiver Value) (Value, bool) {
 }
 
 func (o *Object) SetProperty(name string, val Value) {
+	o.SetPropertyResult(name, val)
+}
+
+// SetPropertyResult 与 SetProperty 语义相同, 但返回 [[Set]] 是否成功
+// (规范 OrdinarySetWithOwnDescriptor)。false 表示失败: 严格模式下调用方
+// (VM, 6.2.3.2 PutValue step 6.b) 必须据此抛 TypeError; 非严格静默忽略。
+//
+// 失败面: 自有数据属性不可写; 自有/继承访问器无 setter; 继承数据属性
+// 不可写 (OrdinarySet step 1.b); 属性不存在且对象不可扩展。
+func (o *Object) SetPropertyResult(name string, val Value) bool {
 	if o.Properties == nil {
 		o.Properties = make(map[string]PropertyDescriptor)
 	}
@@ -264,23 +274,35 @@ func (o *Object) SetProperty(name string, val Value) {
 		if acc, isAcc := desc.Value.(*Accessor); isAcc {
 			if acc.Setter != nil && IsCallable(acc.Setter) {
 				CallFunction(acc.Setter, o, val)
+				return true
 			}
-			return
+			return false
 		}
 		if desc.Writable {
 			// 赋值只改值, 不动 enumerable/configurable (规范 Set 语义)。
 			desc.Value = val
 			o.Properties[name] = desc
+			return true
 		}
-		// 不可写属性，静默失败 (非严格模式)
-		return
+		// 不可写属性，静默失败 (非严格模式由 VM 判 TypeError)
+		return false
 	}
 
-	// 新属性: 若原型链上有该属性的 setter 访问器, 调用它 (this = 当前对象)
+	// 新属性: 沿原型链查同名属性 (OrdinarySet step 1.b/c/d):
+	//   - 访问器: 调用 setter, 无 setter → false;
+	//   - 数据属性: 不可写 → false; 可写则继续下方创建自有属性。
 	if o.Proto != nil {
-		if acc := findAccessorInChain(o.Proto, name); acc != nil && acc.Setter != nil && IsCallable(acc.Setter) {
-			CallFunction(acc.Setter, o, val)
-			return
+		if pdesc, found := inheritedPropertyDescriptor(o.Proto, name); found {
+			if acc, isAcc := pdesc.Value.(*Accessor); isAcc {
+				if acc.Setter != nil && IsCallable(acc.Setter) {
+					CallFunction(acc.Setter, o, val)
+					return true
+				}
+				return false
+			}
+			if !pdesc.Writable {
+				return false
+			}
 		}
 	}
 
@@ -288,7 +310,29 @@ func (o *Object) SetProperty(name string, val Value) {
 	if o.Extensible {
 		o.Properties[name] = DataProperty(val)
 		o.appendKey(name)
+		return true
 	}
+	return false
+}
+
+// inheritedPropertyDescriptor 沿 start 起的普通 Object 原型链查找 name 的
+// 首个自有描述符 (OrdinarySet 里 parent.[[GetOwnProperty]] 的语义)。
+// 遇到非 Object (Proxy/其他) 即停, 返回 found=false —— 那条路径由 VM 的
+// proto-aware 分发处理。
+func inheritedPropertyDescriptor(start Value, name string) (PropertyDescriptor, bool) {
+	seen := 0
+	for start != nil && seen < 100 {
+		o, ok := start.(*Object)
+		if !ok {
+			return PropertyDescriptor{}, false
+		}
+		if desc, ok := o.Properties[name]; ok {
+			return desc, true
+		}
+		start = o.Proto
+		seen++
+	}
+	return PropertyDescriptor{}, false
 }
 
 // DefineOwnProperty 直接写入属性描述符并维护插入顺序。

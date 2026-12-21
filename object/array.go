@@ -217,6 +217,12 @@ func HasPropertyOf(v Value, name string) bool {
 }
 
 func (a *Array) SetProperty(name string, val Value) {
+	a.SetPropertyResult(name, val)
+}
+
+// SetPropertyResult 与 SetProperty 语义相同, 返回 [[Set]] 是否成功。
+// false 表示严格模式下 VM 应抛 TypeError (6.2.3.2 PutValue), 非严格静默忽略。
+func (a *Array) SetPropertyResult(name string, val Value) bool {
 	if name == "length" {
 		// 可以通过设置 length 截断或扩展数组
 		if n, ok := val.(*Number); ok {
@@ -228,12 +234,12 @@ func (a *Array) SetProperty(name string, val Value) {
 				// 规范 15.4.5.1: 无效 length 应抛 RangeError —— 真实抛出在
 				// VM 层 (OP_SET_PROP / setIndex, 见 vm/exec.go 与 vm/values.go)
 				// 完成; 这里是内部路径的安全网: 无效值静默忽略, 不再物化。
-				return
+				return true
 			}
 			// freeze 之后 length 不可写 (规范 ArraySetLength 的第 1 步)。
 			// 静默失败, 由调用方 (setLenOrThrow / 严格模式赋值) 判定。
 			if a.NonWritableLength {
-				return
+				return false
 			}
 			newLen := int(nv)
 			if newLen < len(a.Elements) {
@@ -247,7 +253,7 @@ func (a *Array) SetProperty(name string, val Value) {
 				if newLen > MaxDenseArrayElements {
 					// 超出密实表示上限 (无稀疏数组): 内部路径安全网, 静默忽略
 					// 防止 append 亿级元素吃爆内存; JS 可见路径由 VM 层抛 RangeError。
-					return
+					return true
 				}
 				for len(a.Elements) < newLen {
 					// 规范 ArraySetLength: 增长 length 新增的是"洞"(nil), 不是
@@ -257,7 +263,7 @@ func (a *Array) SetProperty(name string, val Value) {
 				}
 			}
 		}
-		return
+		return true
 	}
 
 	// 显式定义过的描述符优先: 访问器调用 setter (this = 数组本身);
@@ -266,11 +272,12 @@ func (a *Array) SetProperty(name string, val Value) {
 		if acc, isAcc := d.Value.(*Accessor); isAcc {
 			if acc.Setter != nil && IsCallable(acc.Setter) {
 				CallFunction(acc.Setter, a, val)
+				return true
 			}
-			return
+			return false
 		}
 		if !d.Writable {
-			return
+			return false
 		}
 		d.Value = val
 		a.PropDescs[name] = d
@@ -278,7 +285,7 @@ func (a *Array) SetProperty(name string, val Value) {
 		if idx, err := strconv.Atoi(name); err == nil && idx >= 0 && idx < len(a.Elements) {
 			a.Elements[idx] = val
 		}
-		return
+		return true
 	}
 
 	// 数字索引设置。数组的 length 是"最大索引 + 1"的自有属性: 写入
@@ -293,31 +300,32 @@ func (a *Array) SetProperty(name string, val Value) {
 		idx, _ := strconv.Atoi(name)
 		if idx >= len(a.Elements) {
 			if a.NonExtensible {
-				return
+				return false
 			}
 			if idx >= MaxDenseArrayElements {
 				// 超出密实表示上限 (无稀疏数组): 内部路径安全网, 静默忽略;
 				// JS 可见路径由 VM 层 (setIndex) 抛 RangeError。
-				return
+				return true
 			}
 			for len(a.Elements) <= idx {
 				a.Elements = append(a.Elements, UndefinedSingleton)
 			}
 		}
 		a.Elements[idx] = val
-		return
+		return true
 	}
 
 	// 额外属性 (非索引字符串键): 不存在且不可扩展时静默失败。
 	if a.NonExtensible {
 		if _, exists := a.ExtraProps[name]; !exists {
-			return
+			return false
 		}
 	}
 	if a.ExtraProps == nil {
 		a.ExtraProps = make(map[string]Value)
 	}
 	a.ExtraProps[name] = val
+	return true
 }
 
 // SetProto 设置数组的原型

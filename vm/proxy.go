@@ -143,11 +143,27 @@ func (vm *VM) getPropProtoAware(obj object.Value, name string) (object.Value, bo
 
 // setPropProtoAware 普通对象属性写入, 原型链上的 Proxy 经其 [[Set]] 分发
 // (receiver 保持原 obj; set/trap-is-null-receiver 族: target 的 setter 必须以
-// receiver 为 this)。
-func (vm *VM) setPropProtoAware(obj object.Value, name string, val object.Value) error {
+// receiver 为 this)。返回 [[Set]] 是否成功 —— 严格模式下 false 由调用方
+// (OP_SET_PROP / setIndex) 抛 TypeError (6.2.3.2 PutValue step 6.b)。
+func (vm *VM) setPropProtoAware(obj object.Value, name string, val object.Value) (bool, error) {
 	if !protoChainHasProxy(obj) {
-		obj.SetProperty(name, val)
-		return nil
+		switch o := obj.(type) {
+		case *object.Object:
+			return o.SetPropertyResult(name, val), nil
+		case *object.Array:
+			return o.SetPropertyResult(name, val), nil
+		case *object.Closure:
+			return o.SetPropertyResult(name, val), nil
+		case *object.BuiltinFunction:
+			return o.SetPropertyResult(name, val), nil
+		case *object.PrimitiveObject:
+			return o.SetPropertyResult(name, val), nil
+		case *object.GlobalObject:
+			return o.SetPropertyResult(name, val), nil
+		default:
+			obj.SetProperty(name, val)
+			return true, nil
+		}
 	}
 	o := obj.(*object.Object)
 	for cur := o; cur != nil; {
@@ -155,19 +171,18 @@ func (vm *VM) setPropProtoAware(obj object.Value, name string, val object.Value)
 			if acc, isAcc := d.Value.(*object.Accessor); isAcc {
 				if acc.Setter != nil && object.IsCallable(acc.Setter) {
 					object.CallFunction(acc.Setter, obj, val)
-					return nil
+					return true, nil
 				}
-				return nil
+				return false, nil
 			}
-			cur.SetProperty(name, val)
-			return nil
+			return cur.SetPropertyResult(name, val), nil
 		}
 		p := cur.Proto
 		if p == nil {
 			break
 		}
 		if pp, isP := p.(*object.Proxy); isP {
-			return vm.proxySet(pp, name, val, obj)
+			return vm.proxySetResult(pp, name, val, obj)
 		}
 		cp, ok2 := p.(*object.Object)
 		if !ok2 {
@@ -175,8 +190,7 @@ func (vm *VM) setPropProtoAware(obj object.Value, name string, val object.Value)
 		}
 		cur = cp
 	}
-	o.SetProperty(name, val)
-	return nil
+	return o.SetPropertyResult(name, val), nil
 }
 
 // proxyTargetDescOf 读 proxy target (沿 [[ProxyTarget]] 链解到最内层真实

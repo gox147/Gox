@@ -390,7 +390,7 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 					frame.Locals = append(frame.Locals, object.UndefinedSingleton)
 				}
 			}
-			pairNext := superInsnOn && bytecode.IsPairedStorePop(frame.Instructions, frame.PC)
+			pairNext := superInsnOn && bytecode.IsPairedStorePop(frame.Instructions, frame.PC-bytecode.InstructionSize)
 			frame.Locals[slot] = val
 			if slot < len(frame.SharedCells) {
 				frame.SharedCells[slot] = val
@@ -416,7 +416,7 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			}
 			frame.ModifiedSlots[slot] = true
 			if pairNext && vm.pairOk(val) {
-				vm.stack.Pop()
+				vm.lastPopped = vm.stack.Pop()
 				frame.PC += bytecode.InstructionSize
 			}
 		case bytecode.OP_LOAD_GLOBAL:
@@ -527,13 +527,13 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 					}
 					continue
 				}
-				pairNext := superInsnOn && bytecode.IsPairedStorePop(frame.Instructions, frame.PC)
+				pairNext := superInsnOn && bytecode.IsPairedStorePop(frame.Instructions, frame.PC-bytecode.InstructionSize)
 				if err := vm.storeGlobalBinding(s, val); err != nil {
 					return err
 				}
 				// 超指令: 值没变 ⇒ 紧邻的配对 POP 是多余的, 由本条一并吃掉。
 				if pairNext && vm.pairOk(val) {
-					vm.stack.Pop()
+					vm.lastPopped = vm.stack.Pop()
 					frame.PC += bytecode.InstructionSize
 				}
 			}
@@ -562,12 +562,12 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 					}
 					continue
 				}
-				pairNext := superInsnOn && bytecode.IsPairedStorePop(frame.Instructions, frame.PC)
+				pairNext := superInsnOn && bytecode.IsPairedStorePop(frame.Instructions, frame.PC-bytecode.InstructionSize)
 				if err := vm.storeGlobalBinding(s, val); err != nil {
 					return err
 				}
 				if pairNext && vm.pairOk(val) {
-					vm.stack.Pop()
+					vm.lastPopped = vm.stack.Pop()
 					frame.PC += bytecode.InstructionSize
 				}
 			}
@@ -1573,6 +1573,14 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				}
 				continue
 			}
+			// 原始值基写入: 严格模式抛 TypeError (PutValue step 6.b)。
+			if isPrimitiveBaseForSet(obj) && vm.currentFrameIsStrict() {
+				if err := vm.throwNamedError("TypeError",
+					"Cannot create property '%s' on %s", propName, obj.Inspect()); err != nil {
+					return err
+				}
+				continue
+			}
 			// Proxy: 转发到 set trap
 			if proxy, ok := obj.(*object.Proxy); ok {
 				if err := vm.proxySet(proxy, propName, val, obj); err != nil {
@@ -1631,9 +1639,17 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				}
 				continue
 			}
-			if err := vm.setPropProtoAware(obj, propName, val); err != nil {
+			okSet, err := vm.setPropProtoAware(obj, propName, val)
+			if err != nil {
 				if terr := vm.rethrowBridgeError(err); terr != nil {
 					return terr
+				}
+				continue
+			}
+			if !okSet && vm.currentFrameIsStrict() {
+				if err := vm.throwNamedError("TypeError",
+					"Cannot assign to read only property '%s' of object", propName); err != nil {
+					return err
 				}
 				continue
 			}
@@ -3072,25 +3088,45 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				}
 			}
 			if o, ok := obj.(*object.Object); ok {
+				deleted := false
+				missingSymbol := false
 				if s, ok := key.(*object.String); ok {
-					vm.stack.Push(object.NewBoolean(o.DeleteProperty(s.Value)))
+					deleted = o.DeleteProperty(s.Value)
 				} else if sym, ok := key.(*object.Symbol); ok {
-					vm.stack.Push(object.NewBoolean(o.DeleteSymbolProperty(sym)))
-				} else {
-					vm.stack.Push(object.NewBoolean(false))
+					if !o.HasOwnSymbolProperty(sym) {
+						missingSymbol = true
+					}
+					deleted = o.DeleteSymbolProperty(sym)
 				}
+				// [[Delete]] 返回 false 且严格模式 → TypeError (13.5.1.2 step 5)。
+				// Symbol 键不存在时 DeleteSymbolProperty 返 false 但规范
+				// OrdinaryDelete 应返 true —— 不在此误抛。
+				if !deleted && !missingSymbol && vm.currentFrameIsStrict() {
+					if err := vm.throwNamedError("TypeError",
+						"Cannot delete property '%s' of object", key.Inspect()); err != nil {
+						return err
+					}
+					continue
+				}
+				vm.stack.Push(object.NewBoolean(deleted))
 			} else if g, ok := obj.(*object.GlobalObject); ok {
 				// globalThis: 删除对应全局环境记录里的自有可配置绑定。
 				// 此前 GlobalObject 掉进最下方 else 分支 ⇒ 恒返回 true 却什么都没删,
 				// 于是 `delete this.x`(getter 自删) 后 `x in this` 仍为 true,
 				// 且后续对 x 的严格赋值因「绑定仍存在」而不抛 ReferenceError
 				// (compound-assignment/…-putvalue-lref--v--* 一族 23 例)。
+				deleted := true
 				if s, ok := key.(*object.String); ok {
-					vm.stack.Push(object.NewBoolean(g.DeleteOwn(s.Value)))
-				} else {
-					// 全局环境无符号键绑定: 无可删, 按规范返回 true。
-					vm.stack.Push(object.NewBoolean(true))
+					deleted = g.DeleteOwn(s.Value)
 				}
+				if !deleted && vm.currentFrameIsStrict() {
+					if err := vm.throwNamedError("TypeError",
+						"Cannot delete property '%s' of object", key.Inspect()); err != nil {
+						return err
+					}
+					continue
+				}
+				vm.stack.Push(object.NewBoolean(deleted))
 			} else if arr, ok := obj.(*object.Array); ok {
 				// 数组删除: 先查自有属性描述符 —— 不可配置的索引 (如
 				// Object.defineProperty(arguments, "0", {configurable:false})
@@ -3100,11 +3136,20 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				// 注意 key 已在上方按 ToPropertyKey 归一为字符串, 故这里
 				// 数字索引用 "0"/"1" 形态匹配。删除走 Array.DeleteOwn, 由它
 				// 按描述符可配置性裁决并同步 Elements / propKeyOrder。
+				deleted := false
+				isStringKey := false
 				if s, ok := key.(*object.String); ok {
-					vm.stack.Push(object.NewBoolean(arr.DeleteOwn(s.Value)))
-				} else {
-					vm.stack.Push(object.NewBoolean(false))
+					isStringKey = true
+					deleted = arr.DeleteOwn(s.Value)
 				}
+				if isStringKey && !deleted && vm.currentFrameIsStrict() {
+					if err := vm.throwNamedError("TypeError",
+						"Cannot delete property '%s' of object", key.Inspect()); err != nil {
+						return err
+					}
+					continue
+				}
+				vm.stack.Push(object.NewBoolean(deleted))
 			} else if p, ok := obj.(*object.Proxy); ok {
 				// proxy: deleteProperty trap 分发 (T5 r8dXes)。此前 proxy 掉进
 				// 末尾 else 恒返回 true —— trap 存在时不执行、不可调用时不抛。
@@ -3116,6 +3161,13 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 						}
 						continue
 					}
+					if !deleted && vm.currentFrameIsStrict() {
+						if err := vm.throwNamedError("TypeError",
+							"Cannot delete property '%s' of object", key.Inspect()); err != nil {
+							return err
+						}
+						continue
+					}
 					vm.stack.Push(object.NewBoolean(deleted))
 				} else if sym, ok := key.(*object.Symbol); ok {
 					// 规范 [[Delete]] 的键是原始 Property Key —— Symbol 原样
@@ -3124,6 +3176,13 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 					if err != nil {
 						if terr := vm.rethrowBridgeError(err); terr != nil {
 							return terr
+						}
+						continue
+					}
+					if !deleted && vm.currentFrameIsStrict() {
+						if err := vm.throwNamedError("TypeError",
+							"Cannot delete property '%s' of object", key.Inspect()); err != nil {
+							return err
 						}
 						continue
 					}
