@@ -117,11 +117,11 @@ type WithRef struct {
 	Strict        bool  // 引用点所在代码是否为严格模式 (SetMutableBinding 的 S 参数)
 }
 
-func (w *WithRef) Type() object.ObjectType                    { return object.OBJECT_OBJ }
-func (w *WithRef) Inspect() string                            { return "[WithRef " + w.Name + "]" }
-func (w *WithRef) IsTruthy() bool                             { return true }
-func (w *WithRef) GetProperty(string) (object.Value, bool)    { return nil, false }
-func (w *WithRef) SetProperty(string, object.Value)           {}
+func (w *WithRef) Type() object.ObjectType                 { return object.OBJECT_OBJ }
+func (w *WithRef) Inspect() string                         { return "[WithRef " + w.Name + "]" }
+func (w *WithRef) IsTruthy() bool                          { return true }
+func (w *WithRef) GetProperty(string) (object.Value, bool) { return nil, false }
+func (w *WithRef) SetProperty(string, object.Value)        {}
 
 // ===== explicit resource management (using / await using) =====
 
@@ -141,11 +141,11 @@ type DisposeResource struct {
 	Async      bool
 }
 
-func (d *DisposeResource) Type() object.ObjectType         { return object.OBJECT_OBJ }
-func (d *DisposeResource) Inspect() string                 { return "[DisposeResource]" }
-func (d *DisposeResource) IsTruthy() bool                  { return true }
+func (d *DisposeResource) Type() object.ObjectType                 { return object.OBJECT_OBJ }
+func (d *DisposeResource) Inspect() string                         { return "[DisposeResource]" }
+func (d *DisposeResource) IsTruthy() bool                          { return true }
 func (d *DisposeResource) GetProperty(string) (object.Value, bool) { return nil, false }
-func (d *DisposeResource) SetProperty(string, object.Value)       {}
+func (d *DisposeResource) SetProperty(string, object.Value)        {}
 
 // DisposeScope 描述一个 using 作用域的全部资源 (按声明顺序), 由
 // OP_DISPOSE_EXIT 的操作数引用, 释放时按逆序处理。
@@ -153,11 +153,11 @@ type DisposeScope struct {
 	Resources []*DisposeResource
 }
 
-func (d *DisposeScope) Type() object.ObjectType         { return object.OBJECT_OBJ }
-func (d *DisposeScope) Inspect() string                 { return "[DisposeScope]" }
-func (d *DisposeScope) IsTruthy() bool                  { return true }
+func (d *DisposeScope) Type() object.ObjectType                 { return object.OBJECT_OBJ }
+func (d *DisposeScope) Inspect() string                         { return "[DisposeScope]" }
+func (d *DisposeScope) IsTruthy() bool                          { return true }
 func (d *DisposeScope) GetProperty(string) (object.Value, bool) { return nil, false }
-func (d *DisposeScope) SetProperty(string, object.Value)       {}
+func (d *DisposeScope) SetProperty(string, object.Value)        {}
 
 // ===== 函数元数据 =====
 
@@ -174,10 +174,10 @@ type FunctionMetadata struct {
 	// 已数个数即 Length (rest 本身不计入; 解构形参无默认值时算 1 个)。
 	// 与 NumParameters 不同 (后者含全部形参), 由 NewFunctionMetadata 从
 	// Parameters 推导 (ECMA-262 §15.1.4 / §10.2.11 SetFunctionLength)。
-	Length        int
-	IsArrow       bool            // 是否箭头函数
-	IsGenerator   bool            // 是否生成器函数 (function*)
-	IsAsync       bool            // 是否 async 函数
+	Length      int
+	IsArrow     bool // 是否箭头函数
+	IsGenerator bool // 是否生成器函数 (function*)
+	IsAsync     bool // 是否 async 函数
 	// IsMethod 标识该函数由"方法定义"产出 (对象字面量简洁方法/访问器 /
 	// class 方法/静态方法)。规范里 MethodDefinition 的函数没有
 	// [[Construct]], 无 prototype 自有属性 —— 与函数声明/函数表达式区分
@@ -186,6 +186,12 @@ type FunctionMetadata struct {
 	// IsStrict 报告该函数体是否处于严格模式 (继承外层, 或自身含 "use strict"
 	// 指令; 类方法/模块恒严格)。VM 据此决定 this 归一、未声明赋值等运行期语义。
 	IsStrict bool
+	// IsDerivedConstructor 标识该函数是带 extends 的类构造器 (派生构造器)。
+	// 规范要求: 派生构造器在 super() 成功前 this 处于 TDZ; 若构造体正常结束
+	// 却从未调用 super(), 须抛 ReferenceError (GetThisBinding 于未初始化)。
+	// 编译器在 compileClassConstructor 里据 superName != "" 置位, VM 在构造返回
+	// 路径据此校验 super() 是否已被调用。
+	IsDerivedConstructor bool
 	// IsAsyncGenerator 标识 async generator 的 wrapper。注意: 该 wrapper 的
 	// IsAsync=true 但 IsGenerator=false (内层体才是 generator)，单靠两者无法
 	// 与普通 async 函数区分 —— 而二者的函数对象 [[Prototype]] 不同
@@ -208,7 +214,7 @@ type FunctionMetadata struct {
 	// 调用, 内层必须继承 wrapper 帧的 this (它用 OP_CALL 调用, 无接收者)。
 	// 用户手写函数不用本标记 (它们的 this 由调用形态决定)。
 	LexicalThis bool
-	BaseSlot         int             // 函数自身变量的起始槽位 (外层作用域的变量数)
+	BaseSlot    int // 函数自身变量的起始槽位 (外层作用域的变量数)
 	// CapturePrefixLen 是「本函数实际引用的外层槽位」的精确上界
 	// (编译期扫描 LOAD/STORE 指令流得出, = max referenced outer slot + 1)。
 	// 比 BaseSlot 小: BaseSlot 是外层作用域槽总数的粗粒度上界, 会把创建帧
@@ -217,13 +223,13 @@ type FunctionMetadata struct {
 	// 否则整段用帧数组 (见 vm/vm.go createClosure, r6e5qp)。
 	// 0 表示未计算 (老码路径), 回退 BaseSlot。
 	CapturePrefixLen int
-	ArgumentsSlot    int             // arguments 对象槽位 (-1 表示未使用/箭头函数)
+	ArgumentsSlot    int // arguments 对象槽位 (-1 表示未使用/箭头函数)
 	// SkipArguments 标记本函数体从未引用 arguments 槽位 (T2-4 热点优化):
 	// 编译期扫描指令流 (无 OP_LOAD 命中槽位、无内层闭包、无直接 eval 标记)
 	// 得出, VM 据此跳过调用时的 arguments 对象物化 (省 2 次堆分配/调用)。
 	// 零值 false = 保守保留现有行为。
 	SkipArguments bool
-	SelfSlot         int             // 命名函数表达式的自引用槽位 (-1 表示无)
+	SelfSlot      int // 命名函数表达式的自引用槽位 (-1 表示无)
 	// Positions 是函数体语句的源码位置表 (offset 升序, 可为 nil)。
 	// 运行时错误渲染源码帧用 (T05)。
 	Positions []SrcPos

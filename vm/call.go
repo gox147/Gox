@@ -423,6 +423,9 @@ func (vm *VM) callClosure(closure *object.Closure, args []object.Value) error {
 	}
 	frame := vm.acquireFrame(fn.Instructions, constants, fn.NumLocals)
 	frame.Closure = closure
+	// 派生构造器: 本帧 super() 尚未调用; 构造返回路径据此校验 this 的 TDZ。
+	frame.IsDerivedConstructor = fn.IsDerivedConstructor
+	frame.SuperCalled = false
 	// 本帧生效的 this: 箭头取词法捕获, 非箭头按 sloppy 归一 (裸调用 → globalThis)。
 	frame.This = vm.resolveFrameThis(closure)
 	// 本帧的 new.target:

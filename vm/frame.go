@@ -66,11 +66,16 @@ type Frame struct {
 	//   - super() 调用 (OP_NEW_TARGET_MARK 传递): 写调用者帧的 NewTarget
 	//     —— 派生类构造器里 super() 父构造器看到的 new.target 是最初被 new 的那个;
 	//   - 其余 (普通调用/箭头): nil, 由 OP_NEW_TARGET 归一为 undefined。
-	NewTarget       object.Value
-	Constants       *bytecode.ConstantPool
-	ModifiedSlots   map[int]bool      // 修改过的 slot (用于 popFrame 传播)
-	CreatedClosures []*object.Closure // 本帧创建的闭包 (用于 STORE 传播)
-	SharedCells     []object.Value    // 外层 binding cell (== 创建它的帧的 Locals 数组)
+	NewTarget object.Value
+	// IsDerivedConstructor 标记本帧是派生类构造器 (extends)。SuperCalled 记录
+	// super() 是否已成功调用 —— 派生构造器正常结束前必须为 true, 否则构造返回
+	// 路径抛 ReferenceError (this 的 TDZ 语义)。二者由 callClosure 装配帧时写入。
+	IsDerivedConstructor bool
+	SuperCalled          bool
+	Constants            *bytecode.ConstantPool
+	ModifiedSlots        map[int]bool      // 修改过的 slot (用于 popFrame 传播)
+	CreatedClosures      []*object.Closure // 本帧创建的闭包 (用于 STORE 传播)
+	SharedCells          []object.Value    // 外层 binding cell (== 创建它的帧的 Locals 数组)
 
 	// ===== 迭代边界的共享前缀模型 (rUm0q6) =====
 	//

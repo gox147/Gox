@@ -53,6 +53,9 @@ type CompiledFunction struct {
 	// IsStrict 报告函数体是否严格模式 (继承 + 指令 + 类/模块强制)。
 	// VM 据此决定 this 归一与未声明赋值语义。
 	IsStrict bool
+	// IsDerivedConstructor 标识该函数是带 extends 的类构造器 (派生构造器)。
+	// 由编译器经 FunctionMetadata 透传; VM 构造返回路径据此校验 super() 是否已调用。
+	IsDerivedConstructor bool
 	// BaseSlot 是函数自身变量的起始槽位 (= 外层作用域的变量数)
 	// 参数和局部变量从 BaseSlot 开始排列
 	BaseSlot int

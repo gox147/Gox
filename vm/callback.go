@@ -176,6 +176,19 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 	// 不装配 JS 帧, 一般直接丢弃以免泄漏给后续无关调用 —— 但 TypedArray
 	// 派生类的 super(...) 是例外 (见下), 故先记录标记再决定是否清除。
 	superCall := vm.hasPendingNewTarget
+	// 派生构造器 super() 成功标志: super() 可由派生构造器内的箭头函数调用
+	// (f = () => super(); f()), 此时 currentFrame 是箭头帧而非构造器帧。沿帧栈
+	// 向上找到最近的派生构造器帧 —— 它才是拥有该 super() 词法绑定、需要被标记
+	// SuperCalled 的帧。错误路径均提前 return, 不会标记。
+	var superCallerFrame *Frame
+	if superCall {
+		for i := vm.frameIdx; i >= 0; i-- {
+			if f := vm.frames[i]; f != nil && f.IsDerivedConstructor {
+				superCallerFrame = f
+				break
+			}
+		}
+	}
 	if _, isClosure := fn.(*object.Closure); !isClosure {
 		_, isBuiltin := fn.(*object.BuiltinFunction)
 		if !(superCall && (isTypedArrayConstructCtor(fn) || isBuiltin)) {
@@ -387,6 +400,10 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 		vm.stack.Push(result)
 	default:
 		return vm.throwNamedError("TypeError", "%s is not a function", describeCallee(fn))
+	}
+	// super() 调用成功返回且未抛错 → 派生构造器的 this 已初始化。
+	if superCall && superCallerFrame != nil {
+		superCallerFrame.SuperCalled = true
 	}
 	return nil
 }

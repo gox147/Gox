@@ -97,6 +97,8 @@ func (vm *VM) popFrame() *Frame {
 	f.Closure = nil
 	f.This = nil
 	f.NewTarget = nil
+	f.IsDerivedConstructor = false
+	f.SuperCalled = false
 	f.Constants = nil
 	// INC_LOCAL 形态判定缓存必须随帧清空 (第三十七批): 键是 PC, 帧复用后
 	// 换了函数字节码, 旧函数的判定对新函数是投毒 (形态判定必须重算)。

@@ -1300,6 +1300,26 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				}
 				// 如果构造函数返回对象，使用返回的对象
 				result := vm.stack.Pop()
+				// 派生构造器 (extends): 构造体正常结束前必须成功调用过 super(), 否则
+				// this 仍处 TDZ —— 规范 [[Construct]] 里 GetThisBinding 抛 ReferenceError。
+				// 同时, 派生构造器显式返回非 undefined 原始值是 TypeError。
+				if ctorFrame != nil && ctorFrame.IsDerivedConstructor {
+					isObjResult := object.IsObjectValue(result) || object.IsTemporalExotic(result)
+					if !isObjResult {
+						if result != nil && result != object.UndefinedSingleton {
+							if err := vm.throwNamedError("TypeError", "derived constructor can only return an object or undefined"); err != nil {
+								return err
+							}
+							continue
+						}
+						if !ctorFrame.SuperCalled {
+							if err := vm.throwNamedError("ReferenceError", "Must call super constructor in derived class before accessing 'this' or returning from derived constructor"); err != nil {
+								return err
+							}
+							continue
+						}
+					}
+				}
 				if object.IsObjectValue(result) {
 					// 使用构造函数返回的对象
 					vm.stack.Push(result)

@@ -758,6 +758,9 @@ func (c *Compiler) compileClassConstructor(fields []*ast.ClassField, ctor *ast.C
 	meta.SkipArguments = !argumentsObserved(fnIns, argumentsSlot)
 	meta.HasNonSimpleParams = ctor != nil && hasNonSimpleParams(ctor.Parameters)
 	meta.IsStrict = c.strict
+	// 带 extends 的类构造器是派生构造器: super() 前 this 处于 TDZ, 正常返回
+	// 前必须调用过 super(), 否则抛 ReferenceError (由 VM 构造返回路径校验)。
+	meta.IsDerivedConstructor = superName != ""
 	meta.Positions = toSrcPosList(fnSrcPositions)
 	return meta, nil
 }
