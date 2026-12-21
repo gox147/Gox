@@ -38,26 +38,75 @@ func (c *Compiler) compileClassDeclaration(node *ast.ClassDeclaration) error {
 // privateKey 把裸私有名 (#x 形式或已去 # 的裸名) 编成混编码属性键。
 // name 容忍带/不带 # 两种形式。
 
-func (c *Compiler) privateKey(name string) string {
-	n := name
-	if len(n) > 0 && n[0] == '#' {
-		n = n[1:]
+// privateEnvFrame 是一层 class 私有名环境: 本次类求值的运行时键前缀存放在
+// 外层帧的隐藏局部槽 slot 中 (由 OP_NEW_PRIVATE_BASE 生成, 每次求值唯一),
+// names 是该 class 源码声明的私有裸名集合。编译私有引用时从内向外查找声明
+// 它的最近一层 —— 嵌套类因此可以访问外层类的私有名, 内层同名则遮蔽外层。
+type privateEnvFrame struct {
+	slot  int
+	names map[string]bool
+}
+
+func barePrivateName(name string) string {
+	if len(name) > 0 && name[0] == '#' {
+		return name[1:]
 	}
+	return name
+}
+
+// collectPrivateNames 汇总当前 class 源码声明的私有裸名 (实例/静态方法、
+// 访问器与字段)。
+func collectPrivateNames(methods, statics []*ast.ClassMethod, fields []*ast.ClassField) map[string]bool {
+	names := make(map[string]bool)
+	for _, m := range methods {
+		if m.IsPrivate {
+			names[barePrivateName(m.Name)] = true
+		}
+	}
+	for _, m := range statics {
+		if m.IsPrivate {
+			names[barePrivateName(m.Name)] = true
+		}
+	}
+	for _, f := range fields {
+		if f.IsPrivate {
+			names[barePrivateName(f.Name)] = true
+		}
+	}
+	return names
+}
+
+// privateKey 仅作为旧路径/兜底保留: 生成编译期常量键 (不含每次求值标识)。
+func (c *Compiler) privateKey(name string) string {
+	n := barePrivateName(name)
 	if c.currentPrivatePrefix == "" {
-		// 不在类体内: 拿不到前缀, 交给调用方报错; 这里给个占位避免空键
 		return "\x00<nowhere>:" + n
 	}
 	return "\x00" + c.currentPrivatePrefix + ":" + n
 }
 
-// emitPrivateKey 发射私有键字符串常量 (栈上多一个 key)。
-
+// emitPrivateKey 把私有键压栈: 运行期前缀 (槽中字符串, 以 ':' 结尾) + 裸名。
 func (c *Compiler) emitPrivateKey(name string) error {
-	if c.currentPrivatePrefix == "" {
-		n := name
-		if len(n) > 0 && n[0] == '#' {
-			n = n[1:]
+	n := barePrivateName(name)
+	slot := -1
+	for i := len(c.privateEnvs) - 1; i >= 0; i-- {
+		if c.privateEnvs[i].names[n] {
+			slot = c.privateEnvs[i].slot
+			break
 		}
+	}
+	if slot < 0 && len(c.privateEnvs) > 0 {
+		// 兜底: 保留旧行为 (内层 class 前缀), 正常声明名都会在上方解析命中。
+		slot = c.privateEnvs[len(c.privateEnvs)-1].slot
+	}
+	if slot >= 0 {
+		c.emitter.Emit(bytecode.OP_LOAD, uint16(slot))
+		idx := c.constants.AddConstant(object.NewString(n))
+		c.emitter.Emit(bytecode.OP_CONST, idx)
+		c.emitter.EmitNoOperand(bytecode.OP_ADD)
+		return nil
+	}
+	if c.currentPrivatePrefix == "" {
 		return fmt.Errorf("compiler: '#%s' is not allowed outside class", n)
 	}
 	idx := c.constants.AddConstant(object.NewString(c.privateKey(name)))
@@ -122,6 +171,19 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 	prevPrefix := c.currentPrivatePrefix
 	c.currentPrivatePrefix = fmt.Sprintf("%s\x01%d", className, c.privateClassSeq)
 
+	// 每次 class 求值生成专属私有键前缀 (运行期唯一 brand), 并存进隐藏局部
+	// 槽; 本类声明的私有名解析到该槽。嵌套类私有名解析沿 privateEnvs 栈
+	// 向外查找声明帧。
+	privNames := collectPrivateNames(methods, statics, fields)
+	prevEnvLen := len(c.privateEnvs)
+	if len(privNames) > 0 {
+		privSlot := c.allocHiddenSlot()
+		c.emitter.EmitNoOperand(bytecode.OP_NEW_PRIVATE_BASE)
+		c.emitter.Emit(bytecode.OP_STORE, uint16(privSlot))
+		c.privateEnvs = append(c.privateEnvs, privateEnvFrame{slot: privSlot, names: privNames})
+	}
+	defer func() { c.privateEnvs = c.privateEnvs[:prevEnvLen] }()
+
 	// 实例语境 home (roiE5Z): constructor / 实例方法 / 字段初始化器的
 	// [[HomeObject]] = <className>.prototype。匿名类表达式没有可加载的
 	// 类名 (LOAL_GLOBAL 无从解析), 不设 home —— 其中的直接 eval 保持
@@ -163,37 +225,6 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 	// 实例方法挂到 prototype
 	for _, m := range methods {
 		if m.IsConstructor {
-			continue
-		}
-		// 私有方法/访问器: 挂 proto 但用混编码键 (this.#m() 调用走同键 GET_INDEX)
-		if m.IsPrivate && m.Body != nil {
-			prevSuperP := c.currentSuperClass
-			c.currentSuperClass = superName
-			prevSHP := c.superHome
-			c.superHome = superHomeCtx{Kind: superHomeClassInstance, Name: className, SuperName: superName}
-			// class 方法是"方法定义": 无 [[Construct]] / 无 prototype。
-			c.methodFnDepth++
-			meta, err := c.compileFunctionWithStrict(true, m.Name, m.Parameters, m.Body, false, m.IsGenerator, m.IsAsync)
-			c.methodFnDepth--
-			if err == nil {
-				meta.SourceText = m.Source
-			}
-			c.superHome = prevSHP
-			c.currentSuperClass = prevSuperP
-			if err != nil {
-				return err
-			}
-			midx := c.constants.AddConstant(meta)
-			c.emitter.Emit(bytecode.OP_FUNCTION, midx) // [ctor, proto, fn]
-			pkeyIdx := c.constants.AddConstant(object.NewString(c.privateKey(m.Name)))
-			switch {
-			case m.IsGetter:
-				c.emitter.Emit(bytecode.OP_SET_GETTER, pkeyIdx)
-			case m.IsSetter:
-				c.emitter.Emit(bytecode.OP_SET_SETTER, pkeyIdx)
-			default:
-				c.emitter.Emit(bytecode.OP_SET_PROP, pkeyIdx) // [ctor, proto]
-			}
 			continue
 		}
 		if err := c.compileClassMethodToObject(m, className, superName); err != nil {
@@ -444,8 +475,8 @@ func (c *Compiler) compileStaticElements(superName string, statics []*ast.ClassM
 		// 栈: [obj] → DUP → [obj, obj] → 值 → 键 → SET_* → [obj]
 		if m.Body == nil {
 			if m.IsPrivate {
-				// 静态私有字段: 键混编码 (\x00<prefix>:<name>), 外部摸不到。
-				// [obj] → 值 → [obj, val] → SET_PROP(命名键, 弹值留对象) → [obj]
+				// 静态私有字段: [obj] → DUP → 值 → key → PrivateFieldAdd → [obj]
+				c.emitter.EmitNoOperand(bytecode.OP_DUP)
 				if m.FieldValue != nil {
 					if err := c.compileFieldInitValue(m.FieldValue); err != nil {
 						return err
@@ -453,8 +484,10 @@ func (c *Compiler) compileStaticElements(superName string, statics []*ast.ClassM
 				} else {
 					c.emitter.EmitNoOperand(bytecode.OP_UNDEFINED)
 				}
-				keyIdx := c.constants.AddConstant(object.NewString(c.privateKey(m.Name)))
-				c.emitter.Emit(bytecode.OP_SET_PROP, keyIdx)
+				if err := c.emitPrivateKey(m.Name); err != nil {
+					return err
+				}
+				c.emitter.EmitNoOperand(bytecode.OP_DEFINE_PRIVATE_FIELD)
 				continue
 			}
 			if m.ComputedKey != nil {
@@ -504,14 +537,16 @@ func (c *Compiler) compileStaticElements(superName string, statics []*ast.ClassM
 			}
 			midx := c.constants.AddConstant(meta)
 			c.emitter.Emit(bytecode.OP_FUNCTION, midx) // [obj, fn]
-			pkeyIdx := c.constants.AddConstant(object.NewString(c.privateKey(m.Name)))
+			if err := c.emitPrivateKey(m.Name); err != nil {
+				return err
+			}
 			switch {
 			case m.IsGetter:
-				c.emitter.Emit(bytecode.OP_SET_GETTER_NE, pkeyIdx)
+				c.emitter.EmitNoOperand(bytecode.OP_SET_GETTER_DYN_NE)
 			case m.IsSetter:
-				c.emitter.Emit(bytecode.OP_SET_SETTER_NE, pkeyIdx)
+				c.emitter.EmitNoOperand(bytecode.OP_SET_SETTER_DYN_NE)
 			default:
-				c.emitter.Emit(bytecode.OP_SET_METHOD, pkeyIdx)
+				c.emitter.EmitNoOperand(bytecode.OP_SET_METHOD_DYN)
 			}
 			continue
 		}
@@ -692,10 +727,8 @@ func (c *Compiler) compileClassConstructor(fields []*ast.ClassField, ctor *ast.C
 			if err := c.emitPrivateKey(field.Name); err != nil {
 				return nil, err
 			}
-			// [this, val, key] → SWAP → [this, key, val] → SET_INDEX → [val] → POP
-			c.emitter.EmitNoOperand(bytecode.OP_SWAP)
-			c.emitter.EmitNoOperand(bytecode.OP_SET_INDEX)
-			c.emitter.EmitNoOperand(bytecode.OP_POP)
+			// [this, val, key] → PrivateFieldAdd (弹三者; 已有同键/不可扩展抛 TypeError)
+			c.emitter.EmitNoOperand(bytecode.OP_DEFINE_PRIVATE_FIELD)
 			continue
 		}
 		if field.ComputedKey != nil {
@@ -804,6 +837,20 @@ func (c *Compiler) compileClassMethodToObject(m *ast.ClassMethod, className, sup
 	// 包袱。类方法在此顺带拿到正确的不可枚举描述符。
 	midx := c.constants.AddConstant(meta)
 	c.emitter.Emit(bytecode.OP_FUNCTION, midx)
+	if m.IsPrivate {
+		if err := c.emitPrivateKey(m.Name); err != nil {
+			return err
+		}
+		switch {
+		case m.IsGetter:
+			c.emitter.EmitNoOperand(bytecode.OP_SET_GETTER_DYN_NE)
+		case m.IsSetter:
+			c.emitter.EmitNoOperand(bytecode.OP_SET_SETTER_DYN_NE)
+		default:
+			c.emitter.EmitNoOperand(bytecode.OP_SET_METHOD_DYN)
+		}
+		return nil
+	}
 	if m.ComputedKey != nil {
 		// 动态键: 栈 [obj(, obj), fn] → key → [obj, (obj,) fn, key]
 		// → *_DYN 弹 fn 与 key、留 obj (键在栈顶, 与 SET_*_DYN 同序)。

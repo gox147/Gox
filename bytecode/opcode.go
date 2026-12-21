@@ -36,6 +36,11 @@ const (
 
 	OP_ITER_BOUNDARY Opcode = 0x07 // 循环迭代边界: 提交本轮创建的闭包 (for-let per-iteration 绑定)
 
+	// OP_NEW_PRIVATE_BASE: 推送一个本次类求值专属的私有键前缀字符串
+	// ("\x00<VM 递增序号>:")。类私有名的键 = 前缀 + 裸名, 使同一 class
+	// 源码的多次求值拥有互不相同的 brand (test262 multiple-evaluations-of-class).
+	OP_NEW_PRIVATE_BASE Opcode = 0x08
+
 	// 0x10-0x1F: 常量加载
 	OP_CONST     Opcode = 0x10 // 加载常量池[operand]到栈顶
 	OP_NULL      Opcode = 0x11 // 加载 null
@@ -240,6 +245,12 @@ const (
 	OP_SET_METHOD_DYN    Opcode = 0x86
 	OP_SET_GETTER_DYN_NE Opcode = 0x87
 	OP_SET_SETTER_DYN_NE Opcode = 0x88
+
+	// OP_DEFINE_PRIVATE_FIELD: 私有字段初始化定义 (PrivateFieldAdd)。
+	// 栈 [obj, val, key] → 弹出三者, 在 obj 上定义自有数据属性 key=val;
+	// 与 OP_SET_INDEX (PrivateSet, 要求 brand 已存在) 区分。已有同键抛
+	// TypeError (重复添加), 不可扩展/写入失败抛 TypeError。
+	OP_DEFINE_PRIVATE_FIELD Opcode = 0x8A
 
 	// OP_IMPORT_SOURCE: `import.source(spec)` (ES2025 source phase import)。
 	// 栈: [spec] → [Promise]。规范 16.2.1.7.2 GetModuleSource: 对文本模块
@@ -515,7 +526,8 @@ const InstructionSize = 3
 var opcodeNames = map[Opcode]string{
 	OP_NOP: "NOP", OP_POP: "POP", OP_DUP: "DUP", OP_SWAP: "SWAP", OP_POP_N: "POP_N",
 	OP_DUP2: "DUP2", OP_DUP_BELOW2: "DUP_BELOW2", OP_ITER_BOUNDARY: "ITER_BOUNDARY",
-	OP_CONST: "CONST", OP_NULL: "NULL", OP_UNDEFINED: "UNDEFINED", OP_HOLE: "HOLE",
+	OP_NEW_PRIVATE_BASE: "NEW_PRIVATE_BASE",
+	OP_CONST:            "CONST", OP_NULL: "NULL", OP_UNDEFINED: "UNDEFINED", OP_HOLE: "HOLE",
 	OP_SET_CTOR: "SET_CTOR", OP_INC: "INC", OP_DEC: "DEC",
 	OP_TRUE: "TRUE", OP_FALSE: "FALSE", OP_INT: "INT",
 	OP_LOAD: "LOAD", OP_STORE: "STORE", OP_STORE_CONST: "STORE_CONST",
@@ -568,10 +580,11 @@ var opcodeNames = map[Opcode]string{
 	OP_SET_GETTER_NE: "SET_GETTER_NE", OP_SET_SETTER_NE: "SET_SETTER_NE",
 	OP_SET_METHOD_DYN:    "SET_METHOD_DYN",
 	OP_SET_GETTER_DYN_NE: "SET_GETTER_DYN_NE", OP_SET_SETTER_DYN_NE: "SET_SETTER_DYN_NE",
-	OP_IMPORT_SOURCE: "IMPORT_SOURCE",
-	OP_NEW_REGEXP:    "NEW_REGEXP",
-	OP_AWAIT:         "AWAIT",
-	OP_DESTRUCTURE:   "DESTRUCTURE", OP_SPREAD: "SPREAD",
+	OP_DEFINE_PRIVATE_FIELD: "DEFINE_PRIVATE_FIELD",
+	OP_IMPORT_SOURCE:        "IMPORT_SOURCE",
+	OP_NEW_REGEXP:           "NEW_REGEXP",
+	OP_AWAIT:                "AWAIT",
+	OP_DESTRUCTURE:          "DESTRUCTURE", OP_SPREAD: "SPREAD",
 	OP_PACK_ARRAY: "PACK_ARRAY", OP_PACK_OBJECT: "PACK_OBJECT",
 	OP_GET_ITERATOR: "GET_ITERATOR", OP_ITER_NEXT: "ITER_NEXT",
 	OP_GET_ASYNC_ITERATOR: "GET_ASYNC_ITERATOR", OP_ASYNC_ITER_NEXT: "ASYNC_ITER_NEXT",

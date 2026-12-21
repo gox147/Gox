@@ -39,8 +39,18 @@ func privateBrandOK(obj object.Value, index object.Value) bool {
 	if _, isProxy := obj.(*object.Proxy); isProxy {
 		return true
 	}
-	_, found := obj.GetProperty(key)
-	return found
+	// 只做描述符级查找、不得触发 getter：旧实现调 obj.GetProperty 会把
+	// `this.#getterOnly = v` 的 brand 检查变成一次 getter 调用（getter 内
+	// 抛 Test262Error / 副作用），且访问器无 setter 时后续路径本应报
+	// TypeError。私有字段在实例自有描述符、私有方法/访问器在原型描述符。
+	for v := obj; v != nil; v = object.ProtoOf(v) {
+		if store, ok := v.(object.OwnPropertyStore); ok {
+			if d, found := store.OwnDescriptor(key); found && !d.Deleted {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ===== 超指令: 存储自消配对 POP (T3-4 第三十三批) =====
@@ -171,6 +181,10 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			b := vm.stack.Pop()
 			vm.stack.Push(a)
 			vm.stack.Push(b)
+		case bytecode.OP_NEW_PRIVATE_BASE:
+			// 类求值专属私有键前缀: "\x00<序号>:" (每次求值递增)。
+			vm.privateKeySeq++
+			vm.stack.Push(object.NewString(fmt.Sprintf("\x00priv%x:", vm.privateKeySeq)))
 		case bytecode.OP_ITER_BOUNDARY:
 			// 迭代边界: 把**本轮迭代新分配的词法绑定** (slot >= sealFrom) 定版,
 			// 使本轮创建的闭包保留本轮的值, 后续迭代的写入不再回溯影响它们。
@@ -956,6 +970,16 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 
 		case bytecode.OP_RETURN:
 			val := vm.stack.Pop()
+			if frame.IsSuperCtorCall && frame.SuperCaller != nil {
+				// super() 的父构造器返回: [[Construct]] 返回对象则采用之，
+				// 否则（undefined/原始值）采用父构造器帧的 this。
+				if object.IsObjectValue(val) || object.IsTemporalExotic(val) {
+					frame.SuperCaller.This = val
+				} else if frame.This != nil {
+					frame.SuperCaller.This = frame.This
+					val = frame.This
+				}
+			}
 			base := frame.StackBase
 			vm.popFrame()
 			// 截断本帧残留的栈值, 防止污染调用方栈
@@ -964,6 +988,9 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			}
 			vm.stack.Push(val)
 		case bytecode.OP_RETURN_VOID:
+			if frame.IsSuperCtorCall && frame.SuperCaller != nil && frame.This != nil {
+				frame.SuperCaller.This = frame.This
+			}
 			base := frame.StackBase
 			vm.popFrame()
 			if vm.stack.Len() > base {
@@ -2260,6 +2287,55 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				continue
 			}
 			vm.stack.Push(val)
+		case bytecode.OP_DEFINE_PRIVATE_FIELD:
+			// 私有字段初始化定义: 栈 [obj, val, key] → 弹出三者。
+			// 与普通 SET_INDEX (PrivateSet, 要求 brand 已存在) 不同, 这里对应
+			// PrivateFieldAdd: 允许新建自有私有字段, 但对象上已有同键时抛
+			// TypeError (重复添加), 不可扩展/不可写时按严格赋值失败抛 TypeError。
+			key := vm.stack.Pop()
+			val := vm.stack.Pop()
+			obj := vm.stack.Pop()
+			if obj == object.NullSingleton || obj == object.UndefinedSingleton {
+				if err := vm.throwNamedError("TypeError",
+					"Cannot define private field on %s", obj.Inspect()); err != nil {
+					return err
+				}
+				continue
+			}
+			if pk, isPrivate := privateHiddenKey(key); isPrivate {
+				if store, ok := obj.(object.OwnPropertyStore); ok {
+					if d, found := store.OwnDescriptor(pk); found && !d.Deleted {
+						if err := vm.throwNamedOrHandled("TypeError",
+							"Cannot initialize the same private elements twice on an object"); err != nil {
+							return err
+						}
+						continue
+					}
+				}
+				okSet, err := vm.setPropProtoAware(obj, pk, val)
+				if err != nil {
+					return err
+				}
+				if !okSet {
+					if err := vm.throwNamedOrHandled("TypeError",
+						"Cannot define private field on object"); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			// 非私有键 (理论不该出现): 退回普通赋值语义。
+			if err := vm.setIndex(obj, key, val, vm.inStaticInitFrame(frame)); err != nil {
+				if err == errHandledThrow {
+					continue
+				}
+				return err
+			}
+			if err := vm.checkCallbackErr(); err != nil {
+				if terr := vm.rethrowBridgeError(err); terr != nil {
+					return terr
+				}
+			}
 		case bytecode.OP_SET_INDEX:
 			val := vm.stack.Pop()
 			index := vm.stack.Pop()

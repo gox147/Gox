@@ -416,6 +416,15 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 			if err := vm.callClosure(bound, args); err != nil {
 				return vm.throwJSError(err)
 			}
+			// super() 调用 JS 父构造器（Closure）：父构造器返回时需按
+			// [[Construct]] 语义把结果对象（或父构造器的 this）回填给派生
+			// 构造器帧的 This，见 OP_RETURN 的 IsSuperCtorCall 分支。
+			if superCall && superCallerFrame != nil && !callee.IsArrow {
+				if cf := vm.currentFrame(); cf != nil {
+					cf.IsSuperCtorCall = true
+					cf.SuperCaller = superCallerFrame
+				}
+			}
 		}
 	case *object.Proxy:
 		// 代理方法调用: 转发到 apply trap，this 为 thisVal

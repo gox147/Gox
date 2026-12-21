@@ -889,9 +889,18 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 	// 解析为方法/访问器, 视为 PrivateSet 命中只读方法 → TypeError。
 	// 判据靠"定义位置"而非"值是否为函数": 私有字段也可存函数, 但字段恒落
 	// 实例自有属性; 同名混编码键含类专属前缀, 不会与父类原型链键相撞。
-	if pk, isPrivate := privateHiddenKey(index); isPrivate && privateWriteIsReadOnly(obj, pk) {
-		return vm.throwNamedOrHandled("TypeError",
-			"Cannot assign to a private method or accessor")
+	if pk, isPrivate := privateHiddenKey(index); isPrivate {
+		// PrivateSet 要求接收者已拥有该私有元素 (字段在实例上 / 方法访问器在
+		// 原型上); 否则抛 TypeError (receiver does not have the required
+		// private element)。例如字段初始化器引用尚未添加的 #x。
+		if !privateBrandOK(obj, index) {
+			return vm.throwNamedOrHandled("TypeError",
+				"receiver does not have the required private element")
+		}
+		if privateWriteIsReadOnly(obj, pk) {
+			return vm.throwNamedOrHandled("TypeError",
+				"Cannot assign to a private method or accessor")
+		}
 	}
 	// 原始值基的属性写入: 规范 ToObject 只产生临时包装, [[Set]] 恒 false;
 	// 严格模式按 PutValue step 6.b 抛 TypeError。

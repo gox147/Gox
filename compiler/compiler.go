@@ -79,6 +79,11 @@ type Compiler struct {
 	// 类体外的 #x 访问在此前缀为空时报编译错 (类外私有访问非法)。
 	currentPrivatePrefix string
 
+	// privateEnvs 是编译期词法私有名环境栈 (由外到内)。每帧记录该 class
+	// 本次求值的私有键前缀槽位与声明的私有裸名集合; 私有名解析从内向外
+	// 查声明帧 (嵌套类可访问外层类私有名, 内层同名遮蔽外层)。
+	privateEnvs []privateEnvFrame
+
 	// privateClassSeq 私有类序号: 每个 class 递增, 拼进私有键前缀保证唯一。
 	privateClassSeq int
 	// superClassSeq 合成父类局部变量序号: 非 Identifier 形式的 extends

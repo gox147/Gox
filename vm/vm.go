@@ -93,6 +93,10 @@ type VM struct {
 	// (currentFrameIsStrict: 严格 delete / [[Set]] 失败 TypeError / eval 继承)
 	// 必须看它。由 RunCompiled / RunCompiledAsync 从 compiler.MainStrict() 盖章。
 	mainStrict bool
+	// privateKeySeq 为 class 私有名生成每次求值唯一的运行时键前缀
+	// (OP_NEW_PRIVATE_BASE)。同一次类求值的字段/方法共享同一前缀,
+	// 不同求值互不相同 —— 对应规范 per-evaluation private brand。
+	privateKeySeq uint64
 
 	// generator 支持
 	currentGenerator *object.Generator // 当前正在执行的 generator (OP_YIELD 时使用)

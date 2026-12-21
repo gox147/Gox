@@ -72,10 +72,16 @@ type Frame struct {
 	// 路径抛 ReferenceError (this 的 TDZ 语义)。二者由 callClosure 装配帧时写入。
 	IsDerivedConstructor bool
 	SuperCalled          bool
-	Constants            *bytecode.ConstantPool
-	ModifiedSlots        map[int]bool      // 修改过的 slot (用于 popFrame 传播)
-	CreatedClosures      []*object.Closure // 本帧创建的闭包 (用于 STORE 传播)
-	SharedCells          []object.Value    // 外层 binding cell (== 创建它的帧的 Locals 数组)
+	// IsSuperCtorCall 标记本帧是经 super() 调用的父类 JS 构造器帧:
+	// 返回时按 [[Construct]] 语义把结果（显式返回对象，否则为本帧构造的
+	// this）回填到 SuperCaller.This，使派生构造器随后的字段初始化与 this
+	// 引用落在同一对象上（Base 返回替代对象时派生实例即该对象）。
+	IsSuperCtorCall bool
+	SuperCaller     *Frame
+	Constants       *bytecode.ConstantPool
+	ModifiedSlots   map[int]bool      // 修改过的 slot (用于 popFrame 传播)
+	CreatedClosures []*object.Closure // 本帧创建的闭包 (用于 STORE 传播)
+	SharedCells     []object.Value    // 外层 binding cell (== 创建它的帧的 Locals 数组)
 
 	// ===== 迭代边界的共享前缀模型 (rUm0q6) =====
 	//
