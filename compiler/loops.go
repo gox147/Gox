@@ -12,6 +12,7 @@ func (c *Compiler) compileForOfStatement(stmt *ast.ForOfStatement) error {
 	if stmt.Await {
 		return c.compileForAwaitOfStatement(stmt)
 	}
+	c.emitCompletionReset()
 
 	closeSlot := c.allocHiddenSlot()
 
@@ -213,6 +214,7 @@ func (c *Compiler) compileForOfStatement(stmt *ast.ForOfStatement) error {
 //     路径上 close 的异常照常传播。done 正常出口与 continue 不调 return()。
 
 func (c *Compiler) compileForAwaitOfStatement(stmt *ast.ForOfStatement) error {
+	c.emitCompletionReset()
 	// async 函数体内合法; 模块顶层 (TLA) 同样合法 —— 它与顶层 await 走
 	// 同一条"主单元当生成器"的驱动路径。
 	if c.moduleMode && c.fnDepth == 0 {
@@ -408,6 +410,7 @@ func (c *Compiler) compileForOfTargetAssign(target ast.Expression) error {
 }
 
 func (c *Compiler) compileForInStatement(stmt *ast.ForInStatement) error {
+	c.emitCompletionReset()
 	// 编译被迭代对象
 	if err := c.compileExpression(stmt.Iterable); err != nil {
 		return err
@@ -536,6 +539,7 @@ func (c *Compiler) compileForStatement(stmt *ast.ForStatement) error {
 }
 
 func (c *Compiler) compileForStatementCore(stmt *ast.ForStatement) error {
+	c.emitCompletionReset()
 	c.emitter.EmitNoOperand(bytecode.OP_PUSH_SCOPE)
 	prevScope := c.scope
 	c.scope = NewSymbolScope(prevScope)
@@ -545,7 +549,11 @@ func (c *Compiler) compileForStatementCore(stmt *ast.ForStatement) error {
 
 	// init
 	if stmt.Init != nil {
-		if err := c.compileStatement(stmt.Init); err != nil {
+		// init 里的表达式语句不是循环体的完成值来源 (for 头部的求值不写入
+		// eval 完成值), 临时关闭追踪。
+		if err := c.withoutCompletion(func() error {
+			return c.compileStatement(stmt.Init)
+		}); err != nil {
 			return err
 		}
 	}

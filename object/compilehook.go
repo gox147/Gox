@@ -56,6 +56,9 @@ type EvalCompileOptions struct {
 	// SuperHome: 直接 eval 调用点的 super home 上下文。SuperProperty 是否
 	// 合法由 Has 决定; SuperCall (super()) 恒不合法 (18.2.1.1.2)。
 	SuperHome EvalSuperHome
+	// EvalCompletionValue: 开启「语句完成值」追踪 —— 多语句 eval 源码的
+	// 包装函数返回最后一个语句的完成值 (规范 sec-performeval; 仅 runGlobalEval 的多语句包装需要置位)。
+	EvalCompletionValue bool
 }
 
 var compileSourceHook CompileSourceFunc

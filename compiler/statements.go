@@ -354,6 +354,7 @@ func (c *Compiler) compileWithStatement(stmt *ast.WithStatement) error {
 	if c.strict {
 		return fmt.Errorf("compiler: SyntaxError: Strict mode code may not include a with statement")
 	}
+	c.emitCompletionReset()
 	// 对象表达式在外层环境求值 (不受本 with 影响)。
 	if err := c.compileExpression(stmt.Object); err != nil {
 		return err
@@ -412,6 +413,7 @@ func (c *Compiler) compileCatchBodyWithParam(param ast.Expression, body *ast.Blo
 }
 
 func (c *Compiler) compileIfStatement(stmt *ast.IfStatement) error {
+	c.emitCompletionReset()
 	// 编译条件
 	if err := c.compileExpression(stmt.Condition); err != nil {
 		return err
@@ -446,6 +448,7 @@ func (c *Compiler) compileIfStatement(stmt *ast.IfStatement) error {
 }
 
 func (c *Compiler) compileWhileStatement(stmt *ast.WhileStatement) error {
+	c.emitCompletionReset()
 	loopStart := c.emitter.Pos()
 
 	// 编译条件
@@ -496,6 +499,7 @@ func (c *Compiler) compileWhileStatement(stmt *ast.WhileStatement) error {
 }
 
 func (c *Compiler) compileDoWhileStatement(stmt *ast.DoWhileStatement) error {
+	c.emitCompletionReset()
 	loopStart := c.emitter.Pos()
 
 	// 块作用域
@@ -575,6 +579,7 @@ func (c *Compiler) compileThrowStatement(stmt *ast.ThrowStatement) error {
 }
 
 func (c *Compiler) compileTryStatement(stmt *ast.TryStatement) error {
+	c.emitCompletionReset()
 	// 无 catch 无 finally: 不需要 try handler，直接编译 body。
 	if stmt.CatchBody == nil && stmt.FinallyBody == nil {
 		return c.compileBlockStatement(stmt.Body)
@@ -647,6 +652,9 @@ func (c *Compiler) compileTryStatement(stmt *ast.TryStatement) error {
 	// === catch 体 (异常落点, 栈顶 = 错误值) ===
 	if hasCatch {
 		c.emitter.PatchJump(tryJump)
+		// catch 体完成值独立起算 (规范: catch 的 completion 不继承 try 体
+		// 抛错前已写入的部分值)。
+		c.emitCompletionReset()
 
 		var catchFinally int
 		if hasFinally {
@@ -701,7 +709,11 @@ func (c *Compiler) compileTryStatement(stmt *ast.TryStatement) error {
 	// === finally 体 (共享一份, 三条路径都到这) ===
 	if hasFinally {
 		c.emitter.PatchJump(finallyJump) // try 侧 PUSH_FINALLY 的目标
-		if err := c.compileBlockStatement(stmt.FinallyBody); err != nil {
+		// finally 体的表达式值不参与 eval 完成值 (规范 13.15.8: 只保留
+		// try/catch 的 completion), 编译时临时关闭追踪。
+		if err := c.withoutCompletion(func() error {
+			return c.compileBlockStatement(stmt.FinallyBody)
+		}); err != nil {
 			return err
 		}
 		c.emitter.EmitNoOperand(bytecode.OP_END_FINALLY)
@@ -711,6 +723,7 @@ func (c *Compiler) compileTryStatement(stmt *ast.TryStatement) error {
 }
 
 func (c *Compiler) compileSwitchStatement(stmt *ast.SwitchStatement) error {
+	c.emitCompletionReset()
 	// 编译判别表达式
 	if err := c.compileExpression(stmt.Discriminant); err != nil {
 		return err

@@ -139,6 +139,13 @@ type Compiler struct {
 	// 不该触碰外层帧的 try 条目。
 	tryScopes []tryScope
 
+	// evalCompletion 标记本编译单元是 eval 多语句包装: 最外层包装函数体
+	// 启用语句完成值追踪 (SetEvalCompletion 注入; 仅 runGlobalEval 多语句
+	// 包装使用)。嵌套函数恒不追踪 (函数体隐式返回 undefined)。
+	evalCompletion bool
+	// completionSlot 是当前函数体承载语句完成值的隐藏局部槽 (-1 = 未启用)。
+	completionSlot int
+
 	// finallyRetSlot 是「穿 finally 的 return 值」暂存槽 (惰性分配, -1 = 未分配)。
 	//
 	// 值必须经槽位而不是求值栈传递: 内联的 finally 体里若还有 return /
@@ -265,6 +272,7 @@ func New() *Compiler {
 		scope:                NewFunctionScope(nil),
 		currentArgumentsSlot: -1,
 		finallyRetSlot:       -1,
+		completionSlot:       -1,
 	}
 }
 
@@ -403,6 +411,15 @@ func (c *Compiler) compileStatement(stmt ast.Statement) error {
 	case *ast.ExpressionStatement:
 		if node.Expression == nil {
 			// 空语句 (单独的 ;): 无操作
+			return nil
+		}
+		// eval 完成值追踪: 表达式语句的值是脚本完成值的一部分, 写入隐藏槽
+		// (不做 POP 丢弃; 也不走下面的死值对丢弃优化)。
+		if c.completionSlot >= 0 {
+			if err := c.compileExpression(node.Expression); err != nil {
+				return err
+			}
+			c.emitter.Emit(bytecode.OP_STORE, uint16(c.completionSlot))
 			return nil
 		}
 		// 死值对消除 (T3-4 第三十六批): 表达式语句若整体就是一条标识符赋值

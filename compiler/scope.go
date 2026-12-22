@@ -55,6 +55,18 @@ func (c *Compiler) lookupControl(label string, isContinue bool) *controlContext 
 		if len(c.controlStack) == 0 {
 			return nil
 		}
+		// 无标签 continue 的目标是最近一层**循环** (规范 14.8.1):
+		// 位于循环内的 switch 也在 controlStack 顶层, 但它不是循环 —
+		// 必须跨过非循环 context 继续向外找 (do{switch(x){case: continue}}
+		// while(false) 合法)。break 则取最内层 context (switch 也是 break 目标)。
+		if isContinue {
+			for i := len(c.controlStack) - 1; i >= 0; i-- {
+				if c.controlStack[i].isLoop {
+					return c.controlStack[i]
+				}
+			}
+			return nil
+		}
 		return c.controlStack[len(c.controlStack)-1]
 	}
 	for i := len(c.controlStack) - 1; i >= 0; i-- {
@@ -714,7 +726,9 @@ func (c *Compiler) emitTryUnwind(targetDepth int) error {
 		// append 把新条目写回 saved 的底层数组、污染外层视角。
 		saved := c.tryScopes
 		c.tryScopes = saved[:i:i]
-		err := c.compileBlockStatement(sc.finallyBody)
+		err := c.withoutCompletion(func() error {
+			return c.compileBlockStatement(sc.finallyBody)
+		})
 		c.tryScopes = saved
 		if err != nil {
 			return err

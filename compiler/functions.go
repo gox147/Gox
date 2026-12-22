@@ -185,6 +185,12 @@ func (c *Compiler) compileFunctionWithStrict(strict bool, name string, params []
 // 写入对应槽位。参数与 selfName 同名时参数优先 (规范行为)。
 
 func (c *Compiler) compileFunctionSelf(name, selfName string, params []*ast.Parameter, body *ast.BlockStatement, isArrow, isGenerator, isAsync bool) (*bytecode.FunctionMetadata, error) {
+	// 函数边界关闭 eval 完成值追踪 (保存/恢复外层值): 只有最外层包装函数
+	// (fnDepth==1) 才在下方按 evalCompletion 开启; 嵌套函数体恒不追踪。
+	prevCompletionSlot := c.completionSlot
+	c.completionSlot = -1
+	defer func() { c.completionSlot = prevCompletionSlot }()
+
 	// 函数嵌套层数 +1: 顶层 await (TLA) 只在 fnDepth==0 判定, 任何函数
 	// (含 async 的内层 generator 体) 都在 >=1 层。defer 覆盖所有返回路径,
 	// 包括下方 async / async generator 的早退分支。
@@ -278,6 +284,12 @@ func (c *Compiler) compileFunctionSelf(name, selfName string, params []*ast.Para
 		selfSlot = sym.Slot
 	}
 
+	// eval 多语句包装: 只在最外层包装函数体 (fnDepth==1) 启用完成值追踪,
+	// 隐藏槽分配在参数/arguments/self 之后, 不改既有局部槽布局。
+	if c.evalCompletion && c.fnDepth == 1 {
+		c.completionSlot = c.allocHiddenSlot()
+	}
+
 	// 编译函数体
 	prevEmitter := c.emitter
 	c.emitter = NewEmitter()
@@ -322,6 +334,11 @@ func (c *Compiler) compileFunctionSelf(name, selfName string, params []*ast.Para
 		}
 	}
 
+	// eval 完成值槽初始化为 undefined (语句表完成值起算点)。
+	if c.completionSlot >= 0 {
+		c.emitter.EmitNoOperand(bytecode.OP_UNDEFINED)
+		c.emitter.Emit(bytecode.OP_STORE, uint16(c.completionSlot))
+	}
 	// 在函数体内不自动添加 PUSH_SCOPE/POP_SCOPE (函数本身已有作用域)
 	// 函数体里的 using 声明: 在函数体退出 (含 return / 抛异常) 时逆序释放。
 	if err := c.withDisposeScope(body.Statements, func() error {
@@ -329,8 +346,13 @@ func (c *Compiler) compileFunctionSelf(name, selfName string, params []*ast.Para
 	}); err != nil {
 		return nil, err
 	}
-	// 默认返回 undefined
-	c.emitter.EmitNoOperand(bytecode.OP_RETURN_VOID)
+	// 默认返回 undefined; eval 完成值追踪开启时返回语句表完成值。
+	if c.completionSlot >= 0 {
+		c.emitter.Emit(bytecode.OP_LOAD, uint16(c.completionSlot))
+		c.emitter.EmitNoOperand(bytecode.OP_RETURN)
+	} else {
+		c.emitter.EmitNoOperand(bytecode.OP_RETURN_VOID)
+	}
 
 	fnIns := c.emitter.Bytes()
 	fnSrcPositions := c.srcPositions

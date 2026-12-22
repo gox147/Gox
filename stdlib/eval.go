@@ -66,6 +66,14 @@ func setupEvalAndMisc(env *runtime.Environment, reg *object.RealmRegistry) {
 		if !hasEvalNT {
 			evalNTAllowed = false
 		}
+		// 类字段初始化器内直接 eval: 字段初始化器在构造器帧内联编译, 但规范
+		// 上初始化器语境没有 [[Construct]] 目标, new.target 恒为 undefined,
+		// 直接 eval 词法继承这一点 (允许出现, 值为 undefined; Node 实测一致)。
+		// 否则会把构造器帧的 new.target 误带进 eval (test262
+		// class/elements/**/direct-eval-err-contains-newtarget)。
+		if restrictedInit {
+			evalNewTarget = object.UndefinedSingleton
+		}
 		// 直接 eval 的 super home 上下文 (roiE5Z): 调用点函数有 [[HomeObject]]
 		// (类方法/对象方法/字段初始化器等) 时, eval 源码的 super.x 合法并按该
 		// home 解析; Has=false 的语境 (全局/普通函数/箭头内) super.x 仍
@@ -224,6 +232,57 @@ func startsWithBrace(src string) bool {
 	return len(src) > 0 && src[0] == '{'
 }
 
+// looksLikeDeclaration 报告源码在语句位置是否以声明语句开头 (var/let/const/
+// function/class/async function ...)。这类源码不能走表达式包装 return (expr):
+// 括号会把声明改写成表达式 (class C {} → ClassExpression), eval 完成值也从
+// 规范要求的 undefined 变成类/函数值 (cptn-decl 一族), 且 function(){} 这类
+// 非法声明会被包装成合法表达式。交给多语句包装按语句表解析。
+func looksLikeDeclaration(src string) bool {
+	s := strings.TrimLeft(src, " \t\r\n\f\v")
+	isSpace := func(b byte) bool {
+		return b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '\f' || b == '\v'
+	}
+	isNameStart := func(b byte) bool {
+		return b == '_' || b == '$' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b >= 0x80
+	}
+	// 关键字后必须有空白 (或 function 后直接 '*'), 去掉空白后看声明的名字起点。
+	afterKeyword := func(kw string) (string, bool) {
+		if !strings.HasPrefix(s, kw) {
+			return "", false
+		}
+		rest := s[len(kw):]
+		if rest == "" || !isSpace(rest[0]) {
+			return "", false
+		}
+		return strings.TrimLeft(rest, " \t\r\n\f\v"), true
+	}
+	for _, kw := range []string{"var", "let", "const", "class"} {
+		if rest, ok := afterKeyword(kw); ok {
+			if rest != "" && (isNameStart(rest[0]) || rest[0] == '{' || rest[0] == '[') {
+				return true
+			}
+		}
+	}
+	if rest, ok := afterKeyword("function"); ok {
+		if strings.HasPrefix(rest, "*") {
+			rest = strings.TrimLeft(rest[1:], " \t\r\n")
+			if rest == "" {
+				return false
+			}
+		}
+		return rest != "" && (isNameStart(rest[0]) || rest[0] == '(')
+	}
+	if rest, ok := afterKeyword("async"); ok {
+		if strings.HasPrefix(rest, "function") {
+			r := rest[len("function"):]
+			if strings.HasPrefix(r, "*") || (r != "" && isSpace(r[0])) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // splitStrictDirective 从源码里剥出前导的 "use strict" 指令 (若存在)。
 // 返回 (strict, rest): strict 表示源码带严格指令; rest 是剥掉指令与紧随其
 // 分号后的剩余源码。
@@ -285,7 +344,7 @@ func splitStrictDirective(src string) (bool, string) {
 func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, callerStrict bool, evalNewTarget object.Value, allowNewTarget bool, superHome object.EvalSuperHome, selfName string, selfVal object.Value, hasSelf bool) object.Value {
 	// parseErr 记录最后一次解析/编译失败的原因, 用于拼进 SyntaxError 帮助定位
 	var parseErr string
-	buildAndRun := func(body string, callArgs []object.Value) object.Value {
+	buildAndRun := func(body string, callArgs []object.Value, completion bool) object.Value {
 		// 编译: 语境三选一, 全部走 eval 专用编译桥 (evalTopLevel=true,
 		// 看板 rabcWh: eval 源码按 Script goal 解析, 顶层 using / await using
 		// 声明是 SyntaxError, 块内/函数体内的 using 仍合法) ——
@@ -299,17 +358,28 @@ func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, 
 		// 的包装掩盖)。
 		var fn *object.CompiledFunction
 		var err error
-		switch {
-		case superHome.Has:
+		if completion {
+			// 多语句包装: 开启语句完成值追踪 (规范 sec-performeval: eval 返回
+			// 脚本语句表的完成值, 而非恒 undefined)。
 			fn, err = object.CompileSourceWithOpts(body, object.EvalCompileOptions{
-				AllowNewTarget: allowNewTarget,
-				EvalTopLevel:   true,
-				SuperHome:      superHome,
+				AllowNewTarget:      allowNewTarget,
+				EvalTopLevel:        true,
+				SuperHome:           superHome,
+				EvalCompletionValue: true,
 			})
-		case allowNewTarget:
-			fn, err = object.CompileSourceAllowingNewTarget(body)
-		default:
-			fn, err = object.CompileSourceEval(body)
+		} else {
+			switch {
+			case superHome.Has:
+				fn, err = object.CompileSourceWithOpts(body, object.EvalCompileOptions{
+					AllowNewTarget: allowNewTarget,
+					EvalTopLevel:   true,
+					SuperHome:      superHome,
+				})
+			case allowNewTarget:
+				fn, err = object.CompileSourceAllowingNewTarget(body)
+			default:
+				fn, err = object.CompileSourceEval(body)
+			}
 		}
 		if err != nil {
 			// 记录最近一次失败原因 (多语句包装那轮的错误最贴近源码位置)
@@ -354,6 +424,12 @@ func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, 
 	directive := ""
 	if strictSource || callerStrict {
 		directive = "\"use strict\";\n"
+		// 调用者严格而源码自身无指令时: 注入的 "use strict" 只为给包装函数
+		// 盖严格性, 不属于用户源码, 不该成为语句完成值 —— 补一条 void 0
+		// 表达式把完成值复位为 undefined。
+		if callerStrict && !strictSource {
+			directive += "void 0;\n"
+		}
 	}
 	// 命名函数表达式自引用绑定注入: 仅在严格语境下注入不可变 const 绑定
 	// (规范: 严格模式下对名字赋值抛 TypeError; 非严格模式应静默忽略, 但 Gox
@@ -376,13 +452,13 @@ func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, 
 	// (报 `g is not defined`)。这类源码必须交给下面的多语句包装按语句表解析。
 	// 见 test262 language/statementList/eval-block-with-statment-regexp-literal-flags.js
 	// (看板 r9HBA8)。
-	if expr := trimTrailingSemicolons(body); expr != "" && !startsWithBrace(expr) {
-		if r := buildAndRun("(function("+selfParam+"){\n"+directive+selfDecl+" return ("+expr+") })", callArgs); r != nil {
+	if expr := trimTrailingSemicolons(body); expr != "" && !startsWithBrace(expr) && !looksLikeDeclaration(expr) {
+		if r := buildAndRun("(function("+selfParam+"){\n"+directive+selfDecl+" return ("+expr+") })", callArgs, false); r != nil {
 			return r
 		}
 	}
 	// 2) 多语句包装: 函数体 (指令仍置于体首, 保证严格语义)
-	if r := buildAndRun("(function("+selfParam+"){\n"+directive+selfDecl+src+"\n})", callArgs); r != nil {
+	if r := buildAndRun("(function("+selfParam+"){\n"+directive+selfDecl+src+"\n})", callArgs, true); r != nil {
 		return r
 	}
 	if parseErr != "" {
