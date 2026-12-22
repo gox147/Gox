@@ -55,19 +55,24 @@ var builtinLengthProbes = []struct {
 	{"Object.assign", 2},
 	{"Number.isInteger", 1},
 	{"Map.prototype.get", 1},
-	{"Function", 1},                    // 基线 1（规范 1）
-	{"String", 0},                      // 同上
-	{"String.prototype.slice", 0},      // 同上（规范 2）
-	{"String.prototype.charCodeAt", 0}, // 同上（规范 1）
+	{"Function", 1}, // 规范 1
+	// 以下三处此前按 2026-11-20 基线钉在 0（规范 1 / 2 / 1，§3.4.9.6 记为
+	// "与规范不符、本批不修"）。持续攻坚 round70 显式纠偏：表里补上
+	// String / String.prototype.slice / String.prototype.charCodeAt。
+	{"String", 1},
+	{"String.prototype.slice", 2},
+	{"String.prototype.charCodeAt", 1},
+	{"Array.isArray", 1},
+	{"Object.create", 2},
 }
 
 // 值为 0 的探针单独一张表：它们是"跳过不写"这类优化最先踩坏的一批。
 var zeroLengthProbes = []string{
-	"Array.isArray",
 	"Array.prototype.toString",
-	"Object.create",
 	"String.prototype.normalize",
 	"String.prototype.trimEnd",
+	// round70 显式纠偏: Array.isArray 规范 length 1、Object.create 规范 2,
+	// 此前表里缺键才落到 0; 移出零值表, 改由 builtinLengthProbes 钉住。
 }
 
 func TestBuiltinLengthSemantics(t *testing.T) {
@@ -112,7 +117,6 @@ func TestBuiltinLengthSemantics(t *testing.T) {
 
 func TestBuiltinLengthSemanticsZero(t *testing.T) {
 	env := stdlib.SetupGlobals()
-	// Object.create.length === 2 —— 先纠一个常见误记，再用真实 0 参函数做断言。
 	for _, path := range zeroLengthProbes {
 		fn := asFuncObj(t, path, resolvePath(t, env, path))
 		desc, ok := fn.OwnDescriptor("length")

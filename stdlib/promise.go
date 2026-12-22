@@ -152,6 +152,86 @@ func newPromiseCapability(thisVal object.Value) (*promiseCapability, object.Valu
 	return cap, nil
 }
 
+// promiseInvoke 实现规范 Invoke(V, P, args): GetV(V,P) 后以 V 为 receiver
+// 调用; 属性读取/调用抛出原样传播。V 为 null/undefined 时 GetV 抛 TypeError。
+func promiseInvoke(v object.Value, name string, args ...object.Value) object.Value {
+	if v == nil || v == object.UndefinedSingleton || v == object.NullSingleton {
+		return object.NewTypeError("Cannot read properties of %s (reading '%s')", object.TypeOf(v), name)
+	}
+	method, _ := v.GetProperty(name)
+	if ev := callbackThrown(); ev != nil {
+		return ev
+	}
+	if !object.IsCallable(method) {
+		return object.NewTypeError("'%s' is not a function", name)
+	}
+	res := object.CallFunction(method, v, args...)
+	if ev := callbackThrown(); ev != nil {
+		return ev
+	}
+	return res
+}
+
+// promiseSpeciesConstructor 实现 SpeciesConstructor(O, defaultCtor) (§7.3.22):
+// constructor 为 undefined 回退默认构造器; 非 Object → TypeError;
+// @@species 为 undefined/null 回退; 结果不可构造 → TypeError。
+func promiseSpeciesConstructor(o object.Value, defaultCtor object.Value) (object.Value, object.Value) {
+	ctorVal, _ := o.GetProperty("constructor")
+	if ev := callbackThrown(); ev != nil {
+		return nil, ev
+	}
+	if ctorVal == nil || isUndefinedVal(ctorVal) {
+		return defaultCtor, nil
+	}
+	if !object.IsObjectValue(ctorVal) {
+		return nil, object.NewErrorWithName("TypeError", "Promise: constructor is not an object")
+	}
+	var speciesVal object.Value = object.UndefinedSingleton
+	if sym := object.GetGlobalSymbol("Symbol.species"); sym != nil {
+		if desc, found := object.LookupSymbolPropertyDescriptorChain(ctorVal, sym); found {
+			speciesVal = desc.Value
+			if acc, isAcc := speciesVal.(*object.Accessor); isAcc {
+				if acc.Getter == nil {
+					speciesVal = object.UndefinedSingleton
+				} else {
+					speciesVal = object.CallFunction(acc.Getter, ctorVal)
+					if ev := callbackThrown(); ev != nil {
+						return nil, ev
+					}
+				}
+			}
+		}
+	}
+	if speciesVal == nil || isUndefinedVal(speciesVal) || speciesVal == object.NullSingleton {
+		return defaultCtor, nil
+	}
+	if !object.IsConstructor(speciesVal) {
+		return nil, object.NewErrorWithName("TypeError", "Promise: species is not a constructor")
+	}
+	return speciesVal, nil
+}
+
+// promiseResolveWithCtor 实现 PromiseResolve(C, x) (§27.2.4.7).
+func promiseResolveWithCtor(C, x object.Value) (object.Value, object.Value) {
+	if p, ok := x.(*object.Promise); ok {
+		ctorVal, _ := p.GetProperty("constructor")
+		if ev := callbackThrown(); ev != nil {
+			return nil, ev
+		}
+		if strictEqualValues(ctorVal, C) {
+			return p, nil
+		}
+	}
+	cap, errVal := newPromiseCapability(C)
+	if errVal != nil {
+		return nil, errVal
+	}
+	if ev := cap.callResolve(x); ev != nil {
+		return nil, ev
+	}
+	return cap.result(), nil
+}
+
 // setupPromise 设置 Promise 构造器。
 func setupPromise(env *runtime.Environment, reg *object.RealmRegistry) {
 	promiseProto := setupPromiseProto(reg)
@@ -191,6 +271,7 @@ func setupPromise(env *runtime.Environment, reg *object.RealmRegistry) {
 			return object.UndefinedSingleton
 		})
 		resolve.NotConstructable = true
+		resolve.SetFunctionLength(1)
 
 		reject := object.NewBuiltin("", func(args ...object.Value) object.Value {
 			if !alreadyResolved {
@@ -204,6 +285,7 @@ func setupPromise(env *runtime.Environment, reg *object.RealmRegistry) {
 			return object.UndefinedSingleton
 		})
 		reject.NotConstructable = true
+		reject.SetFunctionLength(1)
 
 		// 调用 executor(resolve, reject)
 		// 规范: executor 抛出的异常应让 Promise reject。
@@ -390,6 +472,7 @@ func setupPromise(env *runtime.Environment, reg *object.RealmRegistry) {
 				return object.UndefinedSingleton
 			})
 			resolveFn.(*object.BuiltinFunction).NotConstructable = true
+			resolveFn.(*object.BuiltinFunction).SetFunctionLength(1)
 			rejectFn = object.NewBuiltin("", func(rargs ...object.Value) object.Value {
 				if !settled {
 					settled = true
@@ -398,6 +481,7 @@ func setupPromise(env *runtime.Environment, reg *object.RealmRegistry) {
 				return object.UndefinedSingleton
 			})
 			rejectFn.(*object.BuiltinFunction).NotConstructable = true
+			rejectFn.(*object.BuiltinFunction).SetFunctionLength(1)
 		} else {
 			// 用户构造器路径: 用注册进 capability 的 resolve/reject。
 			resolveFn = cap.resolve
@@ -1252,99 +1336,78 @@ func setupPromiseProto(reg *object.RealmRegistry) *object.Object {
 	p.SetBuiltinProperty("then", thenBuiltin)
 	setRealmPromiseProtoThen(reg, thenBuiltin)
 
-	// catch(onRejected)
+	// catch(onRejected) — 规范 27.2.5.1:
+	//   Return ? Invoke(promise, "then", « undefined, onRejected »).
+	// 不再要求 this 是 *Promise: 对象可强制转换的 this 也要走其 then
+	// (this-value-obj-coercible / invokes-then / this-value-then-poisoned 族)。
 	p.SetBuiltinProperty("catch", object.NewBuiltinMethod("catch", func(this object.Value, args ...object.Value) object.Value {
-		promise, ok := this.(*object.Promise)
-		if !ok {
-			return thisTypeError("Promise", "catch", this)
-		}
-		var onRejected object.Value
-		if len(args) > 0 {
+		var onRejected object.Value = object.UndefinedSingleton
+		if len(args) > 0 && args[0] != nil {
 			onRejected = args[0]
 		}
-		return promise.Catch(onRejected)
+		return promiseInvoke(this, "then", object.UndefinedSingleton, onRejected)
 	}))
 
-	// finally(onFinally) (T7, ES2019 thenable 口径):
-	//   1. RequireObjectCoercible(this);
-	//   2. then = Get(this, "then"), 不可调用 → TypeError;
-	//   3. 若 onFinally 不可调用, 直通包装器; 否则先调 onFinally 再透传结果;
-	//   4. result = then.call(this, wrapperFulfilled, wrapperRejected)。
+	// finally(onFinally) — 规范 27.2.5.3:
+	//   1. Type(this) 非 Object → TypeError;
+	//   2. C = SpeciesConstructor(this, %Promise%);
+	//   3. onFinally 不可调用 → thenFinally = catchFinally = onFinally 直通;
+	//   4. 否则包装器: Call(onFinally) → PromiseResolve(C, result)
+	//      → Invoke(promise, "then", « valueThunk/thrower »);
+	//   5. Invoke(this, "then", « thenFinally, catchFinally »)。
 	p.SetBuiltinProperty("finally", object.NewBuiltinMethod("finally", func(this object.Value, args ...object.Value) object.Value {
-		// RequireObjectCoercible
-		if this == nil || this == object.UndefinedSingleton || this == object.NullSingleton {
-			return object.NewTypeError("Promise.prototype.finally called on null or undefined")
+		if !object.IsObjectValue(this) {
+			return object.NewTypeError("Promise.prototype.finally called on non-object")
 		}
-		var onFinally object.Value
-		if len(args) > 0 {
+		var onFinally object.Value = object.UndefinedSingleton
+		if len(args) > 0 && args[0] != nil {
 			onFinally = args[0]
 		}
-		// Get(this, "then") — 支持用户覆写 (含普通对象 this)
-		getter, hasGet := this.(interface {
-			GetProperty(string) (object.Value, bool)
-		})
-		if !hasGet {
-			return thisTypeError("Promise", "finally", this)
+		C, errVal := promiseSpeciesConstructor(this, currentPromiseCtor())
+		if errVal != nil {
+			return errVal
 		}
-		thenVal, _ := getter.GetProperty("then")
-		if cbErr := object.TakeCallbackError(); cbErr != nil {
-			// then getter 抛错 → 原样透传 (this-value-then-poisoned)
-			if thrown := object.TakeCallbackErrorValue(); thrown != object.UndefinedSingleton {
-				if e, isErr := thrown.(*object.Error); isErr {
-					return e
-				}
-			}
-			return object.NewErrorWithName("Error", cbErr.Error())
+		if !object.IsCallable(onFinally) {
+			// 步骤 5: thenFinally = catchFinally = onFinally
+			return promiseInvoke(this, "then", onFinally, onFinally)
+		}
+		thenVal, _ := this.GetProperty("then")
+		if ev := callbackThrown(); ev != nil {
+			return ev
 		}
 		if !object.IsCallable(thenVal) {
 			return object.NewTypeError("Promise.prototype.finally: 'then' is not a function")
 		}
-		// 直通包装器 (onFinally 不可调用): 值/原因原样透传
-		passF := object.NewBuiltin("__finally_pass_f", func(fargs ...object.Value) object.Value {
-			return argAt(fargs, 0)
-		})
-		passR := object.NewBuiltin("__finally_pass_r", func(fargs ...object.Value) object.Value {
-			pr := object.NewPromise()
-			pr.Reject(argAt(fargs, 0))
-			return pr
-		})
-		if !object.IsCallable(onFinally) {
-			return object.CallFunction(thenVal, this, passF, passR)
-		}
-		// onFinally 可调用: 包装器先执行 onFinally, 结果经 PromiseResolve 透传;
-		// onFinally 抛错 → 该反应转为 rejection。
-		finallyWrapper := func(mode int) object.Value {
-			return object.NewBuiltin("__finally_wrapper", func(wargs ...object.Value) object.Value {
+		makeWrapper := func(rejectMode bool) object.Value {
+			w := object.NewBuiltin("", func(wargs ...object.Value) object.Value {
 				v := argAt(wargs, 0)
-				if object.IsCallable(onFinally) {
-					ret := object.CallFunction(onFinally, object.UndefinedSingleton)
-					if thrown := object.TakeThrownValue(); thrown != object.UndefinedSingleton {
-						pr := object.NewPromise()
-						// onFinally 抛错 → rejection reason 覆盖为抛出值
-						pr.Reject(unwrapThrown(thrown))
-						return pr
-					}
-					if ce, ok := ret.(*object.Error); ok && ce != nil {
-						pr := object.NewPromise()
-						pr.Reject(ce)
-						return pr
-					}
-					// 规范 ThenFinally / ThenFinallyRejected: onFinally 的正常
-					// 返回值不覆盖原 resolution value / rejection reason
-					// (resolution-value-no-override 族)。
+				res := object.CallFunction(onFinally, object.UndefinedSingleton)
+				if ev := callbackThrown(); ev != nil {
+					return ev
 				}
-				if mode == 1 {
-					pr := object.NewPromise()
-					pr.Resolve(v)
-					return pr
+				pr, perr := promiseResolveWithCtor(C, res)
+				if perr != nil {
+					return perr
 				}
-				pr := object.NewPromise()
-				pr.Reject(v)
-				return pr
+				var thunk *object.BuiltinFunction
+				if rejectMode {
+					thunk = object.NewBuiltin("", func(targs ...object.Value) object.Value {
+						return forThrow(v)
+					})
+				} else {
+					thunk = object.NewBuiltin("", func(targs ...object.Value) object.Value {
+						return v
+					})
+				}
+				thunk.NotConstructable = true
+				thunk.SetFunctionLength(0)
+				return promiseInvoke(pr, "then", thunk)
 			})
+			w.NotConstructable = true
+			w.SetFunctionLength(1)
+			return w
 		}
-		return object.CallFunction(thenVal, this, finallyWrapper(1), finallyWrapper(0))
+		return object.CallFunction(thenVal, this, makeWrapper(false), makeWrapper(true))
 	}))
-
 	return p
 }

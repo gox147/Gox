@@ -3226,9 +3226,11 @@ length 分支**保留**，删除/重定义序列由
 | 严格模式下给内建函数 `length` 赋值 | 静默忽略 | 抛 TypeError |
 | `delete f.length` 之后 `hasOwnProperty("length")` | false | true（可配置，删除后应重新可定义/走原型链） |
 
-第三条本批已能顺带修好（`DefineOwn` 分支），第一条要往生成表里补约 30 个键并
-让 test262 复跑，第二条要动 VM 的严格模式赋值路径 —— 都是独立提案，建议挂到
-T3-4 的 backlog，不要混进性能提交。
+第三条本批已能顺带修好（`DefineOwn` 分支）；第一条已在 round70 补表：`builtinLengths`
+由 557 条扩到 584 条（+27 个键：`String.prototype.{slice,substring,charAt,charCodeAt,concat,indexOf,lastIndexOf}`
+`String`/`String.fromCharCode`、`Object` 静态方法、`Object.create`、`Array.isArray`、`Boolean`/`Number`/`RegExp`、
+`Date.prototype.setYear`、`Error.isError`、`Map/WeakMap.prototype.getOrInsertComputed` 等），
+同步更新了分组快照与探针闸门；第二条（严格模式赋值路径）仍挂 backlog。
 
 #### 3.4.9.7 复现命令
 

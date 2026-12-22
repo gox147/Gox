@@ -109,6 +109,10 @@ func setupFunctionIntrinsics(env *runtime.Environment, reg *object.RealmRegistry
 	genFunc := object.NewBuiltin("GeneratorFunction", func(args ...object.Value) object.Value {
 		return newDynamicFunction(env, args, dynFuncGenerator)
 	})
+	// 规范 27.3.1.2: length = 1。%GeneratorFunction% 不是全局属性, 长度表
+	// 按 env 根遍历无法触达, 这里显式设置。
+	genFunc.SetFunctionLength(1)
+	genFunc.SetProperty("name", object.NewString("GeneratorFunction"))
 	genFuncProto := object.NewObjectWithProto(funcProto) // %GeneratorFunction.prototype%
 	genProto := object.NewObjectWithProto(objProto)      // %GeneratorPrototype%
 	genFuncProto.SetBuiltinProperty("prototype", genProto)
@@ -151,30 +155,36 @@ func setupFunctionIntrinsics(env *runtime.Environment, reg *object.RealmRegistry
 			}
 			return object.UndefinedSingleton
 		}
-		gp.SetBuiltinProperty("next", object.NewBuiltinMethod("next", func(this object.Value, args ...object.Value) object.Value {
+		gpNext := object.NewBuiltinMethod("next", func(this object.Value, args ...object.Value) object.Value {
 			gen, errVal := genReceiver(this, "next")
 			if errVal != nil {
 				return errVal
 			}
 			val, done := object.GeneratorNext(gen, genArg(args))
 			return genResult(val, done)
-		}))
-		gp.SetBuiltinProperty("return", object.NewBuiltinMethod("return", func(this object.Value, args ...object.Value) object.Value {
+		})
+		gpNext.SetFunctionLength(1)
+		gp.SetBuiltinProperty("next", gpNext)
+		gpReturn := object.NewBuiltinMethod("return", func(this object.Value, args ...object.Value) object.Value {
 			gen, errVal := genReceiver(this, "return")
 			if errVal != nil {
 				return errVal
 			}
 			val, done := object.GeneratorReturn(gen, genArg(args))
 			return genResult(val, done)
-		}))
-		gp.SetBuiltinProperty("throw", object.NewBuiltinMethod("throw", func(this object.Value, args ...object.Value) object.Value {
+		})
+		gpReturn.SetFunctionLength(1)
+		gp.SetBuiltinProperty("return", gpReturn)
+		gpThrow := object.NewBuiltinMethod("throw", func(this object.Value, args ...object.Value) object.Value {
 			gen, errVal := genReceiver(this, "throw")
 			if errVal != nil {
 				return errVal
 			}
 			val, done := object.GeneratorThrow(gen, genArg(args))
 			return genResult(val, done)
-		}))
+		})
+		gpThrow.SetFunctionLength(1)
+		gp.SetBuiltinProperty("throw", gpThrow)
 	}
 
 	// %AsyncFunction% + %AsyncFunction.prototype% (后者无 .prototype 属性)
@@ -182,6 +192,9 @@ func setupFunctionIntrinsics(env *runtime.Environment, reg *object.RealmRegistry
 	asyncFunc := object.NewBuiltin("AsyncFunction", func(args ...object.Value) object.Value {
 		return newDynamicFunction(env, args, dynFuncAsync)
 	})
+	// 规范 27.7.1.2: length = 1 (同 %GeneratorFunction%, 非全局属性)。
+	asyncFunc.SetFunctionLength(1)
+	asyncFunc.SetProperty("name", object.NewString("AsyncFunction"))
 	asyncFuncProto := object.NewObjectWithProto(funcProto) // %AsyncFunction.prototype%
 	asyncFuncProto.SetBuiltinProperty("constructor", asyncFunc)
 	// %AsyncFunction.prototype%[@@toStringTag] = "AsyncFunction":

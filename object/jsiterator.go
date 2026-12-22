@@ -115,6 +115,22 @@ func iteratorProtoForKind(name string) Value {
 	if sym := GetGlobalSymbol("Symbol.toStringTag"); sym != nil {
 		p.SetBuiltinSymbolProperty(sym, NewString(tag))
 	}
+	// 规范: 每种迭代器原型自带 next 方法对象 (length 0, name "next",
+	// 数据属性 {writable:true, enumerable:false, configurable:true})。
+	// 此前原型上没有 next, Object.getOwnPropertyDescriptor(proto,"next")
+	// 报 "called on non-object" (ArrayIteratorPrototype/next/length.js 等 11 条)。
+	kind := name
+	p.SetBuiltinProperty("next", NewBuiltinMethod("next", func(this Value, args ...Value) Value {
+		it, ok := this.(*JSIterator)
+		if !ok || it.Name != kind {
+			return NewTypeError("Method %sIteratorPrototype.next called on incompatible receiver", kind)
+		}
+		fn, ok := it.GetProperty("next")
+		if !ok {
+			return NewTypeError("Method %sIteratorPrototype.next is not available", kind)
+		}
+		return CallFunction(fn, it, args...)
+	}))
 	if iteratorKindProtos == nil {
 		iteratorKindProtos = make(map[string]Value)
 	}

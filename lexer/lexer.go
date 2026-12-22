@@ -1026,6 +1026,31 @@ func (l *Lexer) scanEscapeSequence(sb *strings.Builder) (legacyOctal bool, inval
 			l.readChar()
 		}
 		r, _ := hexToRune(string(digits[:]))
+		// 代理对合并: 规范里字符串是 UTF-16 码元序列, 字面量
+		// `\uD800\uDC00` 表示一对代理项 (对应同一补充平面码点)。Go 字符串按
+		// 码点存储, 分开 WriteRune 两个孤立代理项会各退化为 U+FFFD; 因此
+		// 高位代理项紧跟低位代理项转义时, 合并成单个 rune 写入。
+		if r >= 0xD800 && r <= 0xDBFF && l.peekCharAt(1) == '\\' && l.peekCharAt(2) == 'u' {
+			var lo [4]rune
+			okLo := true
+			for i := 0; i < 4; i++ {
+				ch := l.peekCharAt(i + 3)
+				if !isHexDigit(ch) {
+					okLo = false
+					break
+				}
+				lo[i] = ch
+			}
+			if okLo {
+				lr, _ := hexToRune(string(lo[:]))
+				if lr >= 0xDC00 && lr <= 0xDFFF {
+					for i := 0; i < 6; i++ {
+						l.readChar()
+					}
+					r = 0x10000 + ((r - 0xD800) << 10) + (lr - 0xDC00)
+				}
+			}
+		}
 		sb.WriteRune(r)
 	case '\n', '\r':
 		// LineContinuation: 反斜杠 + 行终止符 —— 不产生任何字符。

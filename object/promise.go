@@ -260,50 +260,6 @@ func (p *Promise) Resolve(val Value) {
 		return
 	}
 
-	// 如果 val 是 Promise，则等待它
-	if innerPromise, ok := val.(*Promise); ok {
-		innerPromise.mu.Lock()
-		if innerPromise.State == PromiseFulfilled {
-			val = innerPromise.Value
-		} else if innerPromise.State == PromiseRejected {
-			p.State = PromiseRejected
-			p.Reason = innerPromise.Reason
-			cbs := p.detachCallbacksLocked()
-			p.mu.Unlock()
-			innerPromise.mu.Unlock()
-			invokePromiseCallbacks(p, cbs)
-			return
-		} else {
-			// 内部 Promise 仍 pending，注册回调
-			innerPromise.ThenCallbacks = append(innerPromise.ThenCallbacks, PromiseCallback{
-				Callback: NewBuiltin("__inner_resolve", func(args ...Value) Value {
-					p.Resolve(args[0])
-					return UndefinedSingleton
-				}),
-				NextPromise: nil,
-			})
-			// IsCatch 必须为 true: invokePromiseCallbacks 只对 IsCatch 的回调
-			// 走 rejection 分支。此前漏标 ⇒ 内层 promise 稍后被 reject 时本
-			// 回调被静默跳过, 外层 p 永久停留 pending —— 即 "then 回调返回一个
-			// 最终会 reject 的 promise 时派生 promise 永不 reject"。
-			innerPromise.CatchCallbacks = append(innerPromise.CatchCallbacks, PromiseCallback{
-				Callback: NewBuiltin("__inner_reject", func(args ...Value) Value {
-					p.Reject(args[0])
-					return UndefinedSingleton
-				}),
-				NextPromise: nil,
-				IsCatch:     true,
-			})
-			innerPromise.mu.Unlock()
-			p.mu.Unlock()
-			return
-		}
-		innerPromise.mu.Unlock()
-	}
-
-	// 自引用检查已前移到函数入口 (见上): val==p 在内层 Promise 分支之前
-	// 就以 TypeError 拒绝。
-
 	// thenable 采纳 (规范 NewPromiseResolveThenableJob): val 是带可调用
 	// then 方法的对象时, 不能直接 fulfill, 必须异步调用 then(resolve, reject)。
 	// 此前直接把 thenable 当已 fulfill 的值, 导致 Promise.resolve(all/any/
@@ -322,14 +278,18 @@ func (p *Promise) Resolve(val Value) {
 		if IsCallable(thenV) {
 			p.mu.Unlock()
 			then := thenV
-			resolver := NewBuiltin("__thenable_resolve", func(args ...Value) Value {
+			resolver := NewBuiltin("", func(args ...Value) Value {
 				p.Resolve(argAtPromise(args, 0))
 				return UndefinedSingleton
 			})
-			rejecter := NewBuiltin("__thenable_reject", func(args ...Value) Value {
+			resolver.NotConstructable = true
+			resolver.SetFunctionLength(1)
+			rejecter := NewBuiltin("", func(args ...Value) Value {
 				p.Reject(argAtPromise(args, 0))
 				return UndefinedSingleton
 			})
+			rejecter.NotConstructable = true
+			rejecter.SetFunctionLength(1)
 			EnqueuePromiseJob(func() {
 				ret := CallFunction(then, val, resolver, rejecter)
 				if cbErr := TakeCallbackError(); cbErr != nil {
@@ -358,10 +318,6 @@ func (p *Promise) Resolve(val Value) {
 // isThenableValue 判断 val 是否为带可调用 then 方法的对象 (含函数)。
 // 原始值与不可调用 then 的对象都不是 thenable。
 func isThenableValue(val Value) bool {
-	switch val.(type) {
-	case *Promise:
-		return false // 已在上面单独处理
-	}
 	g, ok := val.(interface{ GetProperty(string) (Value, bool) })
 	if !ok {
 		return false

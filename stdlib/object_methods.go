@@ -2816,49 +2816,91 @@ func setupGlobalFunctions(env *runtime.Environment, reg *object.RealmRegistry) {
 		return primitiveWrapperForNewTarget(prim, object.GetStringProto())
 	})
 	strFn.SetProperty("name", object.NewString("String"))
-	// String.fromCharCode(...codes) — 规范: 每个码位按 ToUint16 截断
+	// String.fromCharCode(...codes) — 规范 §22.1.2.1: 每个参数 ToUint16
+	// (ToNumber 异常如 BigInt/Symbol/用户钩子抛错必须传播; 非有限数 → +0)。
+	// 码元按 UTF-16 序列写出, 由 FromUTF16 合并代理对。
 	strFn.SetProperty("fromCharCode", object.NewBuiltin("fromCharCode", func(args ...object.Value) object.Value {
-		var b strings.Builder
+		units := make([]uint16, 0, len(args))
 		for _, arg := range args {
-			code := int(toInt(arg)) & 0xFFFF
-			b.WriteRune(rune(code))
-		}
-		return object.NewString(b.String())
-	}))
-	// String.fromCodePoint(...codePoints) — 越界码位抛 RangeError
-	strFn.SetProperty("fromCodePoint", object.NewBuiltin("fromCodePoint", func(args ...object.Value) object.Value {
-		var b strings.Builder
-		for _, arg := range args {
-			cp := toInt(arg)
-			if cp < 0 || cp > 0x10FFFF {
-				return object.NewRangeError("Invalid code point %d", cp)
+			cu, errVal := toUint16E(arg)
+			if errVal != nil {
+				return errVal
 			}
-			b.WriteRune(rune(cp))
+			units = append(units, cu)
 		}
-		return object.NewString(b.String())
+		return object.NewString(object.FromUTF16(units))
 	}))
-	// String.raw(template, ...substitutions)
+	// String.fromCodePoint(...codePoints) — 规范 §22.1.2.2: ToNumber 后必须是
+	// 0..0x10FFFF 的整数, 否则 RangeError; 补充平面码位写成代理对。
+	strFn.SetProperty("fromCodePoint", object.NewBuiltin("fromCodePoint", func(args ...object.Value) object.Value {
+		units := make([]uint16, 0, len(args))
+		for _, arg := range args {
+			f, errVal := toFloatE(arg)
+			if errVal != nil {
+				return errVal
+			}
+			if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 0x10FFFF || math.Trunc(f) != f {
+				return object.NewRangeError("Invalid code point %v", f)
+			}
+			cp := int64(f)
+			if cp <= 0xFFFF {
+				units = append(units, uint16(cp))
+			} else {
+				cp -= 0x10000
+				units = append(units, uint16(0xD800+(cp>>10)), uint16(0xDC00+(cp&0x3FF)))
+			}
+		}
+		return object.NewString(object.FromUTF16(units))
+	}))
+	// String.raw(template, ...substitutions) — 规范 §22.1.2.4:
+	// ToObject(template) → Get raw → ToObject(raw) → ToLength(Get(raw,"length"))
+	// → 逐索引 Get(raw, toString(i)) → ToString, 在每个非末段后拼接对应
+	// substitution (多余实参忽略), 任一步骤异常原样传播。
 	strFn.SetProperty("raw", object.NewBuiltin("raw", func(args ...object.Value) object.Value {
-		if len(args) == 0 {
+		if len(args) == 0 || args[0] == nil || args[0] == object.UndefinedSingleton || args[0] == object.NullSingleton {
+			return object.NewTypeError("String.raw: template must not be null or undefined")
+		}
+		cooked := toObjectValue(args[0])
+		rawVal, errVal := assignGetValue(cooked, object.NewString("raw"))
+		if errVal != nil {
+			return errVal
+		}
+		if rawVal == nil || rawVal == object.UndefinedSingleton || rawVal == object.NullSingleton {
+			return object.NewTypeError("String.raw: 'raw' must not be null or undefined")
+		}
+		rawObj := toObjectValue(rawVal)
+		lengthVal, errVal := assignGetValue(rawObj, object.NewString("length"))
+		if errVal != nil {
+			return errVal
+		}
+		literalSegments, errVal := reflectToLength(lengthVal)
+		if errVal != nil {
+			return errVal
+		}
+		if literalSegments <= 0 {
 			return object.NewString("")
 		}
-		tpl, ok := args[0].(*object.Object)
-		if !ok {
-			return object.NewString("")
-		}
-		rawVal, found := tpl.GetProperty("raw")
-		if !found {
-			return object.NewString("")
-		}
-		rawArr, ok := rawVal.(*object.Array)
-		if !ok {
-			return object.NewString("")
-		}
+		numberOfSubstitutions := len(args) - 1
 		var b strings.Builder
-		for i, e := range rawArr.Elements {
-			b.WriteString(toStr(e))
-			if i < len(args)-1 {
-				b.WriteString(toStr(args[i+1]))
+		for i := int64(0); i < literalSegments; i++ {
+			segVal, errVal := assignGetValue(rawObj, object.NewString(strconv.FormatInt(i, 10)))
+			if errVal != nil {
+				return errVal
+			}
+			seg, errVal := jsonToStringArg(segVal)
+			if errVal != nil {
+				return errVal
+			}
+			b.WriteString(seg)
+			if i+1 == literalSegments {
+				break
+			}
+			if int(i) < numberOfSubstitutions {
+				sub, errVal := jsonToStringArg(args[int(i)+1])
+				if errVal != nil {
+					return errVal
+				}
+				b.WriteString(sub)
 			}
 		}
 		return object.NewString(b.String())
@@ -4129,4 +4171,21 @@ func groupByImpl(args []object.Value, useMap bool) object.Value {
 		obj.SetProperty(toStr(entry.Key), entry.Value)
 	}
 	return obj
+}
+
+// toUint16E 实现规范 ToUint16 (§7.1.7): ToNumber 异常传播; NaN / ±0 / ±∞
+// 结果为 +0; 其余截断后对 2^16 取模 (负数落入 [0, 65535])。
+func toUint16E(v object.Value) (uint16, object.Value) {
+	f, errVal := toFloatE(v)
+	if errVal != nil {
+		return 0, errVal
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) || f == 0 {
+		return 0, nil
+	}
+	m := math.Mod(math.Trunc(f), 65536)
+	if m < 0 {
+		m += 65536
+	}
+	return uint16(m), nil
 }
