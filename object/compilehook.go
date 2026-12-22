@@ -59,6 +59,11 @@ type EvalCompileOptions struct {
 	// EvalCompletionValue: 开启「语句完成值」追踪 —— 多语句 eval 源码的
 	// 包装函数返回最后一个语句的完成值 (规范 sec-performeval; 仅 runGlobalEval 的多语句包装需要置位)。
 	EvalCompletionValue bool
+	// VisiblePrivateKeys: 直接 eval 调用点可见的私有裸名 → per-evaluation
+	// 运行时键映射 (MakePrivateReference 继承调用者 PrivateEnvironment)。
+	// 仅直接 eval 且调用者处于 class 私有环境内时非空; 间接 eval / 全局 eval
+	// 恒为 nil, 其私有名引用照常报 SyntaxError。
+	VisiblePrivateKeys map[string]string
 }
 
 var compileSourceHook CompileSourceFunc
@@ -327,4 +332,21 @@ func TakeDirectEvalSuperHome() (home EvalSuperHome, ok bool) {
 	directEvalSuperHome = EvalSuperHome{}
 	hasDirectEvalSuperHome = false
 	return h, true
+}
+
+// directEvalPrivateKeys 记录「直接 eval 调用点的私有名 → 运行时键」映射。
+// 与 this / new.target / super home 同纪律: VM 确认直接 eval 后写入, eval
+// 内建在进入时取出并清除; 非直接 eval 恒为 nil。
+var directEvalPrivateKeys map[string]string
+
+// SetDirectEvalPrivateKeys 写入直接 eval 调用者可见的私有名键映射 (nil 表示无)。
+func SetDirectEvalPrivateKeys(keys map[string]string) {
+	directEvalPrivateKeys = keys
+}
+
+// TakeDirectEvalPrivateKeys 取出并清除直接 eval 调用者的私有名键映射。
+func TakeDirectEvalPrivateKeys() map[string]string {
+	keys := directEvalPrivateKeys
+	directEvalPrivateKeys = nil
+	return keys
 }

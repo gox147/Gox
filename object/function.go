@@ -86,9 +86,20 @@ type CompiledFunction struct {
 	// (__spawn) 在首次驱动时执行。仅用于普通 async 函数的内层 generator:
 	// 其形参求值抛错须返回 rejected Promise (而非生成器那样的同步抛出)。
 	DeferParams bool
+	// PrivateEnvs 是本函数编译期可见的词法私有名环境链 (由外到内), 由
+	// bytecode.FunctionMetadata 透传。VM 在直接 eval 调用点据此还原调用者
+	// 的 PrivateEnvironment (MakePrivateReference 继承调用者私有环境)。
+	PrivateEnvs []PrivateEnvDesc
 	// Constants 是函数字节码引用的常量池 (用于跨模块调用)
 	// 为 nil 时使用 VM 的全局常量池
 	Constants []Value
+}
+
+// PrivateEnvDesc 描述一层词法私有名环境在帧中的存放位置 (与
+// bytecode.PrivateEnvDesc 同构; object 与 bytecode 互不依赖, 由 vm 层转换)。
+type PrivateEnvDesc struct {
+	Slot  int
+	Names []string
 }
 
 // SrcPos 是语句的源码位置。Offset 是语句首条指令在**所属编译单元**

@@ -384,6 +384,7 @@ func (c *Compiler) compileFunctionSelf(name, selfName string, params []*ast.Para
 	meta.HasNonSimpleParams = hasNonSimpleParams(params)
 	meta.IsStrict = c.strict
 	meta.Positions = toSrcPosList(fnSrcPositions)
+	meta.PrivateEnvs = c.snapshotPrivateEnvs()
 	return meta, nil
 }
 
@@ -525,6 +526,7 @@ func (c *Compiler) compileAsyncFunctionSelf(name, selfName string, params []*ast
 	meta.IsMethod = isMethod
 	meta.HasNonSimpleParams = hasNonSimpleParams(params)
 	meta.IsStrict = c.strict
+	meta.PrivateEnvs = c.snapshotPrivateEnvs()
 	return meta, nil
 }
 
@@ -668,6 +670,7 @@ func (c *Compiler) compileAsyncGeneratorSelf(name, selfName string, params []*as
 	meta.IsMethod = isMethod
 	meta.HasNonSimpleParams = hasNonSimpleParams(params)
 	meta.IsStrict = c.strict
+	meta.PrivateEnvs = c.snapshotPrivateEnvs()
 	return meta, nil
 }
 

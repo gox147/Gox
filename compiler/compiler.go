@@ -84,6 +84,13 @@ type Compiler struct {
 	// 查声明帧 (嵌套类可访问外层类私有名, 内层同名遮蔽外层)。
 	privateEnvs []privateEnvFrame
 
+	// evalPrivateKeys 是「直接 eval 单元」从调用者 PrivateEnvironment 继承的
+	// 私有裸名 → 运行时完整键映射 (由 VM 在直接 eval 调用点拼出, 经 stdlib
+	// 的 EvalCompileOptions 传入)。eval 单元是独立编译单元, 无法 OP_LOAD 外层
+	// 帧的私有键前缀槽, 故以常量形式内联这些 per-evaluation 键; 内层新声明的
+	// class 私有名仍优先走 privateEnvs, 从而正确遮蔽外层。
+	evalPrivateKeys map[string]string
+
 	// privateClassSeq 私有类序号: 每个 class 递增, 拼进私有键前缀保证唯一。
 	privateClassSeq int
 	// superClassSeq 合成父类局部变量序号: 非 Identifier 形式的 extends

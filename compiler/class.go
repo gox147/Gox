@@ -54,6 +54,33 @@ func barePrivateName(name string) string {
 	return name
 }
 
+// SetEvalPrivateKeys 为直接 eval 编译单元注入调用点可见的私有名 → 运行时键
+// 映射 (见 Compiler.evalPrivateKeys)。
+func (c *Compiler) SetEvalPrivateKeys(keys map[string]string) {
+	if len(keys) == 0 {
+		c.evalPrivateKeys = nil
+		return
+	}
+	c.evalPrivateKeys = keys
+}
+
+// snapshotPrivateEnvs 把当前编译期可见的词法私有名环境链拍成元数据快照,
+// 随 FunctionMetadata 下传, 供 VM 在直接 eval 调用点还原调用者私有环境。
+func (c *Compiler) snapshotPrivateEnvs() []bytecode.PrivateEnvDesc {
+	if len(c.privateEnvs) == 0 {
+		return nil
+	}
+	out := make([]bytecode.PrivateEnvDesc, 0, len(c.privateEnvs))
+	for _, e := range c.privateEnvs {
+		names := make([]string, 0, len(e.names))
+		for n := range e.names {
+			names = append(names, n)
+		}
+		out = append(out, bytecode.PrivateEnvDesc{Slot: e.slot, Names: names})
+	}
+	return out
+}
+
 // collectPrivateNames 汇总当前 class 源码声明的私有裸名 (实例/静态方法、
 // 访问器与字段)。
 func collectPrivateNames(methods, statics []*ast.ClassMethod, fields []*ast.ClassField) map[string]bool {
@@ -105,6 +132,15 @@ func (c *Compiler) emitPrivateKey(name string) error {
 		c.emitter.Emit(bytecode.OP_CONST, idx)
 		c.emitter.EmitNoOperand(bytecode.OP_ADD)
 		return nil
+	}
+	// 直接 eval 单元: 本编译单元没有外层 class 的私有槽, 改用调用点继承的
+	// per-evaluation 运行时键 (与外层类的 brand 完全一致)。
+	if len(c.evalPrivateKeys) > 0 {
+		if key, ok := c.evalPrivateKeys[n]; ok {
+			idx := c.constants.AddConstant(object.NewString(key))
+			c.emitter.Emit(bytecode.OP_CONST, idx)
+			return nil
+		}
 	}
 	if c.currentPrivatePrefix == "" {
 		return fmt.Errorf("compiler: '#%s' is not allowed outside class", n)
@@ -421,6 +457,7 @@ func (c *Compiler) compileStaticInitFn(className, superName string, statics []*a
 	meta.SkipArguments = !argumentsObserved(fnIns, argumentsSlot)
 	meta.IsStrict = true
 	meta.Positions = toSrcPosList(fnSrcPositions)
+	meta.PrivateEnvs = c.snapshotPrivateEnvs()
 	return meta, nil
 }
 
@@ -820,6 +857,7 @@ func (c *Compiler) compileClassConstructor(fields []*ast.ClassField, ctor *ast.C
 	// 前必须调用过 super(), 否则抛 ReferenceError (由 VM 构造返回路径校验)。
 	meta.IsDerivedConstructor = superName != ""
 	meta.Positions = toSrcPosList(fnSrcPositions)
+	meta.PrivateEnvs = c.snapshotPrivateEnvs()
 	return meta, nil
 }
 

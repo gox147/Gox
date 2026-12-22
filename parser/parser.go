@@ -117,6 +117,12 @@ type Parser struct {
 	// 见 class_early_errors.go。
 	privEnvStack []*privEnv
 
+	// evalPrivateKeys 是直接 eval 单元从调用点 PrivateEnvironment 继承的
+	// 私有裸名 → 运行时键映射 (由 vm/stdlib 经编译桥传入)。ParseProgram 在
+	// 栈底压一层含这些名字的私有环境, 使 eval 源码里的 #name 早错校验与
+	// 嵌套 class 的 pending 上抛都能命中调用点可见的私有名。
+	evalPrivateKeys map[string]string
+
 	// moduleTopLevel 仅在解析模块**顶层**语句时为 true。
 	// import/export 声明只允许出现在模块顶层 (spec: ModuleItem), 嵌进块/函数
 	// 体里都是 SyntaxError。parseStatementBody 在此为 false 时对 IMPORT/EXPORT
@@ -694,6 +700,27 @@ func (p *Parser) ParseProgram() *ast.Program {
 	program := &ast.Program{}
 	program.Statements = []ast.Statement{}
 
+	// 直接 eval 单元: 在私有名环境栈底压一层「调用点可见私有名」。
+	// 顶层 #name 引用与嵌套 class 的 pending 上抛都在此收口 —— 未声明的
+	// 私有名仍在解析结束后报 SyntaxError (eval 本身不创建新私有环境)。
+	if len(p.evalPrivateKeys) > 0 {
+		declared := make(map[string]bool, len(p.evalPrivateKeys))
+		for name := range p.evalPrivateKeys {
+			declared["#"+name] = true
+		}
+		p.privEnvStack = append(p.privEnvStack, &privEnv{declared: declared})
+		defer func() {
+			env := p.privEnvStack[0]
+			p.privEnvStack = p.privEnvStack[:len(p.privEnvStack)-1]
+			for _, name := range env.pending {
+				if !env.declared[name] {
+					p.addError(fmt.Sprintf("SyntaxError: private field '#%s' must be declared in an enclosing class",
+						strings.TrimPrefix(name, "#")))
+				}
+			}
+		}()
+	}
+
 	// 模块顶层恒严格; script 顶层默认 sloppy, 除非 Directive Prologue 命中
 	// 精确 "use strict"。
 	p.strict = p.module
@@ -1182,6 +1209,9 @@ func (p *Parser) usingDeclAllowed() bool {
 // SetEvalTopLevel 标记本编译单元是 eval 源码 (供 eval 编译桥)。
 // 只影响 using / await using 的顶层早错判定 (见 evalTopLevel 字段说明)。
 func (p *Parser) SetEvalTopLevel(v bool) { p.evalTopLevel = v }
+
+// SetEvalPrivateKeys 注入直接 eval 调用点可见的私有名键映射 (见字段说明)。
+func (p *Parser) SetEvalPrivateKeys(keys map[string]string) { p.evalPrivateKeys = keys }
 
 // SetSuperPropertyAllowed 供 eval 编译桥使用: 直接 eval 的调用点有
 // [[HomeObject]] 时 (object.EvalSuperHome.Has), eval 源码顶层的 super.x /

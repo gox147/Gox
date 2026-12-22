@@ -79,6 +79,12 @@ func setupEvalAndMisc(env *runtime.Environment, reg *object.RealmRegistry) {
 		// home 解析; Has=false 的语境 (全局/普通函数/箭头内) super.x 仍
 		// SyntaxError。super() 恒不合法 (18.2.1.1.2), 不随桥传递。
 		superHome, _ := object.TakeDirectEvalSuperHome()
+		// 直接 eval 的调用者私有环境 (私有名 → per-evaluation 键)。取出即清零,
+		// 非直接 eval 丢弃, 防止泄漏给后续全局/间接 eval。
+		privateKeys := object.TakeDirectEvalPrivateKeys()
+		if !isDirect {
+			privateKeys = nil
+		}
 		if !isDirect {
 			evalThis = object.UndefinedSingleton
 			if g, ok := env.Get("globalThis"); ok {
@@ -115,7 +121,7 @@ func setupEvalAndMisc(env *runtime.Environment, reg *object.RealmRegistry) {
 			return object.NewErrorWithName("SyntaxError",
 				"SyntaxError: 'arguments' or 'super' call is not allowed in class field initializer")
 		}
-		return runGlobalEval(env, src.Value, evalThis, callerStrict, evalNewTarget, evalNTAllowed, superHome, selfName, selfVal, hasSelf)
+		return runGlobalEval(env, src.Value, evalThis, callerStrict, evalNewTarget, evalNTAllowed, superHome, selfName, selfVal, hasSelf, privateKeys)
 	})
 	evalFn.SetProperty("name", object.NewString("eval"))
 	evalFn.SetFunctionLength(1)
@@ -341,7 +347,7 @@ func splitStrictDirective(src string) (bool, string) {
 // 完成值策略: 若源码是单个表达式，包装为 `return (<expr>)` 捕获其值
 // (覆盖 eval 的绝大多数用途)；多语句源码退回普通函数包装，完成值为
 // undefined (函数体结尾是隐式 return void，编译器不保留语句完成值)。
-func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, callerStrict bool, evalNewTarget object.Value, allowNewTarget bool, superHome object.EvalSuperHome, selfName string, selfVal object.Value, hasSelf bool) object.Value {
+func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, callerStrict bool, evalNewTarget object.Value, allowNewTarget bool, superHome object.EvalSuperHome, selfName string, selfVal object.Value, hasSelf bool, privateKeys map[string]string) object.Value {
 	// parseErr 记录最后一次解析/编译失败的原因, 用于拼进 SyntaxError 帮助定位
 	var parseErr string
 	buildAndRun := func(body string, callArgs []object.Value, completion bool) object.Value {
@@ -366,17 +372,17 @@ func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, 
 				EvalTopLevel:        true,
 				SuperHome:           superHome,
 				EvalCompletionValue: true,
+				VisiblePrivateKeys:  privateKeys,
 			})
 		} else {
 			switch {
-			case superHome.Has:
+			case superHome.Has || len(privateKeys) > 0 || allowNewTarget:
 				fn, err = object.CompileSourceWithOpts(body, object.EvalCompileOptions{
-					AllowNewTarget: allowNewTarget,
-					EvalTopLevel:   true,
-					SuperHome:      superHome,
+					AllowNewTarget:     allowNewTarget,
+					EvalTopLevel:       true,
+					SuperHome:          superHome,
+					VisiblePrivateKeys: privateKeys,
 				})
-			case allowNewTarget:
-				fn, err = object.CompileSourceAllowingNewTarget(body)
 			default:
 				fn, err = object.CompileSourceEval(body)
 			}

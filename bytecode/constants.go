@@ -246,6 +246,19 @@ type FunctionMetadata struct {
 	// async 函数形参求值抛错时返回 **rejected Promise**, 而不像生成器那样
 	// 同步抛出 —— 故其形参绑定必须留在 __spawn 驱动路径内以便错误转 rejection。
 	DeferParams bool
+
+	// PrivateEnvs 记录本函数编译期可见的词法私有名环境链 (由外到内)。
+	// 每层对应一次 class 求值生成的隐藏局部槽 (OP_NEW_PRIVATE_BASE 的值),
+	// 以及该层声明的私有裸名。VM 在直接 eval 调用点据此拼出调用点可见的
+	// 私有名 → per-evaluation 运行时键映射, 经编译桥传给 eval 单元
+	// (规范 MakePrivateReference 继承调用者 PrivateEnvironment)。
+	PrivateEnvs []PrivateEnvDesc
+}
+
+// PrivateEnvDesc 描述一层词法私有名环境在帧中的存放位置。
+type PrivateEnvDesc struct {
+	Slot  int      // 存运行时私有键前缀的隐藏局部槽号
+	Names []string // 本层声明的私有裸名集合 (不含 '#')
 }
 
 // SrcPos 是语句的源码位置。Offset 是语句首条指令在**所属编译单元**

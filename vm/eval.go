@@ -55,10 +55,45 @@ func (vm *VM) consumeEvalMark(fn object.Value) {
 		// 直接 eval 的 super home 上下文 (roiE5Z): 无 home 语境的调用点
 		// Has=false, eval 源码里的 super.x 维持 SyntaxError。
 		object.SetDirectEvalSuperHome(superHome)
+		// 直接 eval 的调用者 PrivateEnvironment: 私有名 → 本次类求值的
+		// per-evaluation 运行时键。eval 源码里的 #name 据此解析, 且 brand
+		// check 与外层类完全一致 (规范 MakePrivateReference)。
+		object.SetDirectEvalPrivateKeys(vm.visiblePrivateKeys(vm.currentFrame()))
 		if initRestricted {
 			stdlib.MarkDirectEvalInit()
 		}
 	}
+}
+
+// visiblePrivateKeys 从调用帧还原调用点可见的私有名 → per-evaluation 运行时键
+// 映射 (MakePrivateReference 继承调用者 PrivateEnvironment)。由外到内遍历编译期
+// 记录的环境链, 内层同名遮蔽外层; 拼接方式与 compiler.emitPrivateKey 的
+// "OP_LOAD prefixSlot + OP_CONST 裸名 + OP_ADD" 逐字节一致。
+func (vm *VM) visiblePrivateKeys(frame *Frame) map[string]string {
+	if frame == nil || frame.Closure == nil || frame.Closure.Fn == nil {
+		return nil
+	}
+	envs := frame.Closure.Fn.PrivateEnvs
+	if len(envs) == 0 {
+		return nil
+	}
+	var keys map[string]string
+	for _, env := range envs {
+		if env.Slot < 0 || env.Slot >= len(frame.Locals) {
+			continue
+		}
+		prefix, ok := frame.Locals[env.Slot].(*object.String)
+		if !ok {
+			continue
+		}
+		if keys == nil {
+			keys = make(map[string]string)
+		}
+		for _, n := range env.Names {
+			keys[n] = prefix.Value + n
+		}
+	}
+	return keys
 }
 
 // clearPendingEvalHome 清空 pending 的 super home 上下文 (取出即清零,
@@ -258,7 +293,7 @@ func evalFileVM(path string, moduleEE, t262 bool) (*VM, error) {
 
 	// evalTopLevel=false: 本入口是 Script/Module 语境的 Go 侧求值, 不是 JS
 	// eval 语境; 顶层 using 已由 parser.usingAllowed (script 顶层为 false) 拦截。
-	c, err := compileSourceOpts(string(code), false, moduleEE, false, false, nil, false)
+	c, err := compileSourceOpts(string(code), false, moduleEE, false, false, nil, false, nil)
 	if err != nil {
 		if isTS {
 			err = remapSourceError(err, lineMap)
@@ -338,7 +373,7 @@ func EvalModuleFileVMWithGlobals(path string, globals *runtime.Environment) (*VM
 	// 顶层 this=undefined / 顶层声明进模块命名空间), 也要按模块早错规则拦截
 	// (重复导出名 / 未声明导出 / 顶层 return·yield 等) —— 二者互补, 缺一则
 	// test262 的 module 负例漏拦 (rTI1PN) 或模块语义不落地 (rNR2Zk)。
-	c, err := compileSourceOpts(string(code), true, true, false, false, nil, false)
+	c, err := compileSourceOpts(string(code), true, true, false, false, nil, false, nil)
 	if err != nil {
 		if isTS {
 			err = remapSourceError(err, lineMap)
