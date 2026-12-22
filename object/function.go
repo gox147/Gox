@@ -678,6 +678,7 @@ var nonConstructableBuiltins = map[string]bool{
 	"entries": true, "escape": true, "eval": true, "exchange": true,
 	"exp": true, "expm1": true, "f16round": true, "floor": true,
 	"for": true, "freeze": true, "from": true, "fromAsync": true,
+	"fromBase64": true, "fromHex": true,
 	"fromCharCode": true, "fromCodePoint": true, "fromEntries": true,
 	"fromEpochMilliseconds": true, "fromEpochNanoseconds": true,
 	"fround": true, "get": true, "getOrInsert": true,

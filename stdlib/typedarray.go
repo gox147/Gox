@@ -561,20 +561,28 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 		}
 	}
 
-	// ES2026: Uint8Array.fromBase64(str)
+	// ES2026: Uint8Array.fromBase64(str, options)
+	// 与 setFromBase64 共用严格 FromBase64 解码核心: 非字符串 source 直接
+	// TypeError、options 类型/取值按规范校验、尾块与非法字符按 SyntaxError。
 	if u8, ok := env.Get("Uint8Array"); ok {
 		u8.SetProperty("fromBase64", object.NewBuiltin("fromBase64", func(args ...object.Value) object.Value {
-			s := ""
-			if len(args) > 0 {
-				s = toStr(args[0])
+			s, errVal := requireStringArg(args, "Uint8Array.fromBase64")
+			if errVal != nil {
+				return errVal
 			}
-			data, ok := object.Base64Decode(s)
+			url, lastChunk, errVal := base64Options(args, "Uint8Array.fromBase64")
+			if errVal != nil {
+				return errVal
+			}
+			// 解码结果字节数 ≤ 源串长度, 先解到等长临时视图再压实。
+			scratch := object.NewTypedArray(object.MustLookupTAKind("Uint8Array"), len(s))
+			_, written, ok := base64DecodeInto(scratch, s, url, lastChunk)
 			if !ok {
 				return object.NewSyntaxError("Uint8Array.fromBase64: invalid base64")
 			}
-			ta := object.NewTypedArray(object.MustLookupTAKind("Uint8Array"), len(data))
-			for i, b := range data {
-				ta.SetElement(i, object.NewInt(int64(b)))
+			ta := object.NewTypedArray(object.MustLookupTAKind("Uint8Array"), written)
+			for i := 0; i < written; i++ {
+				ta.SetElement(i, scratch.GetElement(i))
 			}
 			return ta
 		}))
@@ -639,26 +647,14 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 					if serr != nil {
 						return serr
 					}
-					url := false
-					lastChunk := "loose"
-					if len(margs) > 1 && !isUndefinedValue(margs[1]) {
-						if av, found := margs[1].GetProperty("alphabet"); found && !isUndefinedValue(av) {
-							switch toStr(av) {
-							case "base64url":
-								url = true
-							case "base64":
-							default:
-								return object.NewRangeError("Uint8Array.prototype.setFromBase64: invalid alphabet option")
-							}
-						}
-						if lv, found := margs[1].GetProperty("lastChunkHandling"); found && !isUndefinedValue(lv) {
-							lastChunk = toStr(lv)
-							switch lastChunk {
-							case "loose", "strict", "stop-before-partial":
-							default:
-								return object.NewRangeError("Uint8Array.prototype.setFromBase64: invalid lastChunkHandling option")
-							}
-						}
+					url, lastChunk, errVal := base64Options(margs, "Uint8Array.prototype.setFromBase64")
+					if errVal != nil {
+						return errVal
+					}
+					// options getter 副作用可能已分离 buffer —— ValidateTypedArray
+					// 必须在 getter 之后再做一次, 否则 detached-buffer 用例不抛。
+					if ta.OutOfBounds() || (ta.Buffer != nil && (ta.Buffer.Detach || ta.Buffer.Immutable)) {
+						return object.NewTypeError("Uint8Array.prototype.setFromBase64: buffer is detached or out of bounds")
 					}
 					read, written, ok := base64DecodeInto(ta, s, url, lastChunk)
 					if !ok {
@@ -667,15 +663,27 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 					return newReadWrittenResult(read, written)
 				}))
 				// Uint8Array.prototype.toBase64 (具体原型不再自挂方法, 单独挂)
+				// 顺序严格按规范: RequireInternalSlot → 解析 options (触发 getter
+				// 副作用, alphabet 只做类型检查不调 ToString) → ValidateTypedArray
+				// (detach 校验在 getter 之后) → 编码。
 				proto.SetBuiltinProperty("toBase64", object.NewBuiltinMethod("toBase64", func(this object.Value, margs ...object.Value) object.Value {
-					ta, err := u8ReceiverValidate(this, "toBase64")
-					if err != nil {
-						return err
+					ta, ok := u8Receiver(this)
+					if !ok {
+						return object.NewTypeError("Uint8Array.prototype.toBase64: receiver must be a Uint8Array")
 					}
-					if v, found := object.CallTypedArrayMethod(ta, "toBase64", margs); found {
-						return v
+					url, omit, errVal := base64EncodeOptions(margs, "Uint8Array.prototype.toBase64")
+					if errVal != nil {
+						return errVal
 					}
-					return object.UndefinedSingleton
+					// ValidateTypedArray: getter 副作用之后才校验分离/越界。
+					if ta.OutOfBounds() || (ta.Buffer != nil && (ta.Buffer.Detach || ta.Buffer.Immutable)) {
+						return object.NewTypeError("Uint8Array.prototype.toBase64: buffer is detached or out of bounds")
+					}
+					b := make([]byte, ta.ArrLength())
+					for i := range b {
+						b[i] = byte(toFloat(ta.GetElement(i)))
+					}
+					return object.NewString(base64EncodeOpts(b, url, omit))
 				}))
 			}
 		}
@@ -1337,6 +1345,11 @@ func u8ReceiverValidate(this object.Value, method string) (*object.TypedArray, o
 	if ta.OutOfBounds() {
 		return nil, object.NewTypeError("Uint8Array.prototype.%s: typed array is out of bounds", method)
 	}
+	// ValidateTypedArray: 分离或 immutable buffer 上的写操作必须 TypeError。
+	// setFromHex / setFromBase64 / toBase64 在此之前都漏了这一步。
+	if ta.Buffer != nil && (ta.Buffer.Detach || ta.Buffer.Immutable) {
+		return nil, object.NewTypeError("Uint8Array.prototype.%s: buffer is detached or immutable", method)
+	}
 	return ta, nil
 }
 
@@ -1350,6 +1363,57 @@ func requireStringArg(args []object.Value, who string) (string, object.Value) {
 		return "", object.NewTypeError("%s: argument must be a string", who)
 	}
 	return object.ToString(args[0]), nil
+}
+
+// base64Options 解析 base64 家族共享的 options 袋:
+//   - options 必须是 Object (null/undefined 视同缺省), 原始值直接 TypeError;
+//   - alphabet / lastChunkHandling 必须是 String 原始值 —— 规范只做类型检查,
+//     不调用 ToString (option-coercion / string-coercion 族 thus 不许触发 toString);
+//   - getter 抛出的异常经 callback 桥原样传播。
+func base64Options(args []object.Value, who string) (bool, string, object.Value) {
+	url, lastChunk := false, "loose"
+	if len(args) < 2 || isUndefinedValue(args[1]) || isNullValue(args[1]) {
+		return url, lastChunk, nil
+	}
+	if !object.IsObjectValue(args[1]) {
+		return false, "", object.NewTypeError("%s: options must be an object", who)
+	}
+	readString := func(name string) (string, bool, object.Value) {
+		v, _ := args[1].GetProperty(name)
+		if thrown := callbackThrown(); thrown != nil {
+			return "", false, thrown
+		}
+		if isUndefinedValue(v) {
+			return "", false, nil
+		}
+		s, ok := v.(*object.String)
+		if !ok {
+			return "", false, object.NewTypeError("%s: %s must be a string", who, name)
+		}
+		return object.ToString(s), true, nil
+	}
+	if v, found, errVal := readString("alphabet"); errVal != nil {
+		return false, "", errVal
+	} else if found {
+		switch v {
+		case "base64":
+		case "base64url":
+			url = true
+		default:
+			return false, "", object.NewRangeError("%s: invalid alphabet option", who)
+		}
+	}
+	if v, found, errVal := readString("lastChunkHandling"); errVal != nil {
+		return false, "", errVal
+	} else if found {
+		switch v {
+		case "loose", "strict", "stop-before-partial":
+			lastChunk = v
+		default:
+			return false, "", object.NewRangeError("%s: invalid lastChunkHandling option", who)
+		}
+	}
+	return url, lastChunk, nil
 }
 
 // newReadWrittenResult 构造 {read, written} 结果对象。
@@ -1376,17 +1440,13 @@ func hexNibble(c byte) (byte, bool) {
 	return 0, false
 }
 
-// hexDecodeSpec 解析十六进制串 (fromHex 用): ASCII whitespace 可在任意两个
-// 数字之间出现; 尾部孤位 / 非法字符 → 失败。
+// hexDecodeSpec 解析十六进制串 (fromHex 用): 规范只允许 hex digit,
+// ASCII whitespace 同样是非法字符 (illegal-characters 族), 尾部孤位 → 失败。
 func hexDecodeSpec(s string) ([]byte, bool) {
 	var out []byte
 	hi := -1
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if isASCIIWhitespaceByte(c) {
-			continue
-		}
-		v, ok := hexNibble(c)
+		v, ok := hexNibble(s[i])
 		if !ok {
 			return nil, false
 		}
@@ -1403,46 +1463,119 @@ func hexDecodeSpec(s string) ([]byte, bool) {
 	return out, true
 }
 
-// hexDecodeInto 实现 Uint8Array.prototype.setFromHex: 目标空间不足时停在
-// 块边界 (read 回退到块起点), 非法输入整体失败。
+// hexDecodeInto 实现 Uint8Array.prototype.setFromHex:
+//   - 合法字节先收集、校验完成后再写入: 尾部孤位 (odd length) 不写任何字节;
+//   - 中途遇到非法字符时, 已解码的合法字节仍写入 (writes-up-to-error 族);
+//   - 目标空间不足时停在字节边界, read 回退到当前字节起点。
 func hexDecodeInto(ta *object.TypedArray, s string) (int, int, bool) {
 	n := ta.ArrLength()
 	read, written := 0, 0
 	hi := -1
-	pending := false // 当前块已有 1 个 nibble
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if isASCIIWhitespaceByte(c) {
-			read++
-			continue
+	var pending []byte
+	flush := func() {
+		for i, b := range pending {
+			ta.SetElement(written+i, object.NewInt(int64(b)))
 		}
-		v, ok := hexNibble(c)
+		written += len(pending)
+		pending = pending[:0]
+	}
+	for i := 0; i < len(s); i++ {
+		v, ok := hexNibble(s[i])
 		if !ok {
+			flush()
 			return read, written, false
 		}
 		if hi < 0 {
 			hi = int(v)
-			pending = true
-		} else {
-			if written >= n {
-				// 空间不足: 回退到本字节前 (read 不含已消费的两个 nibble)
-				return read - 1, written, true
-			}
-			ta.SetElement(written, object.NewInt(int64(hi<<4|int(v))))
-			written++
-			hi = -1
-			pending = false
+			read++
+			continue
 		}
+		if written+len(pending) >= n {
+			// 空间不足: 回退到本字节前 (read 不含当前 nibble)
+			read--
+			flush()
+			return read, written, true
+		}
+		pending = append(pending, byte(hi<<4|int(v)))
+		hi = -1
 		read++
 	}
-	if pending {
-		return read - 1, written, false // 尾部孤位 → SyntaxError
+	if hi >= 0 {
+		// 尾部孤位: 本轮不写入任何字节。
+		return read - 1, written, false
 	}
+	flush()
 	return read, written, true
 }
 
 const b64StdAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 const b64URLAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+// base64EncodeOpts 按 ES2026 EncodeBase64 编码: url 选字母表, omitPadding
+// 省略尾部补位 '='。
+func base64EncodeOpts(b []byte, url, omitPadding bool) string {
+	alpha := b64StdAlphabet
+	if url {
+		alpha = b64URLAlphabet
+	}
+	var sb []byte
+	for i := 0; i < len(b); i += 3 {
+		var chunk [3]byte
+		n := copy(chunk[:], b[i:])
+		v := uint32(chunk[0])<<16 | uint32(chunk[1])<<8 | uint32(chunk[2])
+		sb = append(sb, alpha[(v>>18)&0x3F], alpha[(v>>12)&0x3F])
+		if n > 1 {
+			sb = append(sb, alpha[(v>>6)&0x3F])
+		} else if !omitPadding {
+			sb = append(sb, '=')
+		}
+		if n > 2 {
+			sb = append(sb, alpha[v&0x3F])
+		} else if !omitPadding {
+			sb = append(sb, '=')
+		}
+	}
+	return string(sb)
+}
+
+// base64EncodeOptions 解析 toBase64 的 options 袋 (alphabet / omitPadding)。
+// 与 base64Options 同口径: 只做类型检查不调 ToString; 非法 alphabet 取值
+// 按规范抛 TypeError (区别于 fromBase64 族)。getter 抛出的异常原样传播。
+func base64EncodeOptions(args []object.Value, who string) (bool, bool, object.Value) {
+	url, omit := false, false
+	if len(args) == 0 || isUndefinedValue(args[0]) || isNullValue(args[0]) {
+		return url, omit, nil
+	}
+	if !object.IsObjectValue(args[0]) {
+		return false, false, object.NewTypeError("%s: options must be an object", who)
+	}
+	v, _ := args[0].GetProperty("alphabet")
+	if thrown := callbackThrown(); thrown != nil {
+		return false, false, thrown
+	}
+	if !isUndefinedValue(v) {
+		s, ok := v.(*object.String)
+		if !ok {
+			return false, false, object.NewTypeError("%s: alphabet must be a string", who)
+		}
+		switch object.ToString(s) {
+		case "base64":
+		case "base64url":
+			url = true
+		default:
+			return false, false, object.NewTypeError("%s: invalid alphabet option", who)
+		}
+	}
+	v, found := args[0].GetProperty("omitPadding")
+	if thrown := callbackThrown(); thrown != nil {
+		return false, false, thrown
+	}
+	// 属性缺省返回 nil found=false; toBool(nil) 会误判为 true, 必须先排除。
+	if found && !isUndefinedValue(v) {
+		omit = toBool(v)
+	}
+	return url, omit, nil
+}
 
 // base64DecodeInto 实现 ES2026 FromBase64 (setFromBase64 共享核心):
 // 逐 4 字符块解码, whitespace 不占块位; padding 只允许出现在最后一块;
@@ -1464,6 +1597,10 @@ func base64DecodeInto(ta *object.TypedArray, s string, url bool, lastChunk strin
 	read, written := 0, 0
 	sawPadding := false // 已遇到含 padding 的块, 其后不得再有 base64 字符
 	for {
+		// 目标已满: 规范直接返回, 其余输入 (含尾随垃圾) 一概不读。
+		if written >= n {
+			return read, written, true
+		}
 		offset := read
 		var chars [4]byte
 		clen := 0
@@ -1531,8 +1668,11 @@ func base64DecodeInto(ta *object.TypedArray, s string, url bool, lastChunk strin
 			}
 			out[0] = byte(vals[0]<<2 | vals[1]>>4)
 			outN = 1
-		case pad > 0: // 部分 padding ('Zg=' 形态或纯 pad)
-			if lastChunk == "stop-before-partial" {
+		case pad > 0: // 含 padding 的块
+			// stop-before-partial 只对合法的"部分块" XY= (clen3/pad1) 停住;
+			// 其余非法 padding 形态 ('=', 'A=', 'A==', 'AAA==' 等) 在
+			// 任何模式下都是 SyntaxError。
+			if lastChunk == "stop-before-partial" && clen == 3 && pad == 1 {
 				return offset, written, true // 停在块前
 			}
 			return read, written, false
@@ -1556,8 +1696,11 @@ func base64DecodeInto(ta *object.TypedArray, s string, url bool, lastChunk strin
 			}
 			out[0] = byte(vals[0]<<2 | vals[1]>>4)
 			outN = 1
-		default:
-			return read, written, false // 单字符尾块
+		default: // clen == 1: 单字符尾块
+			if lastChunk == "stop-before-partial" {
+				return offset, written, true // 停在块前, 不写
+			}
+			return read, written, false
 		}
 		if clen < 4 && pad > 0 {
 			// 不可达 (pad>0 的块已在上面返回), 保险起见
@@ -1569,6 +1712,18 @@ func base64DecodeInto(ta *object.TypedArray, s string, url bool, lastChunk strin
 		// 目标空间不足: 回退整块
 		if written+outN > n {
 			return offset, written, true
+		}
+		// 含 padding 的块必须是输入末尾 (其后只允许空白)。若后面还有
+		// 任何非空白字符 —— 如 "Zg===" 的第五个 '=' —— 则整块非法,
+		// 一个字节都不能写 (writes-up-to-error: padding 块整体不写)。
+		if pad > 0 {
+			j := read
+			for j < len(s) && isASCIIWhitespaceByte(s[j]) {
+				j++
+			}
+			if j < len(s) {
+				return read, written, false
+			}
 		}
 		for i := 0; i < outN; i++ {
 			ta.SetElement(written, object.NewInt(int64(out[i])))
