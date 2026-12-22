@@ -107,23 +107,62 @@ func NewStringIterator(s *object.String) *Iterator {
 	}
 }
 
+// appendForInProtoKeys 按规范 sec-enumerate-object-properties 补上
+// [[Prototype]] 链上的可枚举字符串键。接收者自有可枚举键由调用方传入
+// (保持各类型的既有口径与顺序); 内层自有属性 (含不可枚举) 遮蔽外层同名键。
+// 放在 runtime 层而非 runLoop 的 switch 里, 是为了不让 for-in 逻辑撑大
+// VM 热分派 switch 影响 fib28 等无关路径的二进制布局/内联。
+func appendForInProtoKeys(target object.Value, ownEnum []string) []string {
+	shadowed := make(map[string]bool, len(ownEnum))
+	if store, ok := target.(object.OwnPropertyStore); ok {
+		for _, k := range store.OwnKeys() {
+			shadowed[k] = true
+		}
+	}
+	for _, k := range ownEnum {
+		shadowed[k] = true
+	}
+	out := make([]string, 0, len(ownEnum)+4)
+	for _, k := range ownEnum {
+		if !object.IsPrivateHiddenKey(k) {
+			out = append(out, k)
+		}
+	}
+	cur := object.ProtoOf(target)
+	for cur != nil && !object.IsFalsy(cur) {
+		if store, ok := cur.(object.OwnPropertyStore); ok {
+			for _, k := range store.OwnKeys() {
+				if shadowed[k] || object.IsPrivateHiddenKey(k) {
+					continue
+				}
+				shadowed[k] = true
+				if d, ok := store.OwnDescriptor(k); ok && d.Enumerable {
+					out = append(out, k)
+				}
+			}
+		}
+		cur = object.ProtoOf(cur)
+	}
+	return out
+}
+
 // NewObjectKeysIterator 创建对象键迭代器 (用于 for...in)。
 func NewObjectKeysIterator(o *object.Object) *Iterator {
 	return &Iterator{
 		target: o,
 		index:  0,
-		keys:   o.EnumerableKeys(),
+		keys:   appendForInProtoKeys(o, o.EnumerableKeys()),
 		kind:   "object",
 	}
 }
 
 // NewObjectKeysIteratorWithKeys 使用给定的键列表创建对象键迭代器。
-// 用于数组的 for...in (索引键)。
+// 用于数组的 for...in (索引键)，以及函数/包装对象等 OwnPropertyStore 分支。
 func NewObjectKeysIteratorWithKeys(target object.Value, keys []string) *Iterator {
 	return &Iterator{
 		target: target,
 		index:  0,
-		keys:   keys,
+		keys:   appendForInProtoKeys(target, keys),
 		kind:   "object",
 	}
 }
