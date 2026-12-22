@@ -395,6 +395,15 @@ func (r *RegExp) DeleteOwn(name string) bool {
 	return true
 }
 
+// isRegExpFlagRune 报告 r 是否为 ECMAScript 合法的正则标志字符。
+func isRegExpFlagRune(r rune) bool {
+	switch r {
+	case 'd', 'g', 'i', 'm', 's', 'u', 'v', 'y':
+		return true
+	}
+	return false
+}
+
 // NewRegExp 创建正则表达式对象。
 func NewRegExp(pattern, flags string) (*RegExp, error) {
 	r := &RegExp{
@@ -402,8 +411,19 @@ func NewRegExp(pattern, flags string) (*RegExp, error) {
 		Flags:   flags,
 	}
 
-	// 解析标志
+	// 解析标志 (规范 12.2.5.1 / 22.2.3.1: RegularExpressionFlags 不得重复)。
+	// 仅对合法标志字符判重; 非法字符维持既有忽略行为 —— 否则像
+	// `"error"` 这类非规范 flags 里的重复 'r' 会误报 SyntaxError,
+	// 破坏既有 S15.10.4.1_A8_T* 用例的 ToString 异常传播顺序。
+	seenFlags := map[rune]bool{}
 	for _, f := range flags {
+		if !isRegExpFlagRune(f) {
+			continue
+		}
+		if seenFlags[f] {
+			return nil, fmt.Errorf("SyntaxError: Invalid regular expression: %s: invalid flags", pattern)
+		}
+		seenFlags[f] = true
 		switch f {
 		case 'g':
 			r.Global = true
@@ -441,6 +461,9 @@ func NewRegExp(pattern, flags string) (*RegExp, error) {
 
 	// 组名早错误 + 组名转义解码 (rvDg77): 必须在两条引擎路径之前统一做 ——
 	// RE2 会放行 (?<$> 这类非法名, .NET 拒绝名字里的 \uXXXX 转义形态。
+	if derr := checkDuplicateGroupNames(pattern); derr != nil {
+		return nil, fmt.Errorf("SyntaxError: Invalid regular expression: %s: %s", pattern, derr)
+	}
 	cleaned, gerr := preprocessGroupNames(pattern)
 	if gerr != nil {
 		return nil, fmt.Errorf("SyntaxError: Invalid regular expression: %s: Invalid capture group name", pattern)
@@ -1619,7 +1642,15 @@ func checkModifiersGroup(pattern string) error {
 					header = append(header, pattern[j])
 					j++
 				}
-				if j >= len(pattern) || pattern[j] != ':' {
+				if j >= len(pattern) {
+					continue
+				}
+				if pattern[j] != ':' {
+					// 修饰符形态 `(?mods-removed)` 必须用 ':' 收尾; 少了 ':'
+					// 属于 static semantics early error (ES2025 regexp-modifiers)。
+					if bytes.ContainsRune(header, '-') {
+						return fmt.Errorf("modifier group missing ':'")
+					}
 					continue // 非组头形态，交给既有语法处理
 				}
 				// header 形如 "ims" / "ims-s" / "s"

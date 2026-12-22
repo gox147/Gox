@@ -21,11 +21,22 @@ func setupRegExp(env *runtime.Environment, reg *object.RealmRegistry) {
 		if len(args) > 0 {
 			// 规范 22.2.3.1: pattern 为 undefined 时取空串, 不是 "undefined"。
 			if !isUndefinedValue(args[0]) {
-				pattern = toStr(args[0])
+				var thrown object.Value
+				pattern, thrown = object.ToStringErr(args[0])
+				if thrown != nil {
+					return thrown
+				}
 			}
 		}
 		if len(args) > 1 {
-			flags = toStr(args[1])
+			// ToString(flags) 中用户 toString/valueOf 抛出的异常必须原样传播,
+			// 不能被吞成 "undefined" 后继续走正则语法校验 (S15.10.4.1_A8_T*、
+			// RegExp.prototype[@@matchAll]/regexpcreate-this-throws 族)。
+			var thrown object.Value
+			flags, thrown = object.ToStringErr(args[1])
+			if thrown != nil {
+				return thrown
+			}
 		}
 		// 如果参数已经是 RegExp，提取 pattern 和 flags
 		if len(args) > 0 {

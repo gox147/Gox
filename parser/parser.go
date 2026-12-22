@@ -3085,6 +3085,14 @@ func (p *Parser) parseRegexLiteral() ast.Expression {
 		pattern = literal[:i]
 		flags = literal[i+1:]
 	}
+	// 规范 12.2.5.1: 正则字面量的 Pattern/Flags 静态语义早错必须在解析期
+	// 报 SyntaxError —— 若漏到运行期，test262 negative:phase:parse 用例会先
+	// 执行 $DONOTEVALUATE()，被 runner 判为「期望 parse 报错, 实际 runtime」。
+	// 复用 object.NewRegExp 的完整静态校验（flags 重复、组名、修饰符、
+	// pattern 语法），不缓存实例；compiler 侧仍按每次求值新建 RegExp 对象。
+	if _, err := object.NewRegExp(pattern, flags); err != nil {
+		p.addError("SyntaxError: " + err.Error())
+	}
 	return &ast.RegexLiteral{
 		Token:   p.curToken(),
 		Pattern: pattern,

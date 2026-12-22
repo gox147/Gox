@@ -491,12 +491,24 @@ func (l *Lexer) scanRegexLiteral(line, col int) Token {
 	l.readChar()
 
 	// 扫描正则模式 (在字符类 [...] 内不处理转义)
+	//
+	// 规范 12.2.5.1 / 12.9.5: RegularExpressionLiteral 的 RegularExpressionBody
+	// 及 RegularExpressionBackslashSequence 均不得含 LineTerminator
+	// (LF/CR/LS/PS)，转义反斜杠后同样不行。此前只拦裸 `\n`，于是
+	// `/\<LF>/`、`/<LS>/`、`/a\<PS>/` 被扫成合法正则字面量并漏到运行期，
+	// 令 test262 negative:phase:parse 用例先执行 $DONOTEVALUATE() 而失败。
 	inCharClass := false
 	for l.ch != 0 {
+		if isLineTerminator(l.ch) {
+			return Token{Type: ILLEGAL, Literal: "/" + sb.String(), Line: line, Column: col}
+		}
 		if l.ch == '\\' {
 			sb.WriteRune(l.ch)
 			l.readChar()
 			if l.ch != 0 {
+				if isLineTerminator(l.ch) {
+					return Token{Type: ILLEGAL, Literal: "/" + sb.String(), Line: line, Column: col}
+				}
 				sb.WriteRune(l.ch)
 				l.readChar()
 			}
@@ -515,10 +527,6 @@ func (l *Lexer) scanRegexLiteral(line, col int) Token {
 			continue
 		}
 		if l.ch == '/' && !inCharClass {
-			break
-		}
-		if l.ch == '\n' {
-			// 正则中不能有未转义的换行
 			break
 		}
 		sb.WriteRune(l.ch)

@@ -471,6 +471,88 @@ func preprocessGroupNames(pattern string) (string, error) {
 	return b.String(), nil
 }
 
+// checkDuplicateGroupNames 实现 RegExp 静态语义早错:
+// 若两个 GroupSpecifier 的 CapturingGroupName 相同且 CanBothParticipate 为 true,
+// 属于 SyntaxError (如 /(?<a>a)(?<a>a)/、/(?<a>a)(?<b>b)(?<a>a)/)。
+// 处于互斥 alternation 分支的重复组名 (/(?<a>x)|(?<a>y)/, ES2025 合法) 必须放行。
+// 按括号层级维护「当前分支已见组名」集合: 遇 '|' 清空当前层, 遇 ')' 弹出当前层;
+// 新组名与所有仍活跃层的集合比对 —— 外层与内层可同时参与, 故不能只看最内层。
+func checkDuplicateGroupNames(pattern string) error {
+	if !strings.Contains(pattern, "(?<") {
+		return nil
+	}
+	scopes := []map[string]bool{{}}
+	inClass := false
+	for i := 0; i < len(pattern); i++ {
+		c := pattern[i]
+		if c == '\\' {
+			i++
+			continue
+		}
+		if c == '[' {
+			inClass = true
+			continue
+		}
+		if c == ']' {
+			inClass = false
+			continue
+		}
+		if inClass {
+			continue
+		}
+		switch c {
+		case '(':
+			scopes = append(scopes, map[string]bool{})
+		case ')':
+			if len(scopes) > 1 {
+				scopes = scopes[:len(scopes)-1]
+			}
+		case '|':
+			scopes[len(scopes)-1] = map[string]bool{}
+		case '?':
+			if i < 1 || pattern[i-1] != '(' || i+1 >= len(pattern) || pattern[i+1] != '<' {
+				continue
+			}
+			j := i + 2
+			if j < len(pattern) && (pattern[j] == '=' || pattern[j] == '!') {
+				continue // lookbehind: (?<= / (?<! 不是命名组
+			}
+			end := -1
+			for k := j; k < len(pattern); k++ {
+				if pattern[k] == '\\' {
+					k++
+					continue
+				}
+				if pattern[k] == '>' {
+					end = k
+					break
+				}
+			}
+			if end < 0 {
+				continue // 名字未闭合: 交给既有校验报错
+			}
+			decoded, ok := decodeGroupName(pattern[j:end])
+			if !ok {
+				continue
+			}
+			for _, s := range scopes {
+				if s[decoded] {
+					return fmt.Errorf("duplicate capture group name: %s", decoded)
+				}
+			}
+			// 命名组名归属于「进入该命名组 '(' 之前」的分支作用域: 否则
+			// /(?<a>a)(?<a>a)/ 两个组名分别落在各自的括号层, 互不可见而漏报。
+			parent := 0
+			if len(scopes) >= 2 {
+				parent = len(scopes) - 2
+			}
+			scopes[parent][decoded] = true
+			i = end
+		}
+	}
+	return nil
+}
+
 // decodeGroupName 解码组名里的 \uXXXX / \u{…} 转义并校验字符集。
 func decodeGroupName(name string) (string, bool) {
 	var b strings.Builder
