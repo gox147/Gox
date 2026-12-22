@@ -325,6 +325,12 @@ const (
 	// getter), 跳过排除键; 非对象源 (Number/Boolean/Symbol) 得空对象,
 	// 字符串按索引字符复制。栈: [src, excluded] → [src, restObj]
 	OP_OBJECT_REST Opcode = 0xAB
+	// OP_ITER_STEP_ARG: 同 OP_ITER_STEP, 但把实参转发给被委托迭代器的
+	// next(v) —— 供同步生成器的 yield* 委托使用 (规范 27.5.3.3 Yield*:
+	// received 为 normal 时 Call(iterator.next, iterator, «received»))。
+	// operand = 迭代器隐藏槽号 (abrupt 时清空, 同 OP_ITER_STEP)。
+	// 栈: [iter, arg] → [step] (弹出两者, 压入 {value, done} 步进对象)。
+	OP_ITER_STEP_ARG Opcode = 0xAC
 
 	// 0xB0-0xBF: 作用域
 	OP_PUSH_SCOPE Opcode = 0xB0 // 进入新块作用域
@@ -600,7 +606,7 @@ var opcodeNames = map[Opcode]string{
 	OP_GET_ITERATOR: "GET_ITERATOR", OP_ITER_NEXT: "ITER_NEXT",
 	OP_GET_ASYNC_ITERATOR: "GET_ASYNC_ITERATOR", OP_ASYNC_ITER_NEXT: "ASYNC_ITER_NEXT",
 	OP_ASYNC_ITER_NEXT_ARG: "ASYNC_ITER_NEXT_ARG",
-	OP_ITER_STEP:           "ITER_STEP", OP_ITER_CLOSE: "ITER_CLOSE",
+	OP_ITER_STEP:           "ITER_STEP", OP_ITER_STEP_ARG: "ITER_STEP_ARG", OP_ITER_CLOSE: "ITER_CLOSE",
 	OP_REQUIRE_OBJECT_COERCIBLE: "REQUIRE_OBJECT_COERCIBLE", OP_OBJECT_REST: "OBJECT_REST",
 	OP_FOR_IN_INIT: "FOR_IN_INIT", OP_FOR_IN_NEXT: "FOR_IN_NEXT", OP_FOR_IN_END: "FOR_IN_END",
 	OP_PUSH_SCOPE: "PUSH_SCOPE", OP_POP_SCOPE: "POP_SCOPE",

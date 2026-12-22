@@ -2826,6 +2826,23 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				continue
 			}
 			vm.stack.Push(step)
+		case bytecode.OP_ITER_STEP_ARG:
+			// 带实参的同步迭代一步 (yield* 委托): 栈 [iter, arg] → [step]。
+			// arg 转发给 next(arg); iter 压入前已从槽位读取, 这里同样在异常
+			// 路径清空隐藏槽 (iteratorRecord.[[Done]] = true)。
+			arg := vm.stack.Pop()
+			iter := vm.stack.Pop()
+			step, err := vm.syncIterStepArg(iter, arg)
+			if err != nil {
+				if slot := int(operand); slot < len(frame.Locals) {
+					frame.Locals[slot] = object.UndefinedSingleton
+				}
+				if terr := vm.rethrowBridgeError(err); terr != nil {
+					return terr
+				}
+				continue
+			}
+			vm.stack.Push(step)
 		case bytecode.OP_ITER_CLOSE:
 			// IteratorClose: 弹出迭代器, 有 return 方法就调它 (Generator 走
 			// 内建 return), 丢弃返回值。无 return → 跳过; 非可调用 → TypeError。

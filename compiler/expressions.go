@@ -170,42 +170,177 @@ func (c *Compiler) compileExpression(expr ast.Expression) error {
 	}
 }
 
-// compileYieldDelegate 编译 yield* expr: 逐个取出 expr 的迭代值并 yield，
-// 直到迭代结束。整个表达式的值为 undefined (不取 delegate 的 return 值)。
+// compileYieldDelegate 编译 yield* expr —— 规范 27.5.3.3 Yield* 的同步
+// 委托状态机。三种完成类型都在挂起点被拦截:
+//   - normal: step = iter.next(recv); 校验为对象; done ⇒ 表达式的值 =
+//     step.value; 未完成 ⇒ yield step.value 并把恢复值作为下一轮 recv;
+//   - throw:  GetMethod(iter,"throw"); 缺失 ⇒ IteratorClose(iter) 后抛
+//     TypeError (协议违例); 存在 ⇒ 以 iter 为 this 调用, 结果校验为
+//     对象后按 done 继续/返回;
+//   - return: GetMethod(iter,"return"); 缺失 ⇒ 立即以传入值完成生成器;
+//     存在 ⇒ 调用后校验为对象, done ⇒ 以 step.value 完成,
+//     未完成 ⇒ 把 step.value yield 给消费者并继续委托。
 //
-// 迭代器存放在隐藏局部槽位而不是操作数栈上: OP_YIELD 挂起时只保存
-// StackBase 之上的栈值，若迭代器留在栈上跨 yield 存活，generator 正常
-// 返回时它会残留在调用方栈上 (rebuildGenFrame 把保存值恢复到帧基之下)。
-
+// throw/return 完成经悬挂在 OP_YIELD 上的 try 条目拦截: OP_PUSH_TRY 指向
+// throwHandler (catch 完成), OP_PUSH_RET_TRY 指向 returnHandler (return 完成;
+// 与异步委托同款机制, 见 compileYieldDelegateAsync)。
+//
+// 跨挂起点的值一律放隐藏局部槽 (iter/recv/step/out/err/retv), 操作数栈上
+// 只留 yield 值本身 —— OP_YIELD 挂起时只保存帧基之上栈残留。
 func (c *Compiler) compileYieldDelegate(expr ast.Expression) error {
 	if err := c.compileExpression(expr); err != nil {
 		return err
 	}
-	c.emitter.EmitNoOperand(bytecode.OP_GET_ITERATOR)
-	sym := c.scope.Define("%yield*iter%", false)
-	c.emitter.Emit(bytecode.OP_STORE, uint16(sym.Slot))
+	c.emitter.EmitNoOperand(bytecode.OP_GET_ITERATOR) // [iter]
+	iterSym := c.scope.Define("%yield*iter%", false)
+	c.emitter.Emit(bytecode.OP_STORE, uint16(iterSym.Slot))
+	recvSym := c.scope.Define("%yield*recv%", false)
+	stepSym := c.scope.Define("%yield*step%", false)
+	outSym := c.scope.Define("%yield*out%", false)
+	errSym := c.scope.Define("%yield*err%", false)
+	retvSym := c.scope.Define("%yield*retv%", false)
 
+	doneIdx := c.constants.AddConstant(object.NewString("done"))
+	valueIdx := c.constants.AddConstant(object.NewString("value"))
+	throwIdx := c.constants.AddConstant(object.NewString("throw"))
+	returnIdx := c.constants.AddConstant(object.NewString("return"))
+
+	// received 初值 undefined (首次 next 传 undefined)。
+	c.emitter.EmitNoOperand(bytecode.OP_UNDEFINED)
+	c.emitter.Emit(bytecode.OP_STORE, uint16(recvSym.Slot))
+
+	// ---- 循环头: step = iter.next(recv) ----
 	loopStart := c.emitter.Pos()
-	c.emitter.Emit(bytecode.OP_LOAD, uint16(sym.Slot))
-	c.emitter.EmitNoOperand(bytecode.OP_ITER_NEXT)
-	// OP_ITER_NEXT 迭代结束时压入 undefined —— 与 for-of 一致用 NULL 判断
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(iterSym.Slot))
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(recvSym.Slot))
+	c.emitter.Emit(bytecode.OP_ITER_STEP_ARG, uint16(iterSym.Slot)) // [step]
+	c.emitter.Emit(bytecode.OP_STORE, uint16(stepSym.Slot))         // []
+	toProcess := c.emitter.EmitJump(bytecode.OP_JUMP)
+
+	// ---- 消费者 throw(e) 的转发落点 (栈顶 = 抛入的 e) ----
+	throwHandler := c.emitter.Pos()
+	c.emitter.Emit(bytecode.OP_STORE, uint16(errSym.Slot)) // []
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(iterSym.Slot))
+	c.emitter.Emit(bytecode.OP_GET_PROP, throwIdx) // [tfn]
 	c.emitter.EmitNoOperand(bytecode.OP_DUP)
-	endJump := c.emitter.EmitJump(bytecode.OP_JUMP_IF_NULL)
+	noThrow := c.emitter.EmitJump(bytecode.OP_JUMP_IF_NULL)
+	c.emitter.EmitNoOperand(bytecode.OP_POP) // [tfn]
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(iterSym.Slot))
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(errSym.Slot))
+	c.emitter.Emit(bytecode.OP_CALL_METHOD, 1) // [result]
+	c.emitIterResultCheck()                    // [checked]
+	c.emitter.Emit(bytecode.OP_STORE, uint16(stepSym.Slot))
+	toProcess2 := c.emitter.EmitJump(bytecode.OP_JUMP)
+
+	// 无 throw 方法 (协议违例): IteratorClose(iter) 后抛 TypeError。
+	// 规范把 IteratorClose 的完成接在正常完成上: return getter/call 自身
+	// 抛错照常传播 (thrw-violation-rtrn-get-err), 返回值须为对象。
+	c.emitter.PatchJump(noThrow)
+	c.emitter.EmitNoOperand(bytecode.OP_POP) // 弹掉 DUP 的 null/undefined
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(iterSym.Slot))
+	c.emitter.Emit(bytecode.OP_GET_PROP, returnIdx) // [rfn]
+	c.emitter.EmitNoOperand(bytecode.OP_DUP)
+	skipClose := c.emitter.EmitJump(bytecode.OP_JUMP_IF_NULL)
+	c.emitter.EmitNoOperand(bytecode.OP_POP) // [rfn]
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(iterSym.Slot))
+	c.emitter.Emit(bytecode.OP_CALL_METHOD, 0) // [result]
+	c.emitIterResultCheck()
 	c.emitter.EmitNoOperand(bytecode.OP_POP)
-	// [iter, v] → [v]: 迭代器副本不能跨 YIELD 存活 (见函数头注释)
-	c.emitter.EmitNoOperand(bytecode.OP_SWAP)
-	c.emitter.EmitNoOperand(bytecode.OP_POP)
-	c.emitter.EmitNoOperand(bytecode.OP_YIELD)
-	c.emitter.EmitNoOperand(bytecode.OP_POP) // 弃掉 next() 传入的恢复值
+	afterClose := c.emitter.EmitJump(bytecode.OP_JUMP)
+	c.emitter.PatchJump(skipClose)
+	c.emitter.EmitNoOperand(bytecode.OP_POP) // 弹掉 DUP 的 null/undefined
+	c.emitter.PatchJump(afterClose)
+	c.emitThrowNamedError("TypeError", "iterator does not provide a 'throw' method")
+
+	// ---- 消费者 return(v) 的转发落点 (栈顶 = 传入的 v) ----
+	returnHandler := c.emitter.Pos()
+	c.emitter.Emit(bytecode.OP_STORE, uint16(retvSym.Slot)) // []
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(iterSym.Slot))
+	c.emitter.Emit(bytecode.OP_GET_PROP, returnIdx) // [rfn]
+	c.emitter.EmitNoOperand(bytecode.OP_DUP)
+	noReturn := c.emitter.EmitJump(bytecode.OP_JUMP_IF_NULL)
+	c.emitter.EmitNoOperand(bytecode.OP_POP) // [rfn]
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(iterSym.Slot))
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(retvSym.Slot))
+	c.emitter.Emit(bytecode.OP_CALL_METHOD, 1) // [result]
+	c.emitIterResultCheck()
+	c.emitter.Emit(bytecode.OP_STORE, uint16(stepSym.Slot))
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(stepSym.Slot))
+	c.emitter.Emit(bytecode.OP_GET_PROP, doneIdx) // [done]
+	retDone := c.emitter.EmitJump(bytecode.OP_JUMP_IF_TRUE)
+	c.emitter.EmitNoOperand(bytecode.OP_POP) // 未完成: 弹掉 done
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(stepSym.Slot))
+	c.emitter.Emit(bytecode.OP_GET_PROP, valueIdx)
+	c.emitter.Emit(bytecode.OP_STORE, uint16(outSym.Slot))
+	yieldAgain := c.emitter.EmitJump(bytecode.OP_JUMP)
+
+	c.emitter.PatchJump(retDone)
+	c.emitter.EmitNoOperand(bytecode.OP_POP) // 弹掉 done (true)
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(stepSym.Slot))
+	c.emitter.Emit(bytecode.OP_GET_PROP, valueIdx)
+	if err := c.emitYieldReturn(); err != nil {
+		return err
+	}
+
+	c.emitter.PatchJump(noReturn)
+	c.emitter.EmitNoOperand(bytecode.OP_POP) // 弹掉 DUP 的 null/undefined
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(retvSym.Slot))
+	if err := c.emitYieldReturn(); err != nil {
+		return err
+	}
+
+	// ---- 处理已取得的 step ----
+	c.emitter.PatchJump(toProcess)
+	c.emitter.PatchJump(toProcess2)
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(stepSym.Slot))
+	c.emitter.Emit(bytecode.OP_GET_PROP, doneIdx) // [done]
+	endJump := c.emitter.EmitJump(bytecode.OP_JUMP_IF_TRUE)
+	c.emitter.EmitNoOperand(bytecode.OP_POP) // 假值路径: 弹出 done
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(stepSym.Slot))
+	c.emitter.Emit(bytecode.OP_GET_PROP, valueIdx)
+	c.emitter.Emit(bytecode.OP_STORE, uint16(outSym.Slot))
+
+	// ---- 挂起点: 一个 try 条目同时拦截 throw (catchPC) 与 return (retPC) ----
+	c.emitter.PatchJump(yieldAgain)
+	c.emitter.Emit(bytecode.OP_PUSH_TRY, uint16(throwHandler))
+	c.emitter.Emit(bytecode.OP_PUSH_RET_TRY, uint16(returnHandler))
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(outSym.Slot))
+	c.emitter.EmitNoOperand(bytecode.OP_YIELD) // [received]
+	c.emitter.EmitNoOperand(bytecode.OP_POP_TRY)
+	c.emitter.Emit(bytecode.OP_STORE, uint16(recvSym.Slot))
 	c.emitter.Emit(bytecode.OP_LOOP, uint16(loopStart))
 
+	// ---- 结束路径: 取 step.value 作为 yield* 表达式的值 ----
 	c.emitter.PatchJump(endJump)
-	// 跳转时栈为 [iter, u, u] (JUMP_IF_NULL 只窥视不弹出): 清空后
-	// 压入 undefined 作为 yield* 表达式的值
-	c.emitter.EmitNoOperand(bytecode.OP_POP)
-	c.emitter.EmitNoOperand(bytecode.OP_POP)
-	c.emitter.EmitNoOperand(bytecode.OP_POP)
-	c.emitter.EmitNoOperand(bytecode.OP_UNDEFINED)
+	c.emitter.EmitNoOperand(bytecode.OP_POP) // 弹掉 done
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(stepSym.Slot))
+	c.emitter.Emit(bytecode.OP_GET_PROP, valueIdx)
+	return nil
+}
+
+// emitIterResultCheck 校验栈顶迭代结果必须是对象 (规范 IteratorNext /
+// Yield* 步骤: If Type(innerResult) is not Object, throw a TypeError)。
+func (c *Compiler) emitIterResultCheck() {
+	c.emitGlobalLoad("__iter_result_check")
+	c.emitter.Emit(bytecode.OP_CALL, 1)
+}
+
+// emitYieldReturn 以栈顶值作为生成器的 return 完成 (yield* 委托的
+// "done ⇒ IteratorValue" 与 "无 return 方法 ⇒ 以传入值完成")。与
+// compileReturnStatement 同口径: 穿出源码层 try/finally 时先内联展开
+// finally 体再真正 OP_RETURN —— 否则委托期 return 会跳过用户 finally。
+func (c *Compiler) emitYieldReturn() error {
+	if len(c.tryScopes) == 0 {
+		c.emitter.EmitNoOperand(bytecode.OP_RETURN)
+		return nil
+	}
+	slot := c.allocFinallyRetSlot()
+	c.emitter.Emit(bytecode.OP_STORE, uint16(slot))
+	if err := c.emitTryUnwind(0); err != nil {
+		return err
+	}
+	c.emitter.Emit(bytecode.OP_LOAD, uint16(slot))
+	c.emitter.EmitNoOperand(bytecode.OP_RETURN)
 	return nil
 }
 

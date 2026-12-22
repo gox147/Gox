@@ -53,6 +53,18 @@ func setupAsync(env *runtime.Environment, reg *object.RealmRegistry) {
 			return v
 		}), false)
 
+	// __iter_result_check: 同步生成器 yield* 委托的步进结果校验 (与异步的
+	// __async_iter_check 同口径): iterator.next()/throw()/return() 的返回值
+	// 必须是对象, 否则 TypeError。返回 Error 对象即由 VM 抛出。
+	env.Declare("__iter_result_check", object.NewBuiltin("__iter_result_check",
+		func(args ...object.Value) object.Value {
+			v := argAt(args, 0)
+			if !object.IsObjectValue(v) {
+				return object.NewErrorWithName("TypeError", "iterator result is not an object")
+			}
+			return v
+		}), false)
+
 	spawn := object.NewBuiltin("__spawn", func(args ...object.Value) object.Value {
 		result := object.NewPromise()
 		if len(args) == 0 {

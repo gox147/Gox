@@ -58,6 +58,48 @@ func (vm *VM) syncIterStep(iter object.Value) (object.Value, error) {
 	return nil, &jsThrow{Name: "TypeError", Message: "value is not an iterator"}
 }
 
+// syncIterStepArg 是 syncIterStep 的「带实参」版本: 把 arg 转发给被委托
+// 迭代器的 next(arg) (yield* 的 received 值, 规范 27.5.3.3 Yield*)。
+// 形状分派与校验口径与 syncIterStep 完全一致 —— next 返回值必须是对象。
+func (vm *VM) syncIterStepArg(iter, arg object.Value) (object.Value, error) {
+	switch it := iter.(type) {
+	case *object.Generator:
+		val, done, err := vm.genResume(it, arg)
+		if err != nil {
+			return nil, err
+		}
+		return makeIterStep(val, done), nil
+	case *runtime.Iterator:
+		// Go 级同步迭代器不接受 next 实参 (数组/字符串/Map/Set 适配器),
+		// 与规范里这些内建迭代器忽略参数的语义一致。
+		val, done, ev := it.NextStep()
+		if ev != nil && ev != object.UndefinedSingleton {
+			return nil, iterThrowError(ev)
+		}
+		return makeIterStep(val, done), nil
+	case *object.Object:
+		nextFn, found := it.GetProperty("next")
+		if err := vm.checkCallbackErr(); err != nil {
+			return nil, err
+		}
+		if !found || !object.IsCallable(nextFn) {
+			return nil, &jsThrow{Name: "TypeError", Message: "iterator has no callable next()"}
+		}
+		res, err := vm.callFunction(nextFn, it, []object.Value{arg})
+		if err != nil {
+			return nil, err
+		}
+		if err := vm.checkCallbackErr(); err != nil {
+			return nil, err
+		}
+		if res == nil || !object.IsObjectLike(res) {
+			return nil, &jsThrow{Name: "TypeError", Message: "iterator next() must return an object"}
+		}
+		return res, nil
+	}
+	return nil, &jsThrow{Name: "TypeError", Message: "value is not an iterator"}
+}
+
 // iteratorClose 实现规范 7.4.6 IteratorClose: 取迭代器的 return 方法,
 // null/undefined 直接跳过; 非可调用 → TypeError; 否则以迭代器为 this 调用,
 // 丢弃返回值。生成器没有暴露 return 属性 (object.Generator.GetProperty 只
