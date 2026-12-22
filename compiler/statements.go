@@ -729,6 +729,17 @@ func (c *Compiler) compileSwitchStatement(stmt *ast.SwitchStatement) error {
 		return err
 	}
 
+	// 判别表达式在 switch 块作用域之外求值 (规范步骤 1~2), 随后为整个
+	// CaseBlock 建立**一个**词法环境 (步骤 4~6): 各 case 的 let/const/class
+	// 声明共享该作用域 —— 这样 (a) case 内 let x 不会再与外层同名绑定冲突;
+	// (b) case 选择器表达式与 case 体同处该作用域, 闭包能看到彼此声明;
+	// (c) 引用早于声明的绑定走 TDZ。此前完全没有块作用域, 导致
+	// scope-lex-* 一族 (switch 词法作用域) 编译报"already declared"或漏 TDZ。
+	c.emitter.EmitNoOperand(bytecode.OP_PUSH_SCOPE)
+	prevScope := c.scope
+	c.scope = NewSymbolScope(prevScope)
+	defer func() { c.scope = prevScope }()
+
 	// 收集 case 跳转和 break 跳转
 	var caseJumps []int // JUMP_IF_TRUE_POP 的位置
 	var defaultJump int // 跳到 default 的位置
@@ -803,6 +814,8 @@ func (c *Compiler) compileSwitchStatement(stmt *ast.SwitchStatement) error {
 		c.emitter.ReplaceJumpTarget(jmp, uint16(discPopPos))
 	}
 	c.popControl()
+	// 弹出 CaseBlock 词法环境 (与函数开头 OP_PUSH_SCOPE 配对)。
+	c.emitter.EmitNoOperand(bytecode.OP_POP_SCOPE)
 
 	return nil
 }

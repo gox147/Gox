@@ -196,8 +196,10 @@ func ParseBigIntString(s string) (*big.Int, bool) {
 func parseBigIntText(s string, allowSeparators bool) (*big.Int, bool) {
 	body := s
 	neg := false
+	hadSign := false
 	if body != "" && (body[0] == '+' || body[0] == '-') {
 		neg = body[0] == '-'
+		hadSign = true
 		body = body[1:]
 	}
 	if body == "" {
@@ -216,6 +218,11 @@ func parseBigIntText(s string, allowSeparators bool) (*big.Int, bool) {
 		case 'o', 'O':
 			base, digits = 8, body[2:]
 		}
+	}
+	// StringToBigInt 不带符号前缀: "-0x1" / "+0b1" 是语法错误 (符号只允许
+	// 十进制数字串 BigInt("-1") — constructor-from-string-syntax-errors)。
+	if hadSign && base != 10 {
+		return nil, false
 	}
 
 	if allowSeparators {

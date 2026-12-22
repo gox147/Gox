@@ -3114,16 +3114,19 @@ func setupGlobalFunctions(env *runtime.Environment, reg *object.RealmRegistry) {
 	numFn := object.NewBuiltin("Number", func(args ...object.Value) object.Value {
 		var prim object.Value = object.NewNumber(0)
 		if len(args) > 0 {
-			// 规范 sec-number-constructor: ToNumeric 语义 —— Number(BigInt) 是
-			// 唯一允许 BigInt 的数值转换 (𝔽(ℝ(value))), 例如 Number(2n) === 2。
-			// 不能走 toFloat (它把 BigInt 当未知类型返回 NaN), 否则 test262
-			// 的 ToNumbers/Convert 等 harness 辅助把 BigInt 元素读成 NaN。
-			if bi, ok := object.UnwrapPrimitive(args[0]).(*object.BigInt); ok {
+			// 规范 sec-number-constructor 走 ToNumeric: 先 ? ToPrimitive(value,
+			// number), 结果若是 BigInt 才按 BigInt→Number 转换, 其余走 ToNumber。
+			// 之前直接 UnwrapPrimitive 判 BigInt 会绕过用户 valueOf/toString /
+			// @@toPrimitive 钩子 (Object(1n) 上覆写的 valueOf 不生效, 钩子全失效
+			// 时也误返回数字而非 TypeError — wrapper-object-ordinary-toprimitive)。
+			primVal, errVal := object.ToPrimitive(args[0], "number")
+			if errVal != nil {
+				return errVal
+			}
+			if bi, ok := primVal.(*object.BigInt); ok {
 				prim = object.NewNumber(bi.ToFloat64())
 			} else {
-				// 规范 ToNumber: 对象走 ToPrimitive(number) 且钩子抛错原样传播,
-				// Symbol 抛 TypeError (return-abrupt-tonumber-* 族, round22)。
-				f, errVal := globalToNumber(args[0])
+				f, errVal := toFloatE(primVal)
 				if errVal != nil {
 					return errVal
 				}

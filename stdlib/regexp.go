@@ -70,23 +70,115 @@ func setupRegExp(env *runtime.Environment, reg *object.RealmRegistry) {
 	// Object.prototype.toString.call(/a/) 品牌来自这条原型链上的符号属性。
 	setToStringTag(regexpProto, "RegExp")
 
-	// RegExp.escape(str) (ES2025): 转义正则元字符，使字符串可安全内插。
+	// RegExp.escape(str) (ES2025): 按规范 EncodeForRegExpEscape 转义,
+	// 使字符串可安全内插进正则. 规则 (逐码点):
+	//   - 语法元字符 ^ $\ . * + ? ( ) [ ] { } | 加反斜杠; "/" 也加反斜杠;
+	//   - 控制字符 Tab/LF/VT/FF/CR 用 \t \n \v \f \r;
+	//   - 其余控制字符、空白/行终止符、代理项、其他 ASCII 标点
+	//     (,-=<>#&!%:;@~'`" 等) 用 \xHH (<=0xFF) 或 \uHHHH (小写十六进制);
+	//   - 首码点是 ASCII 字母或数字时用 \xHH (防止内插后被后续字符吞并);
+	//   - 其他字符原样输出。
+	// 之前只给元字符加反斜杠, 其余全部透传 (round73 根因簇)。
 	regexpFn.SetProperty("escape", object.NewBuiltin("escape", func(args ...object.Value) object.Value {
-		s := ""
-		if len(args) > 0 {
-			s = toStr(args[0])
+		if len(args) == 0 {
+			return object.NewTypeError("RegExp.escape: argument must be a string")
 		}
-		var b strings.Builder
-		for _, ch := range s {
-			if strings.ContainsRune("^$\\.*+?()[]{}|/", ch) {
-				b.WriteByte('\\')
-			}
-			b.WriteRune(ch)
+		s, ok := args[0].(*object.String)
+		if !ok {
+			return object.NewTypeError("RegExp.escape: argument must be a string")
 		}
-		return object.NewString(b.String())
+		return object.NewString(encodeForRegExpEscape(s.Value))
 	}))
 
 	env.Declare("RegExp", regexpFn, false)
+}
+
+// encodeForRegExpEscape 实现 ES2025 EncodeForRegExpEscape (RegExp.escape 内核)。
+func encodeForRegExpEscape(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	const digits = "0123456789abcdef"
+	writeHex := func(prefix byte, v rune, width int) {
+		b.WriteByte('\\')
+		b.WriteByte(prefix)
+		for i := width - 1; i >= 0; i-- {
+			b.WriteByte(digits[(v>>(4*i))&0xF])
+		}
+	}
+	first := true
+	for _, ch := range s {
+		if ch < 128 {
+			if strings.ContainsRune("^$\\.*+?()[]{}|/", ch) {
+				b.WriteByte('\\')
+				b.WriteRune(ch)
+				first = false
+				continue
+			}
+			switch ch {
+			case '\t':
+				b.WriteString(`\t`)
+				first = false
+				continue
+			case '\n':
+				b.WriteString(`\n`)
+				first = false
+				continue
+			case '\v':
+				b.WriteString(`\v`)
+				first = false
+				continue
+			case '\f':
+				b.WriteString(`\f`)
+				first = false
+				continue
+			case '\r':
+				b.WriteString(`\r`)
+				first = false
+				continue
+			}
+			isAlnum := (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+			if first && isAlnum {
+				writeHex('x', ch, 2)
+				first = false
+				continue
+			}
+			if ch == ' ' || ch < 0x20 || ch == 0x7f || strings.ContainsRune(",-=<>#&!%:;@~'`\"", ch) {
+				writeHex('x', ch, 2)
+				first = false
+				continue
+			}
+			b.WriteRune(ch)
+			first = false
+			continue
+		}
+		if isJSWhiteSpaceOrLineTerminator(ch) {
+			if ch <= 0xFF {
+				writeHex('x', ch, 2)
+			} else {
+				writeHex('u', ch, 4)
+			}
+			first = false
+			continue
+		}
+		if ch >= 0xD800 && ch <= 0xDFFF {
+			writeHex('u', ch, 4)
+			first = false
+			continue
+		}
+		b.WriteRune(ch)
+		first = false
+	}
+	return b.String()
+}
+
+// isJSWhiteSpaceOrLineTerminator 判定规范 WhiteSpace / LineTerminator
+// (sec-white-space + sec-line-terminators)。
+func isJSWhiteSpaceOrLineTerminator(r rune) bool {
+	switch r {
+	case 0x00A0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF:
+		return true
+	}
+	return r >= 0x2000 && r <= 0x200A
 }
 
 // lastIndexTypeError 是 @@match / @@replace / exec 里「Set(R,"lastIndex",v,true)
