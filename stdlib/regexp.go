@@ -14,49 +14,135 @@ import (
 
 // setupRegExp 设置 RegExp 构造器。
 func setupRegExp(env *runtime.Environment, reg *object.RealmRegistry) {
-	// RegExp 作为函数/构造器
-	regexpFn := object.NewBuiltin("RegExp", func(args ...object.Value) object.Value {
-		pattern := ""
-		flags := ""
-		if len(args) > 0 {
-			// 规范 22.2.3.1: pattern 为 undefined 时取空串, 不是 "undefined"。
-			if !isUndefinedValue(args[0]) {
-				var thrown object.Value
-				pattern, thrown = object.ToStringErr(args[0])
-				if thrown != nil {
-					return thrown
-				}
+	// RegExp 作为函数/构造器 (规范 22.2.3.1 sec-regexp-pattern-flags)。
+	// 之前的简化实现有三处规范偏差 (round74 根因簇):
+	//   1. 以 RegExp 为 pattern 且 flags 为 undefined 时沿用 pattern 的 flags,
+	//      而不是把 undefined ToString 成 "undefined";
+	//   2. 作为函数调用 RegExp(pattern) 时, 若 pattern 是 RegExp 且其
+	//      constructor 是本构造器且 flags 为 undefined, 直接返回 pattern 本身;
+	//   3. 非 RegExp 对象但 IsRegExp 为真 (带 @@match) 时读 source/flags 属性,
+	//      属性异常原样传播。
+	var regexpFn *object.BuiltinFunction
+	var regexpProto *object.Object
+	regexpFn = object.NewBuiltin("RegExp", func(args ...object.Value) object.Value {
+		nt := object.PendingConstructTarget()
+		constructing := false
+		if object.IsConstructCall() {
+			if nt == object.Value(regexpFn) {
+				constructing = true
+			} else if _, ok := nt.(*object.Closure); ok {
+				// class X extends RegExp { constructor(){ super(...) } }
+				constructing = true
 			}
 		}
-		if len(args) > 1 {
-			// ToString(flags) 中用户 toString/valueOf 抛出的异常必须原样传播,
-			// 不能被吞成 "undefined" 后继续走正则语法校验 (S15.10.4.1_A8_T*、
-			// RegExp.prototype[@@matchAll]/regexpcreate-this-throws 族)。
+		pattern := object.Value(object.UndefinedSingleton)
+		flags := object.Value(object.UndefinedSingleton)
+		if len(args) > 0 && args[0] != nil {
+			pattern = args[0]
+		}
+		if len(args) > 1 && args[1] != nil {
+			flags = args[1]
+		}
+
+		patternIsRegExp, errv := isRegExpValue(pattern)
+		if errv != nil {
+			return errv
+		}
+
+		// 步骤 4: 普通函数调用 + IsRegExp(pattern) + flags undefined 且
+		// pattern.constructor === 活跃函数时直接返回 pattern。
+		if !constructing && patternIsRegExp && isUndefinedValue(flags) {
+			ctor, _, gerr := getPropWithReceiver(pattern, "constructor", pattern)
+			if gerr != nil {
+				return gerr
+			}
+			if ctor != nil && ctor == object.Value(regexpFn) {
+				return pattern
+			}
+		}
+
+		var P, F object.Value
+		if patternIsRegExp {
+			// 步骤 6: P = Get(pattern, "source"); F = flags 或 Get(pattern, "flags")
+			sv, _, gerr := getPropWithReceiver(pattern, "source", pattern)
+			if gerr != nil {
+				return gerr
+			}
+			if sv == nil {
+				sv = object.UndefinedSingleton
+			}
+			P = sv
+			if isUndefinedValue(flags) {
+				fv, _, gerr := getPropWithReceiver(pattern, "flags", pattern)
+				if gerr != nil {
+					return gerr
+				}
+				if fv == nil {
+					fv = object.UndefinedSingleton
+				}
+				F = fv
+			} else {
+				F = flags
+			}
+		} else {
+			// 步骤 5/7: pattern undefined → ""; flags undefined → ""
+			if isUndefinedValue(pattern) {
+				P = object.NewString("")
+			} else {
+				P = pattern
+			}
+			if isUndefinedValue(flags) {
+				F = object.NewString("")
+			} else {
+				F = flags
+			}
+		}
+
+		// RegExpInitialize: 先 ToString(P) 再 ToString(F), 异常原样传播。
+		var Pstr, Fstr string
+		if isUndefinedValue(P) {
+			Pstr = ""
+		} else {
 			var thrown object.Value
-			flags, thrown = object.ToStringErr(args[1])
+			Pstr, thrown = object.ToStringErr(P)
 			if thrown != nil {
 				return thrown
 			}
 		}
-		// 如果参数已经是 RegExp，提取 pattern 和 flags
-		if len(args) > 0 {
-			if r, ok := args[0].(*object.RegExp); ok {
-				pattern = r.Pattern
-				if len(args) == 1 {
-					flags = r.Flags
-				}
-			}
+		var thrown object.Value
+		Fstr, thrown = object.ToStringErr(F)
+		if thrown != nil {
+			return thrown
 		}
-		re, err := object.NewRegExp(pattern, flags)
+		re, err := object.NewRegExp(Pstr, Fstr)
 		if err != nil {
 			return object.NewErrorWithName("SyntaxError", err.Error())
 		}
+		// GetPrototypeFromConstructor(newTarget, "%RegExp.prototype%")
+		if constructing && nt != nil && nt != object.UndefinedSingleton && nt != object.Value(regexpFn) {
+			var proto object.Value
+			if pv, found := nt.GetProperty("prototype"); found && object.IsObjectLike(pv) {
+				proto = pv
+			} else if c, ok := nt.(*object.Closure); ok && c.Env != nil {
+				if rv, ok2 := c.Env.Get("RegExp"); ok2 && rv != nil {
+					if pv2, ok3 := rv.GetProperty("prototype"); ok3 && object.IsObjectLike(pv2) {
+						proto = pv2
+					}
+				}
+			}
+			if proto != nil && proto != object.Value(regexpProto) {
+				re.ProtoOverride = proto
+			}
+		}
 		return re
 	})
+	// RequiresNew 仅用于让 VM 在经 new 调用时开启构造窗口 (供 PendingConstructTarget
+	// 判定 new.target); 函数调用合法, 由函数体自行区分。
+	regexpFn.RequiresNew = true
 
 	// 原型需要拿到 %RegExp% 构造器作为 @@split 里 SpeciesConstructor 的默认值,
 	// 故在构造器创建之后再装配原型。
-	regexpProto := setupRegExpProto(regexpFn)
+	regexpProto = setupRegExpProto(regexpFn)
 	setRealmRegExpProto(reg, regexpProto)
 
 	// %RegExp.prototype% 必须挂到构造器上 —— 此前 setupRegExpProto() 的产物
@@ -1088,11 +1174,6 @@ func regExpSymbolMatchAll(rx object.Value, args []object.Value, defaultCtor obje
 	if errv != nil {
 		return errv
 	}
-	if C == defaultCtor {
-		if _, errv := isRegExpValue(rx); errv != nil {
-			return errv
-		}
-	}
 	matcher := object.ConstructFunction(C, rx, object.NewString(flagsStr))
 	if thr := callbackThrown(); thr != nil {
 		return thr
@@ -1375,6 +1456,7 @@ func regExpSplit(re *object.RegExp, input string, limit int) object.Value {
 //   - 逐结果段 (步骤 14): 结果对象必须按**通用属性协议**读取 —— exec 可以被
 //     用户覆写返回任意对象，length / "0" / index / 各捕获 / groups 都要走
 //     Get 并在 getter 抛错时立即中止 (result-coerce-* / result-get-*-err 族)。
+//
 // maxResultLength 是 @@replace 对病态 exec 结果 length 的实现上限。
 const maxResultLength = 65536
 

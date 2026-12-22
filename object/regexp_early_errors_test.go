@@ -20,7 +20,7 @@ func TestRegExpStaticEarlyErrors(t *testing.T) {
 		{"u 与 v 互斥", "a", "uv", true},
 		{"重复 g", "a", "gg", true},
 		{"重复 i", "a", "gig", true},
-		{"非法字符重复沿用兼容行为", "a", "error", false},
+		{"非法标志字符", "a", "error", true},
 		{"重复组名", "(?<a>a)(?<a>a)", "", true},
 		{"非相邻重复组名", "(?<a>a)(?<b>b)(?<a>a)", "u", true},
 		{"嵌套重复组名", "(?<a>(?<a>b))", "", true},

@@ -291,15 +291,15 @@ func builtinProtoMethod(proto *object.Object, sym *object.Symbol) object.Value {
 // 存在但不可调用按 truthy 计，getter 抛错原样传播）；引擎内置 *RegExp
 // 直接为 true。非对象一律 false。
 func isRegExpValue(v object.Value) (bool, object.Value) {
+	if object.IsObjectValue(v) {
+		if m, found, errv := symbolGetViaChain(v, object.GetGlobalSymbol("Symbol.match")); errv != nil {
+			return false, errv
+		} else if found && !isUndefinedValue(m) && !isNullValue(m) {
+			return !isFalsy(m), nil
+		}
+	}
 	if _, ok := object.UnwrapPrimitive(v).(*object.RegExp); ok {
 		return true, nil
-	}
-	m, found, errv := symbolGetViaChain(v, object.GetGlobalSymbol("Symbol.match"))
-	if errv != nil {
-		return false, errv
-	}
-	if found && !isUndefinedValue(m) && !isNullValue(m) {
-		return !isFalsy(m), nil
 	}
 	return false, nil
 }

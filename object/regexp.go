@@ -478,7 +478,10 @@ func NewRegExp(pattern, flags string) (*RegExp, error) {
 	seenFlags := map[rune]bool{}
 	for _, f := range flags {
 		if !isRegExpFlagRune(f) {
-			continue
+			// 规范 22.2.3.1: 标志里出现 g/i/m/s/u/v/y/d 之外的字符必须
+			// 抛 SyntaxError (round74: 此前静默忽略, S15.10.3.1_A2_* /
+			// S15.10.4.1_A2_* 族因此漏报)。
+			return nil, fmt.Errorf("SyntaxError: Invalid regular expression: %s: invalid flags", pattern)
 		}
 		if seenFlags[f] {
 			return nil, fmt.Errorf("SyntaxError: Invalid regular expression: %s: invalid flags", pattern)
@@ -602,6 +605,9 @@ func jsToGoRegex(pattern string, ignoreCase, multiline, dotAll, unicode, unicode
 		// 在此统一翻译成 RE2 等价形式。
 		result = translatePropertyEscapes(result)
 	}
+	if !unicodeSets {
+		result = translateAnnexBLegacy(result, unicode)
+	}
 	result = translateUnicodeEscapes(result, unicode)
 
 	// T2 第三层 (2026-11-18): 非 u 模式的裸 '.' 物化为**单码元**类。
@@ -632,6 +638,73 @@ func jsToGoRegex(pattern string, ignoreCase, multiline, dotAll, unicode, unicode
 	}
 
 	return result
+}
+
+// translateAnnexBLegacy 翻译 Annex B 允许但 RE2 不接受的 JS 正则形态
+// (round74 根因簇, S15.10.2.13_* / S15.10.2.10_* / S15.10.4.1_A8_* 族):
+//   - `[]` (空字符类, 永不匹配) → `[^\x{0}-\x{10FFFF}]`;
+//   - `[^]` (匹配任意码元) → `[\x{0}-\x{10FFFF}]`;
+//   - 字符类内 `\b` → 退格 U+0008 (`\x{8}`) (universe 内外均合法);
+//   - 非 unicode 模式下 `\c` + ASCII 字母 → 控制字符 (码点 & 0x1F)。
+//
+// 只在类外/类内边界扫描, 转义序列原样保留。
+func translateAnnexBLegacy(pattern string, unicode bool) string {
+	if !strings.ContainsAny(pattern, "[]\\") {
+		return pattern
+	}
+	var b strings.Builder
+	b.Grow(len(pattern) + 8)
+	inClass := false
+	for i := 0; i < len(pattern); {
+		c := pattern[i]
+		if c == '\\' {
+			if i+1 >= len(pattern) {
+				b.WriteByte(c)
+				i++
+				continue
+			}
+			n := pattern[i+1]
+			if inClass && n == 'b' {
+				b.WriteString(`\x{8}`)
+				i += 2
+				continue
+			}
+			if !unicode && n == 'c' && i+2 < len(pattern) {
+				ch := pattern[i+2]
+				if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') {
+					b.WriteString(fmt.Sprintf(`\x{%X}`, ch&0x1f))
+					i += 3
+					continue
+				}
+			}
+			b.WriteByte(c)
+			b.WriteByte(n)
+			i += 2
+			continue
+		}
+		if !inClass && c == '[' {
+			if i+1 < len(pattern) && pattern[i+1] == ']' {
+				b.WriteString(`[^\x{0}-\x{10FFFF}]`)
+				i += 2
+				continue
+			}
+			if i+2 < len(pattern) && pattern[i+1] == '^' && pattern[i+2] == ']' {
+				b.WriteString(`[\x{0}-\x{10FFFF}]`)
+				i += 3
+				continue
+			}
+			inClass = true
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		if inClass && c == ']' {
+			inClass = false
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
 }
 
 // translateUnicodeEscapes 把 JS 正则的 \uXXXX 与 \u{HexDigits} 转义翻译成
