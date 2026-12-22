@@ -1,0 +1,66 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-22T06:28:58Z",
+  "label": "round62 A/A noise control | A/A 对照 (两侧同 rev=HEAD)",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 6,
+  "base": {
+    "rev": "HEAD",
+    "commit": "bdb2c57",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "bdb2c57",
+    "dirty": false
+  },
+  "ns_per_op": {
+    "base_median": 136919065.5,
+    "candidate_median": 135859471.0,
+    "gain_pct": 0.773883824090225
+  },
+  "b_per_op": {
+    "base_median": 10744344.0,
+    "candidate_median": 10743804.0
+  },
+  "allocs_per_op": {
+    "base_median": 402949.5,
+    "candidate_median": 402948.5
+  },
+  "rounds_candidate_faster": 3,
+  "rounds_counted": 6,
+  "outlier": "drop",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "threshold_pct": 0.0,
+  "verdict": "pass",
+  "samples": {
+    "base": [
+      138017470.0,
+      136996110.0,
+      132915587.0,
+      136842021.0,
+      137047256.0,
+      134372739.0
+    ],
+    "candidate": [
+      136967477.0,
+      133389423.0,
+      134751465.0,
+      137057459.0,
+      138432308.0,
+      133126485.0
+    ]
+  }
+}

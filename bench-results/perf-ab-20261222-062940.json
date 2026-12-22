@@ -1,0 +1,72 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-22T06:29:40Z",
+  "label": "round62 post-commit clean A/B: parser early errors",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 8,
+  "base": {
+    "rev": "HEAD~1",
+    "commit": "bdb2c57",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "18f4cb0",
+    "dirty": true
+  },
+  "ns_per_op": {
+    "base_median": 132597410.0,
+    "candidate_median": 134235320.0,
+    "gain_pct": -1.23525037178328
+  },
+  "b_per_op": {
+    "base_median": 10744080.5,
+    "candidate_median": 10744081.5
+  },
+  "allocs_per_op": {
+    "base_median": 402949.0,
+    "candidate_median": 402949.0
+  },
+  "rounds_candidate_faster": 2,
+  "rounds_counted": 8,
+  "outlier": "drop",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      132796353.0,
+      131600960.0,
+      134475575.0,
+      133449095.0,
+      136106537.0,
+      132070255.0,
+      131306932.0,
+      132398467.0
+    ],
+    "candidate": [
+      140073970.0,
+      138206785.0,
+      131894398.0,
+      134843033.0,
+      133467217.0,
+      133627607.0,
+      139917242.0,
+      132423432.0
+    ]
+  }
+}
