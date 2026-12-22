@@ -207,6 +207,23 @@ func symbolGetViaChain(obj object.Value, sym *object.Symbol) (object.Value, bool
 	if sym == nil {
 		return nil, false, nil
 	}
+	// Proxy 的 [[Get]] 必须把 Symbol **原值**交给 get trap (规范 10.5.8 的
+	// key 是 property key)。走字符串兜底会把 key 变成
+	// String(sym) ("Symbol(Symbol.asyncIterator)"), trap 内 typeof 变字符串、
+	// String(sym) 与真实 Symbol 全失配 (Array/fromAsync 属性观测用例)。
+	if _, isProxy := obj.(*object.Proxy); isProxy {
+		res, handled, errv := proxyTrapDispatch(obj, "get", sym, obj)
+		if errv != nil {
+			return nil, false, errv
+		}
+		if handled {
+			if res == nil {
+				res = object.UndefinedSingleton
+			}
+			return res, true, nil
+		}
+		obj = innermostTargetOf(obj)
+	}
 	switch obj.(type) {
 	case *object.Object, *object.RegExp:
 	default:

@@ -2589,166 +2589,587 @@ func setupArrayGlobal() *object.BuiltinFunction {
 		return object.NewArray(items)
 	}))
 
-	// Array.fromAsync(iterable, mapFn, thisArg) (ES2023):
-	// 异步收集可迭代的值，返回 Promise<Array>。
-	// 元素为 Promise 时先等待 (与 Array.from 不同)；mapFn 在 await 之后应用。
-	// 实现为 Promise.then 链的串行展开 (Resolve 对 Promise 参数自动采用)。
-	arr.SetProperty("fromAsync", object.NewBuiltin("fromAsync", func(args ...object.Value) object.Value {
-		result := object.NewPromise()
-		var mapFn object.Value = object.UndefinedSingleton
-		var thisArg object.Value = object.UndefinedSingleton
+	// Array.fromAsync(asyncItems, mapFn, thisArg) (ES2023, sec-array.fromasync):
+	// 规范三路分发 —— @@asyncIterator → @@iterator(AsyncFromSyncIterator 语义,
+	// 每一步结果都经 Await) → array-like(ToObject/LengthOfArrayLike);
+	// 每个 next() 结果、value 与 mapFn 结果串行 Await; 写入 A 走
+	// Set(A,"length",k+1,true) + CreateDataPropertyOrThrow; 迭代中途中止
+	// (next/value/mapFn/defineProperty 抛错) 时按 AsyncIteratorClose 调用
+	// 并等待 return() 后再以原始错误 reject。
+	arr.SetProperty("fromAsync", object.NewBuiltinMethod("fromAsync", func(this object.Value, args ...object.Value) object.Value {
+		s := &fromAsyncState{promise: object.NewPromise(), C: this}
+		s.mapFn = object.UndefinedSingleton
+		s.thisArg = object.UndefinedSingleton
 		if len(args) > 1 {
-			mapFn = args[1]
-			if !object.IsCallable(mapFn) {
-				result.Reject(object.NewErrorWithName("TypeError", "Array.fromAsync: mapFn must be a function"))
-				return result
-			}
-			if len(args) > 2 {
-				thisArg = args[2]
+			s.mapFn = args[1]
+			if !isUndefinedValue(s.mapFn) && !object.IsCallable(s.mapFn) {
+				s.reject(object.NewTypeError("Array.fromAsync: mapFn must be a function"))
+				return s.promise
 			}
 		}
-		var src object.Value = object.UndefinedSingleton
-		if len(args) > 0 {
-			src = args[0]
+		if len(args) > 2 {
+			s.thisArg = args[2]
 		}
-		var items []object.Value
-		next, ok := object.Iterate(src)
-		if !ok {
-			// 规范 sec-array.fromasync：无 @@iterator 时回退到 array-like 路径
-			// (LengthOfArrayLike：读 length + 逐索引属性，洞按 undefined)。
-			// 此前一律 reject "not iterable"，令 asyncitems-arraylike-* /
-			// non-iterable-input 等整族失败 —— 34 例同签名，单一根因。
-			// null/undefined 无法 ToObject，仍按 TypeError 拒绝。
-			if src == nil || isUndefinedValue(src) || isNullValue(src) {
-				result.Reject(object.NewErrorWithName("TypeError", "Array.fromAsync: argument is not iterable"))
-				return result
+		asyncItems := argAt(args, 0)
+
+		// 3. GetMethod(asyncItems, @@asyncIterator) → 失败则 @@iterator。
+		symAsync := object.GetGlobalSymbol("Symbol.asyncIterator")
+		method, errv := fromAsyncGetSymbolMethod(asyncItems, symAsync)
+		if errv != nil {
+			s.reject(errv)
+			return s.promise
+		}
+		usedAsync := method != nil
+		symIter := object.GetGlobalSymbol("Symbol.iterator")
+		if method == nil {
+			method, errv = fromAsyncGetSymbolMethod(asyncItems, symIter)
+			if errv != nil {
+				s.reject(errv)
+				return s.promise
 			}
-			// GetMethod 语义: 符号属性存在、值非 undefined/null 却不可调用时
-			// 抛 TypeError。object.Iterate 遇这种值返回 !ok，若直接走 array-like
-			// 回退会把 TypeError 吞掉 —— asyncitems-{async}iterator-not-callable
-			// 两例因此退潮。这里先补齐守卫 (只读数据属性, accessor 交给 Iterate)。
-			for _, key := range []string{"Symbol.asyncIterator", "Symbol.iterator"} {
-				sym := object.GetGlobalSymbol(key)
-				if sym == nil {
-					continue
-				}
-				desc, found := object.LookupSymbolPropertyDescriptorChain(src, sym)
-				if !found || desc.Value == nil {
-					continue
-				}
-				if _, isAcc := desc.Value.(*object.Accessor); isAcc {
-					continue // accessor 由 Iterate 的 GetProperty 路径处理
-				}
-				if isUndefinedValue(desc.Value) || isNullValue(desc.Value) {
-					continue
-				}
-				if !object.IsCallable(desc.Value) {
-					result.Reject(object.NewTypeError(
-						"Array.fromAsync: %s is not a function", key))
-					return result
-				}
-			}
-			var n int64
-			lv, hasLen := src.GetProperty("length")
+		}
+
+		if method != nil {
+			// 迭代器路径: 调 @@iterator 取 iterator 对象, 再取 next。
+			s.usingIter = true
+			s.usingSync = !usedAsync
+			iter := object.CallFunction(method, asyncItems)
 			if thrown := callbackThrown(); thrown != nil {
-				result.Reject(thrown)
-				return result
+				s.reject(thrown)
+				return s.promise
 			}
-			if hasLen && lv != nil {
-				if _, isSym := lv.(*object.Symbol); isSym {
-					result.Reject(object.NewTypeError("Cannot convert a Symbol value to a number"))
-					return result
-				}
-				if isObjectValue(lv) {
-					f, nerr := toNumberViaPrimitive(lv)
-					if nerr != nil {
-						result.Reject(nerr)
-						return result
-					}
-					n = toLength(object.NewNumber(f))
-				} else {
-					n = toLength(lv)
-				}
+			if !object.IsObjectValue(iter) {
+				s.reject(object.NewTypeError("Iterator result is not an object"))
+				return s.promise
 			}
-			if n > object.MaxDenseArrayElements {
-				n = object.MaxDenseArrayElements
+			s.iterator = iter
+			nextFn, nerr := fromAsyncGetMethod(iter, "next")
+			if nerr != nil {
+				s.reject(nerr)
+				return s.promise
 			}
-			items = make([]object.Value, 0, n)
-			for i := int64(0); i < n; i++ {
-				v, _ := src.GetProperty(strconv.Itoa(int(i)))
-				if thrown := callbackThrown(); thrown != nil {
-					result.Reject(thrown)
-					return result
-				}
-				if v == nil {
-					v = object.UndefinedSingleton
-				}
-				items = append(items, v)
+			if nextFn == nil {
+				s.reject(object.NewTypeError("iterator.next is not a function"))
+				return s.promise
 			}
-		} else {
-			// 同步抽取全部元素 (同步迭代器)
-			for {
-				item, done := next()
-				if done {
-					break
-				}
-				items = append(items, item)
-			}
-		}
-
-		elements := make([]object.Value, 0, len(items))
-
-		// acc: 串行化每个元素的等待与映射
-		acc := object.NewPromise()
-		acc.Resolve(object.UndefinedSingleton)
-		for _, item := range items {
-			item := item
-			if p, isP := item.(*object.Promise); isP {
-				// Promise 元素: 先等待其 resolve，再推送终值
-				acc = acc.Then(goFn(func(rargs []object.Value) object.Value {
-					return p // Resolve 会自动采用并等待
-				}))
-				acc = acc.Then(goFn(func(rargs []object.Value) object.Value {
-					return pushItem(mapFn, thisArg, rargs[0], len(elements), &elements)
-				}))
+			s.nextFn = nextFn
+			if object.IsConstructor(s.C) {
+				s.A = object.ConstructFunction(s.C)
 			} else {
-				acc = acc.Then(goFn(func(rargs []object.Value) object.Value {
-					return pushItem(mapFn, thisArg, item, len(elements), &elements)
-				}))
+				s.A = object.NewArray(nil)
+			}
+			if thrown := callbackThrown(); thrown != nil {
+				s.reject(thrown)
+				return s.promise
+			}
+			s.stepIter()
+			return s.promise
+		}
+
+		// array-like 路径: null/undefined 无法 ToObject → TypeError。
+		if asyncItems == nil || isUndefinedValue(asyncItems) || isNullValue(asyncItems) {
+			s.reject(object.NewTypeError("Array.fromAsync: argument is not iterable"))
+			return s.promise
+		}
+		s.arrayLike = asyncItems
+		var n int64
+		lv, hasLen := asyncItems.GetProperty("length")
+		if thrown := callbackThrown(); thrown != nil {
+			s.reject(thrown)
+			return s.promise
+		}
+		if hasLen && lv != nil {
+			if _, isSym := lv.(*object.Symbol); isSym {
+				s.reject(object.NewTypeError("Cannot convert a Symbol value to a number"))
+				return s.promise
+			}
+			if _, isBig := lv.(*object.BigInt); isBig {
+				s.reject(object.NewTypeError("Cannot convert a BigInt value to a number"))
+				return s.promise
+			}
+			if isObjectValue(lv) {
+				f, nerr := toNumberViaPrimitive(lv)
+				if nerr != nil {
+					s.reject(nerr)
+					return s.promise
+				}
+				if math.IsNaN(f) || f <= 0 {
+					n = 0
+				} else if f >= 9007199254740991 {
+					n = 9007199254740991
+				} else {
+					n = int64(f)
+				}
+			} else {
+				n = toLength(lv)
 			}
 		}
-		acc.Then(goFn(func(rargs []object.Value) object.Value {
-			result.Resolve(object.NewArray(elements))
-			return object.UndefinedSingleton
-		}))
-		return result
+		s.len = n
+		if object.IsConstructor(s.C) {
+			s.A = object.ConstructFunction(s.C, object.NewInt(n))
+		} else {
+			if errv := arrayCreateLengthGuard(n); errv != nil {
+				s.reject(errv)
+				return s.promise
+			}
+			s.A = object.NewArray(nil)
+		}
+		if thrown := callbackThrown(); thrown != nil {
+			s.reject(thrown)
+			return s.promise
+		}
+		s.stepArrayLike()
+		return s.promise
 	}))
 	return arr
 }
 
-// goFn 把 Go 闭包包装成 JS 可调用值 (Promise.then 回调用)。
-func goFn(f func(args []object.Value) object.Value) object.Value {
-	return object.NewBuiltin("", func(args ...object.Value) object.Value {
-		return f(args)
+// fromAsyncState 是一次 Array.fromAsync 调用的异步状态机。
+// 每次 Await 都经 Promise 微任务续跑 (resume 收到 (值, 是否 reject)),
+// 因此整条链条不会同步阻塞, 也不会与 VM 的微任务队列顺序冲突。
+type fromAsyncState struct {
+	promise *object.Promise
+	C       object.Value
+	mapFn   object.Value
+	thisArg object.Value
+	A       object.Value
+
+	usingIter bool
+	usingSync bool
+	iterator  object.Value
+	nextFn    object.Value
+	arrayLike object.Value
+	len       int64
+	k         int64
+}
+
+func (s *fromAsyncState) reject(reason object.Value) {
+	if reason == nil {
+		reason = object.NewErrorWithName("Error", "Array.fromAsync failed")
+	}
+	// callbackThrown 对非 *Error 抛值 (Test262Error 实例等) 会包一层
+	// "Error" 并挂在 Original 上; Promise rejection 必须保留原始抛值,
+	// 否则 assert.throwsAsync 看到的构造器类型会从 Test262Error 变成 Error。
+	if e, ok := reason.(*object.Error); ok && e.Original != nil {
+		reason = e.Original
+	}
+	s.promise.Reject(reason)
+}
+
+// fromAsyncResolveAwait 实现 Await 的 PromiseResolve(%Promise%, v) 部分:
+// Promise 原样返回; 带可调用 then 的对象 (thenable) 构造 Promise 并异步
+// 调用一次 then (规范 NewPromiseResolveThenableJob, Get(then) 只读一次);
+// 其余值返回 nil (调用方按微任务续跑)。
+func fromAsyncResolveAwait(v object.Value) *object.Promise {
+	if p, ok := v.(*object.Promise); ok {
+		return p
+	}
+	if !object.IsObjectValue(v) {
+		return nil
+	}
+	thenVal, found := v.GetProperty("then")
+	if thrown := callbackThrown(); thrown != nil {
+		p := object.NewPromise()
+		p.Reject(fromAsyncUnwrap(thrown))
+		return p
+	}
+	if !found || thenVal == nil || !object.IsCallable(thenVal) {
+		return nil
+	}
+	p := object.NewPromise()
+	resolver := object.NewBuiltin("", func(args ...object.Value) object.Value {
+		p.Resolve(argAt(args, 0))
+		return object.UndefinedSingleton
+	})
+	rejecter := object.NewBuiltin("", func(args ...object.Value) object.Value {
+		p.Reject(argAt(args, 0))
+		return object.UndefinedSingleton
+	})
+	object.EnqueuePromiseJob(func() {
+		object.CallFunction(thenVal, v, resolver, rejecter)
+		if thrown := callbackThrown(); thrown != nil {
+			p.Reject(fromAsyncUnwrap(thrown))
+		}
+	})
+	return p
+}
+
+func fromAsyncUnwrap(v object.Value) object.Value {
+	if e, ok := v.(*object.Error); ok && e != nil && e.Original != nil {
+		return e.Original
+	}
+	return v
+}
+
+// await 实现规范的 Await: Promise / thenable 经 ThenCatch 续跑; 其余值入
+// 微任务队列续跑 (保证 Await 至少跨一个微任务, 与 PromiseResolve 语义一致)。
+func (s *fromAsyncState) await(v object.Value, resume func(object.Value, bool)) {
+	if v == nil {
+		v = object.UndefinedSingleton
+	}
+	if p := fromAsyncResolveAwait(v); p != nil {
+		p.ThenCatch(
+			object.NewBuiltin("", func(args ...object.Value) object.Value {
+				resume(argAt(args, 0), false)
+				return object.UndefinedSingleton
+			}),
+			object.NewBuiltin("", func(args ...object.Value) object.Value {
+				resume(fromAsyncUnwrap(argAt(args, 0)), true)
+				return object.UndefinedSingleton
+			}),
+		)
+		return
+	}
+	object.EnqueuePromiseJob(func() { resume(v, false) })
+}
+
+// fromAsyncMapThisArg 模拟 OrdinaryCallBindThis 的 sloppy 模式行为:
+// mapfn 是非严格普通函数 (含 async function) 且 thisArg 是原始值时, 调用前
+// 做 ToObject 装箱 (undefined/null 由 VM 绑定为 globalThis); 严格函数 /
+// 箭头函数 (词法 this) 保持原样。
+func fromAsyncMapThisArg(fn, thisArg object.Value) object.Value {
+	if isUndefinedValue(thisArg) || isNullValue(thisArg) {
+		return thisArg
+	}
+	cl, ok := fn.(*object.Closure)
+	if !ok || cl.Fn == nil || cl.Fn.IsStrict || cl.IsArrow {
+		return thisArg
+	}
+	return toObjectValue(thisArg)
+}
+
+// fromAsyncGetMethod 实现字符串键的 GetMethod(O, name): 值为 undefined/null
+// 返回 (nil, nil) 表示"未定义", 非 undefined/null 但不可调用 → TypeError。
+func fromAsyncGetMethod(v object.Value, name string) (object.Value, object.Value) {
+	if v == nil || isUndefinedValue(v) || isNullValue(v) {
+		return nil, nil
+	}
+	m, _ := v.GetProperty(name)
+	if thrown := callbackThrown(); thrown != nil {
+		return nil, thrown
+	}
+	if m == nil || isUndefinedValue(m) || isNullValue(m) {
+		return nil, nil
+	}
+	if !object.IsCallable(m) {
+		return nil, object.NewTypeError("%s is not a function", name)
+	}
+	return m, nil
+}
+
+// fromAsyncGetSymbolMethod 在 getMethodViaSymbol 的基础上补齐非 *Object 对象
+// (JSIterator / Generator / TypedArray) 与原始值的 @@asyncIterator / @@iterator
+// 读取: 它们把符号键暴露为 "Symbol(Symbol.xxx)" 字符串键 (见 jsiterator.go)，
+// 原始值则沿其内建原型查找。找不到返回 (nil, nil)。
+func fromAsyncGetSymbolMethod(v object.Value, sym *object.Symbol) (object.Value, object.Value) {
+	if sym == nil || v == nil || isUndefinedValue(v) || isNullValue(v) {
+		return nil, nil
+	}
+	m, errv := getMethodViaSymbol(v, sym)
+	if errv != nil || m != nil {
+		return m, errv
+	}
+	switch v.(type) {
+	case *object.Object, *object.RegExp, *object.Proxy:
+		// Proxy 已在 getMethodViaSymbol 里按规范走 get trap(Symbol 原值),
+		// 找不到就是没有 —— 不能再走字符串键兜底, 否则 get trap 被二次触发
+		// 且键变成 "Symbol(Symbol.x)" (Array/fromAsync 属性观测用例)。
+		return nil, nil
+	}
+	if gs, ok := v.(interface {
+		GetSymbolProperty(*object.Symbol) (object.Value, bool)
+	}); ok {
+		if raw, found := gs.GetSymbolProperty(sym); found && raw != nil {
+			if !isUndefinedValue(raw) && !isNullValue(raw) {
+				if !object.IsCallable(raw) {
+					return nil, object.NewTypeError("%s is not a function", sym.Inspect())
+				}
+				return raw, nil
+			}
+		}
+	}
+	if raw, found := v.GetProperty(sym.Inspect()); found && raw != nil {
+		if thrown := callbackThrown(); thrown != nil {
+			return nil, thrown
+		}
+		if !isUndefinedValue(raw) && !isNullValue(raw) {
+			if !object.IsCallable(raw) {
+				return nil, object.NewTypeError("%s is not a function", sym.Inspect())
+			}
+			return raw, nil
+		}
+	}
+	if thrown := callbackThrown(); thrown != nil {
+		return nil, thrown
+	}
+	var proto object.Value
+	switch v.(type) {
+	case *object.String:
+		proto = object.GetStringProto()
+	case *object.Number:
+		proto = object.GetNumberProto()
+	case *object.Boolean:
+		proto = object.GetBooleanProto()
+	case *object.BigInt:
+		proto = object.GetBigIntProto()
+	case *object.Symbol:
+		proto = object.GetSymbolProto()
+	}
+	if proto != nil {
+		return getMethodViaSymbol(proto, sym)
+	}
+	return nil, nil
+}
+
+// fromAsyncSetLength 执行 Set(A, "length", n, true); 返回非 nil 错误值时
+// 调用方按规范立即 reject (或 close 后 reject)。Proxy 走 set trap。
+func (s *fromAsyncState) fromAsyncSetLength(n int64) object.Value {
+	if s.A == nil {
+		return object.NewTypeError("Array.fromAsync: result is not an object")
+	}
+	val := object.NewInt(n)
+	if _, isProxy := s.A.(*object.Proxy); isProxy {
+		res, handled, errv := proxyTrapDispatch(s.A, "set", object.NewString("length"), val, s.A)
+		if errv != nil {
+			return errv
+		}
+		if handled {
+			if !object.IsTruthyValue(res) {
+				return object.NewTypeError("Cannot set property 'length' of proxy")
+			}
+			return nil
+		}
+	}
+	ok := false
+	switch a := s.A.(type) {
+	case *object.Array:
+		ok = a.SetPropertyResult("length", val)
+	case *object.Object:
+		ok = a.SetPropertyResult("length", val)
+	default:
+		s.A.SetProperty("length", val)
+		ok = true
+	}
+	if thrown := callbackThrown(); thrown != nil {
+		return thrown
+	}
+	if !ok {
+		return object.NewTypeError("Cannot set property 'length' of array")
+	}
+	return nil
+}
+
+// fromAsyncDataDesc 构造 CreateDataProperty 的 JS 描述符对象 (value/writable/
+// enumerable/configurable 全 true), 供 Proxy defineProperty trap 观测。
+func fromAsyncDataDesc(val object.Value) *object.Object {
+	desc := object.NewObject()
+	desc.SetProperty("value", val)
+	desc.SetProperty("writable", object.NewBoolean(true))
+	desc.SetProperty("enumerable", object.NewBoolean(true))
+	desc.SetProperty("configurable", object.NewBoolean(true))
+	return desc
+}
+
+// fromAsyncCreateData 执行 CreateDataPropertyOrThrow(A, key, value):
+// 新属性要求可扩展; 已有属性按 ValidateAndApplyPropertyDescriptor 判定
+// (不可配置 / 不可枚举 / 不可写的既有属性无法被数据描述符覆盖 → TypeError);
+// Proxy 走 defineProperty trap。
+func (s *fromAsyncState) fromAsyncCreateData(key string, val object.Value) object.Value {
+	if s.A == nil {
+		return object.NewTypeError("Array.fromAsync: result is not an object")
+	}
+	descObj := fromAsyncDataDesc(val)
+	target := s.A
+	if _, isProxy := target.(*object.Proxy); isProxy {
+		if _, handled, errv := proxyTrapDispatch(target, "defineProperty", object.NewString(key), descObj); errv != nil {
+			return errv
+		} else if handled {
+			// 不变量校验省略: 本题面 trap 一律 Reflect.defineProperty 转发。
+			return nil
+		}
+		target = innermostTargetOf(target)
+	}
+	switch t := target.(type) {
+	case *object.Array:
+		if d, exists := t.OwnDescriptor(key); exists {
+			if _, isAcc := d.Value.(*object.Accessor); isAcc {
+				if !d.Configurable {
+					return object.NewTypeError("Cannot redefine property: %s", key)
+				}
+			} else if !d.Configurable || !d.Enumerable {
+				return object.NewTypeError("Cannot redefine property: %s", key)
+			}
+		} else if !t.IsExtensible() {
+			return object.NewTypeError("Cannot create property '%s' on array", key)
+		}
+		t.DefineOwn(key, object.PropertyDescriptor{Value: val, Writable: true, Enumerable: true, Configurable: true})
+		return nil
+	case *object.Object:
+		if d, exists := t.OwnDescriptor(key); exists {
+			if _, isAcc := d.Value.(*object.Accessor); isAcc {
+				if !d.Configurable {
+					return object.NewTypeError("Cannot redefine property: %s", key)
+				}
+			} else if !d.Configurable || !d.Enumerable {
+				return object.NewTypeError("Cannot redefine property: %s", key)
+			}
+		} else if !t.IsExtensible() {
+			return object.NewTypeError("Cannot create property '%s' on object", key)
+		}
+		t.DefineOwnProperty(key, object.PropertyDescriptor{Value: val, Writable: true, Enumerable: true, Configurable: true})
+		return nil
+	}
+	return object.NewTypeError("Cannot create property '%s' on array", key)
+}
+
+// failWithClose 执行 AsyncIteratorClose(iteratorRecord, throw reason):
+// 有 return 方法则调用并 Await 其结果 (不掩盖原始错误), 最后以原始
+// reason reject。同步迭代器路径同样适用 (return 返回普通值时 Await 跨微任务)。
+func (s *fromAsyncState) failWithClose(reason object.Value) {
+	if !s.usingIter || s.iterator == nil {
+		s.reject(reason)
+		return
+	}
+	retFn, errv := fromAsyncGetMethod(s.iterator, "return")
+	if errv != nil || retFn == nil {
+		s.reject(reason)
+		return
+	}
+	inner := object.CallFunction(retFn, s.iterator)
+	if thrown := callbackThrown(); thrown != nil {
+		// innerResult 异常: 规范里 completion 为 throw 时仍返回原 reason。
+		s.reject(reason)
+		return
+	}
+	s.await(inner, func(_ object.Value, _ bool) {
+		// 无论 return() 的 Promise 如何结算, 原错误都不被掩盖。
+		s.reject(reason)
 	})
 }
 
-// pushItem 应用 mapFn (可选) 并把结果推入 elements。
-// mapFn 返回 Promise 时返回该 Promise，由 then 链采用后推送终值。
-func pushItem(mapFn, thisArg, item object.Value, idx int, elements *[]object.Value) object.Value {
-	if mapFn != nil && !isUndefinedValue(mapFn) {
-		mapped := object.CallFunction(mapFn, thisArg, item, object.NewInt(int64(idx)))
-		if thrown := callbackThrown(); thrown != nil {
-			return thrown
-		}
-		if _, isP := mapped.(*object.Promise); isP {
-			return mapped
-		}
-		*elements = append(*elements, mapped)
-		return mapped
+// stepIter 推进迭代器路径的一步: next() → Await → done 判断 → value →
+// (mapFn + Await) → 写 A → 下一步。
+func (s *fromAsyncState) stepIter() {
+	nres := object.CallFunction(s.nextFn, s.iterator)
+	if thrown := callbackThrown(); thrown != nil {
+		s.failWithClose(thrown)
+		return
 	}
-	*elements = append(*elements, item)
-	return item
+	s.await(nres, func(res object.Value, isErr bool) {
+		if isErr {
+			s.failWithClose(res)
+			return
+		}
+		if !object.IsObjectValue(res) {
+			s.failWithClose(object.NewTypeError("Iterator result is not an object"))
+			return
+		}
+		doneVal, _ := res.GetProperty("done")
+		if thrown := callbackThrown(); thrown != nil {
+			s.failWithClose(thrown)
+			return
+		}
+		if !isUndefinedValue(doneVal) && doneVal.IsTruthy() {
+			if errv := s.fromAsyncSetLength(s.k); errv != nil {
+				s.failWithClose(errv)
+				return
+			}
+			s.promise.Resolve(s.A)
+			return
+		}
+		val, _ := res.GetProperty("value")
+		if thrown := callbackThrown(); thrown != nil {
+			s.failWithClose(thrown)
+			return
+		}
+		// 同步迭代器经 AsyncFromSyncIterator 包装: 其 value 会被 Await
+		// (AsyncFromSyncIteratorContinuation); 异步迭代器的 value 不额外
+		// Await (规范 3.j.ii: IteratorValue 后直接进 mapFn/写入)。
+		if s.usingSync {
+			s.await(val, func(av object.Value, isErr bool) {
+				if isErr {
+					s.failWithClose(av)
+					return
+				}
+				s.mapAndCommit(av, true)
+			})
+			return
+		}
+		s.mapAndCommit(val, true)
+	})
+}
+
+// mapAndCommit 应用可选的 mapFn (结果 Await) 并写入 A 的第 k 个位置。
+// closing=true 表示处于迭代器路径, 失败时先关闭迭代器; array-like 路径
+// 直接 reject。
+func (s *fromAsyncState) mapAndCommit(val object.Value, closing bool) {
+	if !isUndefinedValue(s.mapFn) {
+		mapped := object.CallFunction(s.mapFn, fromAsyncMapThisArg(s.mapFn, s.thisArg), val, object.NewInt(s.k))
+		if thrown := callbackThrown(); thrown != nil {
+			if closing {
+				s.failWithClose(thrown)
+			} else {
+				s.reject(thrown)
+			}
+			return
+		}
+		s.await(mapped, func(mv object.Value, isErr bool) {
+			if isErr {
+				if closing {
+					s.failWithClose(mv)
+				} else {
+					s.reject(mv)
+				}
+				return
+			}
+			s.commitValue(mv, closing)
+		})
+		return
+	}
+	s.commitValue(val, closing)
+}
+
+func (s *fromAsyncState) commitValue(mv object.Value, closing bool) {
+	if errv := s.fromAsyncCreateData(strconv.FormatInt(s.k, 10), mv); errv != nil {
+		if closing {
+			s.failWithClose(errv)
+		} else {
+			s.reject(errv)
+		}
+		return
+	}
+	s.k++
+	if closing {
+		s.stepIter()
+	} else {
+		s.stepArrayLike()
+	}
+}
+
+// stepArrayLike 推进 array-like 路径: Get(arrayLike, k) → Await → mapFn →
+// Await → CreateDataPropertyOrThrow; 全部完成后 Set(A,"length",len,true)。
+func (s *fromAsyncState) stepArrayLike() {
+	if s.k >= s.len {
+		if errv := s.fromAsyncSetLength(s.len); errv != nil {
+			s.reject(errv)
+			return
+		}
+		s.promise.Resolve(s.A)
+		return
+	}
+	key := strconv.FormatInt(s.k, 10)
+	v, _ := s.arrayLike.GetProperty(key)
+	if thrown := callbackThrown(); thrown != nil {
+		s.reject(thrown)
+		return
+	}
+	s.await(v, func(av object.Value, isErr bool) {
+		if isErr {
+			s.reject(av)
+			return
+		}
+		s.mapAndCommit(av, false)
+	})
 }
 
 // sortArrayValues 对给定数组就地排序并返回之。

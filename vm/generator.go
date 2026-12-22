@@ -277,11 +277,13 @@ func (vm *VM) rebuildGenFrame(gen *object.Generator, reuseLocals bool) *Frame {
 	for _, v := range gen.SavedStack {
 		vm.stack.Push(v)
 	}
+	// 始终复用 gen.Locals 同一底层数组: 挂起前创建的闭包 (createClosure
+	// 直接捕获帧 Locals 切片) 持有的是这块数组; 恢复时若拷贝成新数组,
+	// 闭包写入与函数体读取会指向两份存储 —— async 函数里 `let c` 被闭包
+	// 修改后 `await` 恢复读到旧值 (Array.fromAsync awaits-once 等用例)。
+	// 复用后同时把它作为 binding cell, 前导段闭包与函数体的 STORE 走同一份。
+	_ = reuseLocals
 	locals := gen.Locals
-	if !reuseLocals {
-		locals = make([]object.Value, len(gen.Locals))
-		copy(locals, gen.Locals)
-	}
 	frame := &Frame{
 		Instructions: gen.Instructions,
 		PC:           gen.PC,
@@ -291,11 +293,7 @@ func (vm *VM) rebuildGenFrame(gen *object.Generator, reuseLocals bool) *Frame {
 		Constants:    &bytecode.ConstantPool{Constants: gen.Constants},
 		StackBase:    stackBase,
 	}
-	if reuseLocals {
-		// 复用同一数组 ⇒ 把它同时作为 binding cell, 使前导段闭包与
-		// 函数体的 STORE 走同一份存储 (见函数头注释)。
-		frame.SharedCells = gen.Locals
-	}
+	frame.SharedCells = gen.Locals
 	vm.pushFrame(frame)
 	// 把 yield 时保存的 try 处理器条目按相对值换算后重新挂回
 	for _, te := range gen.PendingTries {

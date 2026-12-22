@@ -18,6 +18,10 @@ type Bridge struct {
 	callbackError error
 	// callbackErrorValue 记录最近一次 CallFunction 抛出的原始 JS 值 (throw x 的 x)。
 	callbackErrorValue Value
+	// callbackErrorValueSet 报告值槽是否由本次抛错**如实记录** ——
+	// 用于区分「throw undefined」与「未记录值槽」: 两者 TakeCallbackErrorValue
+	// 都回 undefined, 但前者必须原样作为异常/rejection 值传播。
+	callbackErrorValueSet bool
 	// generatorNext / generatorThrow / generatorReturn 是 VM 注册的生成器驱动回调。
 	generatorNext   GeneratorNextFunc
 	generatorThrow  GeneratorThrowFunc
@@ -56,6 +60,7 @@ func SetCallbackError(err error) { defaultBridge.callbackError = err }
 func clearCallbackErrorSlots() {
 	defaultBridge.callbackError = nil
 	defaultBridge.callbackErrorValue = nil
+	defaultBridge.callbackErrorValueSet = false
 }
 
 // TakeCallbackError 取出并清空最近一次 CallFunction 产生的异常。
@@ -152,7 +157,10 @@ func IsCallable(v Value) bool {
 }
 
 // SetCallbackErrorValue 由回调桥在 JS 抛出异常时记录原始抛出值。
-func SetCallbackErrorValue(v Value) { defaultBridge.callbackErrorValue = v }
+func SetCallbackErrorValue(v Value) {
+	defaultBridge.callbackErrorValue = v
+	defaultBridge.callbackErrorValueSet = true
+}
 
 // TakeThrownValue 取出本次回调桥抛出事件, 并转为 VM 可识别的"应抛出"错误值:
 //   - 无抛出 → undefined;
@@ -211,8 +219,24 @@ func takeCallbackErrorAsValue() Value {
 func TakeCallbackErrorValue() Value {
 	v := defaultBridge.callbackErrorValue
 	defaultBridge.callbackErrorValue = nil
+	defaultBridge.callbackErrorValueSet = false
 	if v == nil {
 		return UndefinedSingleton
 	}
 	return v
+}
+
+// TakeCallbackErrorValueEx 取出原始抛出值, 并报告值槽是否**确实记录过**。
+// ok=false 表示桥只写了错误槽 (非 ThrowError 的 Go 侧失败), 调用方可回退到
+// 错误文本; ok=true 且 value==undefined 表示 JS 真的抛出了 undefined ——
+// 必须原样作为抛出值/rejection reason 传播 (不能被错误文本覆盖)。
+func TakeCallbackErrorValueEx() (Value, bool) {
+	v := defaultBridge.callbackErrorValue
+	set := defaultBridge.callbackErrorValueSet
+	defaultBridge.callbackErrorValue = nil
+	defaultBridge.callbackErrorValueSet = false
+	if v == nil {
+		return UndefinedSingleton, set
+	}
+	return v, set
 }

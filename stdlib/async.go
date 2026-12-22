@@ -343,8 +343,7 @@ func getMethodForAsyncDispose(this object.Value) (object.Value, object.Value) {
 // `assert.throwsAsync(CatchError)` 这类按构造函数断言的用例过不去。
 // 值槽为空时才退回用 error 文本造一个 Error (与 agRejectBridge 同口径)。
 func bridgeThrownValue(cbErr error) object.Value {
-	if thrown := object.TakeCallbackErrorValue(); thrown != nil &&
-		thrown != object.UndefinedSingleton {
+	if thrown, ok := object.TakeCallbackErrorValueEx(); ok && thrown != nil {
 		return thrown
 	}
 	return object.NewErrorWithName("Error", cbErr.Error())
@@ -385,7 +384,9 @@ func step(gen *object.Generator, arg object.Value, result *object.Promise, throw
 	// 拿到的与抛出的严格相等。cbErr 只是 Go 侧字符串 (已含 "Error: " 前缀)，
 	// 拿它重新包一层会得到 "Error: Error: x" 的双前缀消息，且丢失原始对象。
 	if cbErr := object.TakeCallbackError(); cbErr != nil {
-		if thrown := object.TakeCallbackErrorValue(); thrown != object.UndefinedSingleton {
+		// 值槽确实记录过就用原值 —— 包括 JS 真的抛出的 undefined
+		// (throw undefined / reject(undefined) 必须原样作为 rejection reason)。
+		if thrown, ok := object.TakeCallbackErrorValueEx(); ok {
 			result.Reject(thrown)
 		} else {
 			result.Reject(object.NewErrorWithName("Error", cbErr.Error()))
@@ -656,7 +657,7 @@ func agResumeSuspended(g *object.AsyncGenerator, req *object.AsyncGenRequest, ki
 
 // agRejectBridge 用原始抛出值 (优先) 结算 rejection。
 func agRejectBridge(req *object.AsyncGenRequest, cbErr error) {
-	if thrown := object.TakeCallbackErrorValue(); thrown != object.UndefinedSingleton {
+	if thrown, ok := object.TakeCallbackErrorValueEx(); ok {
 		req.Promise.Reject(thrown)
 		return
 	}
@@ -703,8 +704,8 @@ func agPromiseResolve(x object.Value) (object.Value, bool, object.Value) {
 		// getter 抛错: 取走原始抛出值 (与 CallPromiseHandler / agAwait 同款
 		// 错误桥纪律 —— 保真 throw x 的 x 本身, 而不是 Go 错误字符串)。
 		if cbErr := object.TakeCallbackError(); cbErr != nil {
-			thrown := object.TakeCallbackErrorValue()
-			if thrown == nil || thrown == object.UndefinedSingleton {
+			thrown, ok := object.TakeCallbackErrorValueEx()
+			if !ok || thrown == nil {
 				thrown = object.NewErrorWithName("Error", cbErr.Error())
 			}
 			return nil, false, thrown
@@ -764,7 +765,7 @@ func agAwait(value object.Value, onResolve, onReject func(object.Value)) {
 				// 否则退化为 Go 错误字符串 —— 与其它错误桥路径同款纪律。
 				if cbErr := object.TakeCallbackError(); cbErr != nil {
 					settled = true
-					if thrown := object.TakeCallbackErrorValue(); thrown != object.UndefinedSingleton {
+					if thrown, ok := object.TakeCallbackErrorValueEx(); ok {
 						onReject(thrown)
 					} else {
 						onReject(object.NewErrorWithName("Error", cbErr.Error()))
