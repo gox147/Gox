@@ -537,6 +537,19 @@ func (vm *VM) callClosure(closure *object.Closure, args []object.Value) error {
 func newArgumentsObject(closure *object.Closure, args []object.Value, frame *Frame, baseSlot int) *object.Array {
 	arr := object.NewArray(args)
 	arr.IsArguments = true
+	// arguments 是普通对象而非 Array 实例: [[Prototype]] 必须是
+	// Object.prototype (10.4.4), 不能继承 Array.prototype 的数组方法。
+	arr.SetProto(object.GetObjectPrototype())
+	// 规范 CreateMapped/unmappedArgumentsObject: 自有 @@iterator =
+	// %Array.prototype.values%（不可枚举, writable/configurable true）——
+	// 原型换成 Object.prototype 后 `[...arguments]` 仍须可迭代。
+	// 解析结果按 Array.prototype 身份缓存 (见 object.ArgumentsIteratorValue):
+	// 这里是每个带形参函数调用的热路径, 逐次 GetGlobalSymbol 要拿互斥锁。
+	if sym, vals := object.ArgumentsIteratorValue(); sym != nil && vals != nil {
+		arr.DefineOwnSymbolProperty(sym, object.PropertyDescriptor{
+			Value: vals, Writable: true, Enumerable: false, Configurable: true,
+		})
+	}
 	if closure == nil || closure.Fn == nil {
 		return arr
 	}
@@ -564,7 +577,11 @@ func newArgumentsObject(closure *object.Closure, args []object.Value, frame *Fra
 			n = len(fn.Parameters)
 		}
 		cells := make([]*object.Value, n)
-		seen := make(map[string]bool, n)
+		// 重复形参名不映射 (10.4.4.1: hasDuplicates 时该索引解除映射)。
+		// n 很小 (常见 1~4) 时线性扫字符串只读比较, 比每次 make(map) 快;
+		// 大形参列表退回 map, 避免 O(n²) 放大。
+		var seenMap map[string]bool
+		seenNames := make([]string, 0, n)
 		any := false
 		for i := 0; i < n; i++ {
 			slot := baseSlot + i
@@ -572,10 +589,28 @@ func newArgumentsObject(closure *object.Closure, args []object.Value, frame *Fra
 				continue
 			}
 			name := fn.Parameters[i].Name
-			if name == "" || seen[name] {
+			if name == "" {
 				continue
 			}
-			seen[name] = true
+			dup := false
+			if n <= 16 {
+				for _, s := range seenNames {
+					if s == name {
+						dup = true
+						break
+					}
+				}
+			} else {
+				if seenMap == nil {
+					seenMap = make(map[string]bool, n)
+				}
+				dup = seenMap[name]
+				seenMap[name] = true
+			}
+			if dup {
+				continue
+			}
+			seenNames = append(seenNames, name)
 			cells[i] = &frame.Locals[slot]
 			any = true
 		}

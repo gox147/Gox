@@ -39,6 +39,47 @@ func (vm *VM) inOperator(obj, key object.Value) object.Value {
 		return object.NewBoolean(false)
 	}
 
+	// Symbol 键必须走符号键槽 (SymbolProperties / SymbolPropertyStore):
+	// 下方 propKey 会把 Symbol 变成 "Symbol(...)" 字符串去查 Properties,
+	// 导致 `sym in obj` 恒为 false (defineProperty 符号键用例全灭)。
+	if sym, isSym := key.(*object.Symbol); isSym {
+		if o, ok := obj.(*object.Object); ok {
+			for cur := o; cur != nil; {
+				if cur.Namespace != nil {
+					return object.NewBoolean(cur.HasOwnSymbolProperty(sym))
+				}
+				if _, own := cur.GetSymbolPropertyDescriptor(sym); own {
+					return object.TrueSingleton
+				}
+				p := cur.Proto
+				if p == nil {
+					return object.FalseSingleton
+				}
+				if pp, isProxy := p.(*object.Proxy); isProxy {
+					found, err := vm.proxyHasSymbol(pp, sym)
+					if err != nil {
+						if te, ok2 := err.(*ThrowError); ok2 {
+							return te.Value
+						}
+						if v := vm.throwJSErrorValue(err); v != nil {
+							return v
+						}
+						return object.NewBoolean(false)
+					}
+					return object.NewBoolean(found)
+				}
+				if po, isObj := p.(*object.Object); isObj {
+					cur = po
+					continue
+				}
+				_, found := object.LookupSymbolPropertyDescriptorChain(p, sym)
+				return object.NewBoolean(found)
+			}
+		}
+		_, found := object.LookupSymbolPropertyDescriptorChain(obj, sym)
+		return object.NewBoolean(found)
+	}
+
 	// 数组索引需检查是否真正存在: 越界索引与"洞"都不算属性存在 (GetProperty
 	// 对越界/洞返回 Undefined+found=true, 用于 arr[i] 取 undefined, 但 in 语义
 	// 要求 false)。洞是 Elements[idx]==nil —— sort 把多余槽位删成洞后,
@@ -422,7 +463,10 @@ func (vm *VM) getIndex(obj, index object.Value) object.Value {
 		}
 		// 字符串索引
 		if s, ok := index.(*object.String); ok {
-			val, _ := o.GetProperty(s.Value)
+			val, found := o.GetProperty(s.Value)
+			if !found || val == nil {
+				return object.UndefinedSingleton
+			}
 			return val
 		}
 		return object.UndefinedSingleton
@@ -464,7 +508,10 @@ func (vm *VM) getIndex(obj, index object.Value) object.Value {
 			return object.UndefinedSingleton
 		}
 		if s, ok := index.(*object.String); ok {
-			val, _ := o.GetProperty(s.Value)
+			val, found := o.GetProperty(s.Value)
+			if !found || val == nil {
+				return object.UndefinedSingleton
+			}
 			return val
 		}
 		return object.UndefinedSingleton
@@ -474,7 +521,10 @@ func (vm *VM) getIndex(obj, index object.Value) object.Value {
 			return o.GetIndexedElement(int(n.Value))
 		}
 		if s, ok := index.(*object.String); ok {
-			val, _ := o.(object.Value).GetProperty(s.Value)
+			val, found := o.(object.Value).GetProperty(s.Value)
+			if !found || val == nil {
+				return object.UndefinedSingleton
+			}
 			return val
 		}
 		return object.UndefinedSingleton
@@ -914,8 +964,7 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 		// 丢弃。现落进数组自己的 SymbolProperties (用户赋值语义: 新建全 true
 		// 数据属性, 或按既有描述符写入)。
 		if sym, ok := index.(*object.Symbol); ok {
-			o.SetSymbolProperty(sym, val)
-			return nil
+			return vm.setSymbolPropertyStrict(o, sym, val)
 		}
 		// 已通过 Object.defineProperty 定义过描述符的数组, 索引写走
 		// SetProperty 的描述符语义 (访问器调 setter / 不可写静默失败)。
@@ -1075,8 +1124,7 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 			// 访问器 setter 经回调桥调用的异常由 OP_SET_INDEX 末尾的
 			// checkCallbackErr + rethrowBridgeError 消费 (返回 nil 以走到那里,
 			// 否则裸 ThrowError 绕过 rethrowBridgeError 逃出 try/catch)。
-			o.SetSymbolProperty(sym, val)
-			return nil
+			return vm.setSymbolPropertyStrict(o, sym, val)
 		}
 		// 原型链上有 Proxy: [[Set]] 经其 set trap 分发 (receiver 保持 obj;
 		// set/trap-is-null-receiver、set/trap-is-missing-receiver-multiple-
@@ -1105,10 +1153,7 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 		// 此前数字键在 default 分支被静默丢弃 (default 只处理 String/Symbol),
 		// 于是 `f[1] = 4` 之后 f[1] 恒为 undefined。
 		if sym, ok := index.(*object.Symbol); ok {
-			if sp, ok := o.(object.SymbolPropertyStore); ok {
-				sp.SetSymbolProperty(sym, val)
-			}
-			return nil
+			return vm.setSymbolPropertyStrict(obj, sym, val)
 		}
 		name := toJSString(index)
 		okSet := true
@@ -1155,17 +1200,38 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 		// 上 `obj[0] = x` 恒不生效 (Array/prototype 泛型方法 applied to
 		// Date/RegExp/Error 族整片失败)。
 		if sym, isSym := index.(*object.Symbol); isSym {
-			if sp, ok := obj.(interface {
-				SetSymbolProperty(*object.Symbol, object.Value)
-			}); ok {
-				sp.SetSymbolProperty(sym, val)
+			return vm.setSymbolPropertyStrict(obj, sym, val)
+		}
+		name := toJSString(index)
+		if sr, ok := obj.(interface {
+			SetPropertyResult(string, object.Value) bool
+		}); ok {
+			if !sr.SetPropertyResult(name, val) && vm.currentFrameIsStrict() {
+				return vm.throwNamedOrHandled("TypeError",
+					"Cannot assign to read only property '%s' of object", name)
 			}
 		} else {
-			name := toJSString(index)
 			obj.SetProperty(name, val)
-			// 函数对象的计算键赋值: 与 OP_SET_PROP 一致地转可枚举。
-			vm.markAssignmentEnumerable(obj, name, val, inStaticInit)
 		}
+		// 函数对象的计算键赋值: 与 OP_SET_PROP 一致地转可枚举。
+		vm.markAssignmentEnumerable(obj, name, val, inStaticInit)
+	}
+	return nil
+}
+
+// setSymbolPropertyStrict 执行符号键的 [[Set]], 严格模式下失败抛 TypeError
+// (6.2.3.2 PutValue step 6.b)。实现 SymbolPropertySetter 的类型返回精确
+// 成败; 其余保留既有 SetSymbolProperty 路径。
+func (vm *VM) setSymbolPropertyStrict(obj object.Value, sym *object.Symbol, val object.Value) error {
+	if setter, ok := obj.(object.SymbolPropertySetter); ok {
+		if !setter.SetSymbolPropertyResult(sym, val) && vm.currentFrameIsStrict() {
+			return vm.throwNamedOrHandled("TypeError",
+				"Cannot assign to read only symbol property of object")
+		}
+		return nil
+	}
+	if sp, ok := obj.(object.SymbolPropertyStore); ok {
+		sp.SetSymbolProperty(sym, val)
 	}
 	return nil
 }

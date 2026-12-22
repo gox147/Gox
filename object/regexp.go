@@ -53,6 +53,8 @@ type RegExp struct {
 	// 覆盖 —— super() 回填的派生类原型 (MyRe.prototype)。普通实例为 nil,
 	// GetProto 回落 RegExpProto。与 TypedArray.ProtoOverride 同法。
 	ProtoOverride Value
+	// NonExtensible 承载 [[Extensible]] 槽位 (round71)。
+	NonExtensible bool
 }
 
 func (r *RegExp) Type() ObjectType { return REGEXP_OBJ }
@@ -210,20 +212,29 @@ func (r *RegExp) GetProperty(name string) (Value, bool) {
 }
 
 func (r *RegExp) SetProperty(name string, val Value) {
+	r.SetPropertyResult(name, val)
+}
+
+// SetPropertyResult 返回 [[Set]] 是否成功 (严格模式据此抛 TypeError)。
+func (r *RegExp) SetPropertyResult(name string, val Value) bool {
 	// 显式描述符优先: 访问器调 setter, 不可写数据属性静默失败 (非严格模式),
 	// 与 *Array.SetProperty / *Object.SetProperty 的口径一致。
 	if d, ok := r.PropDescs[name]; ok && !d.Deleted {
 		if acc, isAcc := d.Value.(*Accessor); isAcc {
 			if acc.Setter != nil && IsCallable(acc.Setter) {
 				CallFunction(acc.Setter, r, val)
+				return true
 			}
-			return
+			return false
 		}
 		if !d.Writable {
-			return
+			return false
 		}
 		d.Value = val
 		r.PropDescs[name] = d
+		if name != "lastIndex" {
+			return true
+		}
 	}
 	if name == "lastIndex" {
 		if num, ok := val.(*Number); ok {
@@ -236,7 +247,7 @@ func (r *RegExp) SetProperty(name string, val Value) {
 					r.PropDescs[name] = d
 				}
 			}
-			return
+			return true
 		}
 		// 非数值写入: lastIndex 是普通可写数据属性, 规范允许存任意值
 		// (propertyHelper 的 isWritable 用 "unlikelyValue" 探测可写性)。
@@ -247,13 +258,58 @@ func (r *RegExp) SetProperty(name string, val Value) {
 				d.Value = val
 				r.PropDescs[name] = d
 			}
-			return
+			return true
 		}
 		r.DefineOwn(name, PropertyDescriptor{Value: val, Writable: true, Enumerable: false, Configurable: false})
-		return
+		return true
 	}
 	// 其余键 (r.exec = fn / r.foo = 1) 落成普通自有数据属性。
+	if _, exists := r.PropDescs[name]; !exists && r.NonExtensible {
+		return false
+	}
 	r.DefineOwn(name, DataProperty(val))
+	return true
+}
+
+// IsExtensible / PreventExtensions / freezeProperties 让 *RegExp 满足
+// extensibility / ExtensibleObject 接口。
+func (r *RegExp) IsExtensible() bool { return !r.NonExtensible }
+func (r *RegExp) PreventExtensions() {
+	r.NonExtensible = true
+	r.MarkNonExtensible()
+}
+
+func (r *RegExp) freezeProperties(freeze bool) {
+	if r.PropDescs == nil {
+		r.PropDescs = make(map[string]PropertyDescriptor)
+	}
+	if d, ok := r.PropDescs["lastIndex"]; ok {
+		if !d.Deleted {
+			d.Configurable = false
+			if freeze {
+				d.Writable = false
+			}
+			r.PropDescs["lastIndex"] = d
+		}
+	} else {
+		d := r.ownLastIndexDescriptor()
+		d.Configurable = false
+		if freeze {
+			d.Writable = false
+		}
+		r.PropDescs["lastIndex"] = d
+	}
+	for k, d := range r.PropDescs {
+		if d.Deleted {
+			continue
+		}
+		d.Configurable = false
+		if freeze {
+			d.Writable = false
+		}
+		r.PropDescs[k] = d
+	}
+	r.freezeSymbolProps(freeze)
 }
 
 // SetLastIndexStrict 按规范 Set(R, "lastIndex", v, true) 的语义写入:

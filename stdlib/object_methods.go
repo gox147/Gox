@@ -15,7 +15,22 @@ import (
 // 与 Array 同理，返回 *object.BuiltinFunction: Object 的 typeof 必须是
 // "function"，且 Object() / new Object() 必须可调用。
 func setupObjectGlobal() *object.BuiltinFunction {
-	o := object.NewBuiltin("Object", func(args ...object.Value) object.Value {
+	var o *object.BuiltinFunction
+	o = object.NewBuiltin("Object", func(args ...object.Value) object.Value {
+		// 规范 20.1.1.1 步骤 1: NewTarget 既非 undefined 也非活跃函数 (Object
+		// 自身) 时, 返回 OrdinaryCreateFromConstructor(NewTarget, "%Object.prototype%")
+		// —— 派生类 super() / Reflect.construct(Object, ..., NewTarget) 建新对象
+		// 且原型取 NewTarget.prototype/GetFunctionRealm (subclass-object-arg /
+		// proto-from-ctor-realm)。
+		if object.IsConstructCall() {
+			if nt := object.PendingConstructTarget(); nt != nil && nt != object.UndefinedSingleton && nt != object.Value(o) {
+				if proto, ev := errorNewTargetProto(nt, "Object", object.GetObjectPrototype()); ev != nil {
+					return ev
+				} else if proto != nil && object.IsObjectValue(proto) {
+					return object.NewObjectWithProto(proto)
+				}
+			}
+		}
 		// Object() / Object(null) / Object(undefined) → 新的空对象。
 		// 规范 OrdinaryObjectCreate(%Object.prototype%): 必须挂 Object.prototype,
 		// 否则 new Object() 得不到 toString/valueOf/hasOwnProperty
@@ -64,42 +79,21 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		return object.NewArray(result)
 	}))
 
-	// Object.values(obj)
+	// Object.values(obj): 规范 EnumerableOwnProperties(obj, value) ——
+	// 逐键 [[GetOwnProperty]] 动态复核 enumerable (getter 可能增删键) 再 Get。
 	o.SetProperty("values", object.NewBuiltin("values", func(args ...object.Value) object.Value {
 		if len(args) == 0 {
-			return object.NewArray([]object.Value{})
+			return object.NewTypeError("Cannot convert undefined or null to object")
 		}
-		keys, errVal := ownKeys(args[0])
-		if errVal != nil {
-			return errVal
-		}
-		result := make([]object.Value, 0, len(keys))
-		for _, k := range keys {
-			v, _ := getOwnProperty(args[0], k)
-			result = append(result, v)
-		}
-		return object.NewArray(result)
+		return enumerableOwnProperties(args[0], 1)
 	}))
 
-	// Object.entries(obj)
-	// 旧实现漏掉了数组分支，导致 Object.entries([1,2]) 返回 []。
+	// Object.entries(obj): 规范 EnumerableOwnProperties(obj, key+value)。
 	o.SetProperty("entries", object.NewBuiltin("entries", func(args ...object.Value) object.Value {
 		if len(args) == 0 {
-			return object.NewArray([]object.Value{})
+			return object.NewTypeError("Cannot convert undefined or null to object")
 		}
-		keys, errVal := ownKeys(args[0])
-		if errVal != nil {
-			return errVal
-		}
-		result := make([]object.Value, 0, len(keys))
-		for _, k := range keys {
-			v, _ := getOwnProperty(args[0], k)
-			result = append(result, object.NewArray([]object.Value{
-				object.NewString(k),
-				v,
-			}))
-		}
-		return object.NewArray(result)
+		return enumerableOwnProperties(args[0], 2)
 	}))
 
 	// Object.assign(target, ...sources) — 规范 19.1.2.1:
@@ -162,6 +156,15 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		if len(args) == 0 {
 			return object.UndefinedSingleton
 		}
+		// Proxy: 规范 SetIntegrityLevel (7.3.15) —— preventExtensions trap →
+		// ownKeys trap → 逐键 [[GetOwnProperty]] (仅 frozen) → defineProperty
+		// trap 传部分描述符。无 trap 时转发 target 的 [[OwnPropertyKeys]] 等。
+		if _, isProxy := args[0].(*object.Proxy); isProxy {
+			if errVal := proxySetIntegrityLevel(args[0], true); errVal != nil {
+				return throwFromCtor(errVal)
+			}
+			return args[0]
+		}
 		if res, handled, errVal := proxyTrapDispatch(args[0], "preventExtensions"); errVal != nil {
 			return throwFromCtor(errVal)
 		} else if handled {
@@ -175,6 +178,11 @@ func setupObjectGlobal() *object.BuiltinFunction {
 			// [[DefineOwnProperty]]({writable:false}) 对可写导出失败 → 抛 TypeError。
 			return throwFromCtor(object.NewTypeError("Cannot freeze module namespace object"))
 		}
+		if ta, ok := freezeTarget.(*object.TypedArray); ok && ta.Buffer != nil && ta.Buffer.MaxByteLength >= 0 {
+			// resizable ArrayBuffer 后备的 TypedArray 不能冻结
+			// (freeze/typedarray-backed-by-resizable-buffer)。
+			return throwFromCtor(object.NewTypeError("Cannot freeze a TypedArray backed by a resizable ArrayBuffer"))
+		}
 		object.FreezeProperties(freezeTarget, true)
 		return args[0]
 	})
@@ -185,6 +193,15 @@ func setupObjectGlobal() *object.BuiltinFunction {
 	o.SetProperty("isFrozen", object.NewBuiltin("isFrozen", func(args ...object.Value) object.Value {
 		if len(args) == 0 {
 			return object.NewBoolean(true)
+		}
+		// Proxy: TestIntegrityLevel (7.3.16) 经 [[IsExtensible]] → ownKeys →
+		// 逐键 [[GetOwnProperty]] (isFrozen/proxy-no-ownkeys-returned-keys-order)。
+		if _, isProxy := args[0].(*object.Proxy); isProxy {
+			r, errVal := proxyTestIntegrityLevel(args[0], true)
+			if errVal != nil {
+				return errVal
+			}
+			return object.NewBoolean(r)
 		}
 		if !object.IsExtensible(args[0]) {
 			return object.NewBoolean(!object.HasWritableOrConfigurableOwn(args[0]))
@@ -198,6 +215,12 @@ func setupObjectGlobal() *object.BuiltinFunction {
 	oSeal := object.NewBuiltin("seal", func(args ...object.Value) object.Value {
 		if len(args) == 0 {
 			return object.UndefinedSingleton
+		}
+		if _, isProxy := args[0].(*object.Proxy); isProxy {
+			if errVal := proxySetIntegrityLevel(args[0], false); errVal != nil {
+				return throwFromCtor(errVal)
+			}
+			return args[0]
 		}
 		if res, handled, errVal := proxyTrapDispatch(args[0], "preventExtensions"); errVal != nil {
 			return throwFromCtor(errVal)
@@ -222,6 +245,13 @@ func setupObjectGlobal() *object.BuiltinFunction {
 	o.SetProperty("isSealed", object.NewBuiltin("isSealed", func(args ...object.Value) object.Value {
 		if len(args) == 0 {
 			return object.NewBoolean(true)
+		}
+		if _, isProxy := args[0].(*object.Proxy); isProxy {
+			r, errVal := proxyTestIntegrityLevel(args[0], false)
+			if errVal != nil {
+				return errVal
+			}
+			return object.NewBoolean(r)
 		}
 		if !object.IsExtensible(args[0]) {
 			return object.NewBoolean(!object.HasConfigurableOwn(args[0]))
@@ -283,7 +313,7 @@ func setupObjectGlobal() *object.BuiltinFunction {
 	// Object.getPrototypeOf(obj)
 	o.SetProperty("getPrototypeOf", object.NewBuiltin("getPrototypeOf", func(args ...object.Value) object.Value {
 		if len(args) == 0 {
-			return object.NullSingleton
+			return object.NewTypeError("Object.getPrototypeOf requires an argument")
 		}
 		// 规范 19.1.2.9 step 2-3: RequireObjectCoercible + ToObject —— 原始值
 		// 装箱后取其 [[Prototype]]; null/undefined 抛 TypeError
@@ -457,36 +487,40 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		if _, isNull := args[0].(*object.Null); isNull {
 			return object.NewTypeError("Object.fromEntries requires an iterable")
 		}
-		obj := object.NewObject()
+		obj := object.NewPlainObject()
 		addEntry := func(entry object.Value) object.Value {
 			// AddEntriesFromIterable: entry = ToObject(value) —— null/
 			// undefined/原始值一律 TypeError (iterator-closed-for-null-entry /
-			// string-entry-primitive-throws); key 走 ToPropertyKey —— Symbol
-			// 键合法 (supports-symbols), 落符号键槽。
+			// string-entry-primitive-throws).
 			if !object.IsObjectValue(entry) {
 				return object.NewTypeError("Object.fromEntries: entry is not an object")
 			}
+			// 求值顺序: 先读 "0", 再读 "1", 最后 ToPropertyKey(key)
+			// (evaluation-order 用例)。
 			keyVal, _ := entry.GetProperty("0")
-			if sym, isSym := keyVal.(*object.Symbol); isSym {
+			if ev := callbackThrown(); ev != nil {
+				return ev
+			}
+			val, _ := entry.GetProperty("1")
+			if ev := callbackThrown(); ev != nil {
+				return ev
+			}
+			keyObj, errVal := toPropertyKeyValue(keyVal)
+			if errVal != nil {
+				return errVal
+			}
+			if sym, isSym := keyObj.(*object.Symbol); isSym {
 				obj.DefineOwnSymbolProperty(sym, object.PropertyDescriptor{
-					Value: func() object.Value {
-						if v, _ := entry.GetProperty("1"); v != nil {
-							return v
-						}
-						return object.UndefinedSingleton
-					}(),
+					Value:        val,
 					Writable:     true,
 					Enumerable:   true,
 					Configurable: true,
 				})
 				return nil
 			}
-			key, errVal := toPropertyKey(keyVal)
-			if errVal != nil {
-				return errVal
-			}
-			val, _ := entry.GetProperty("1")
-			obj.SetProperty(key, val)
+			// CreateDataPropertyOnObject: 走 [[DefineOwnProperty]] 而非用户
+			// 赋值 (不经原型 setter / __proto__ 访问器)。
+			obj.DefineOwn(toStr(keyObj), object.DataProperty(val))
 			return nil
 		}
 		closeIterator := func(iterator object.Value) {
@@ -513,7 +547,11 @@ func setupObjectGlobal() *object.BuiltinFunction {
 					// (iterator-not-closed-for-next-returning-non-object)。
 					return object.NewTypeError("Object.fromEntries: iterator result is not an object")
 				}
-				if doneVal, _ := result.GetProperty("done"); doneVal != nil && object.IsTruthyValue(doneVal) {
+				doneVal, _ := result.GetProperty("done")
+				if ev := callbackThrown(); ev != nil {
+					return ev // done getter 抛错: 不关闭迭代器, 原样上抛
+				}
+				if doneVal != nil && object.IsTruthyValue(doneVal) {
 					return nil // done → 正常结束, 不调用 return
 				}
 				entry, _ := result.GetProperty("value")
@@ -564,12 +602,18 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		return obj
 	}))
 
-	// Object.is(a, b): 同值相等比较
+	// Object.is(a, b): 同值相等比较 (缺省参数按 undefined 处理:
+	// Object.is() === Object.is(undefined, undefined) === true)
 	o.SetProperty("is", object.NewBuiltin("is", func(args ...object.Value) object.Value {
-		if len(args) < 2 {
-			return object.NewBoolean(false)
+		a := object.Value(object.UndefinedSingleton)
+		b := a
+		if len(args) > 0 {
+			a = args[0]
 		}
-		return object.NewBoolean(objectIs(args[0], args[1]))
+		if len(args) > 1 {
+			b = args[1]
+		}
+		return object.NewBoolean(objectIs(a, b))
 	}))
 
 	// Object.hasOwn(obj, prop): 检查对象是否有自身属性
@@ -586,18 +630,20 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		if _, isNull := args[0].(*object.Null); isNull {
 			return object.NewTypeError("Object.hasOwn called on non-object")
 		}
-		key, keyErr := toPropertyKey(args[1])
+		// ToPropertyKey: 经 @@toPrimitive 可能返回 Symbol 或 String。
+		keyVal, keyErr := toPropertyKeyValue(args[1])
 		if keyErr != nil {
 			return keyErr
 		}
 		// Symbol 键: 查 SymbolPropertyStore 的符号键槽 (字符串键查询不覆盖)。
-		if sym, isSym := args[1].(*object.Symbol); isSym {
+		if sym, isSym := keyVal.(*object.Symbol); isSym {
 			if sp, ok := args[0].(object.SymbolPropertyStore); ok {
 				_, found := sp.GetSymbolPropertyDescriptor(sym)
 				return object.NewBoolean(found)
 			}
 			return object.NewBoolean(false)
 		}
+		key := object.ToString(keyVal)
 		// 统一自有属性接口: 普通对象 / globalThis / 数组 / 函数类一视同仁
 		// (数组索引与 length、函数的 name/length/prototype 都是自有属性)。
 		if store, ok := args[0].(object.OwnPropertyStore); ok {
@@ -721,13 +767,24 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		if len(args) < 2 {
 			return object.UndefinedSingleton
 		}
+		// ToPropertyKey(prop): 对象键经 @@toPrimitive / toString / valueOf
+		// 转换, 转换失败 (两者都不返回原始值) 必须抛 TypeError
+		// (15.2.3.3-2-46)。
+		keyVal := args[1]
+		if isObjectLikeValue(keyVal) {
+			if kv, errv := toPropertyKeyValue(keyVal); errv != nil {
+				return errv
+			} else if kv != nil {
+				keyVal = kv
+			}
+		}
 		// globalThis: 自有属性来自全局环境记录 (顶层 var/函数声明/隐式赋值/
 		// 内建全局); 顶层 let/const/class 只存在于词法环境，不是自有属性。
 		if g, ok := args[0].(*object.GlobalObject); ok {
-			if _, isSym := args[1].(*object.Symbol); isSym {
+			if _, isSym := keyVal.(*object.Symbol); isSym {
 				return object.UndefinedSingleton // 全局环境无符号键绑定
 			}
-			desc, exists := g.OwnDescriptor(toStr(args[1]))
+			desc, exists := g.OwnDescriptor(toStr(keyVal))
 			if !exists {
 				return object.UndefinedSingleton
 			}
@@ -736,7 +793,7 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		// Symbol 键: *Object 与 *Array/*TypedArray 经 SymbolPropertyStore 查到
 		// 各自符号键描述符; 其余实现 OwnPropertyStore 的类型无符号键槽, 按
 		// 规范返回 undefined (而非 TypeError)。
-		if sym, isSym := args[1].(*object.Symbol); isSym {
+		if sym, isSym := keyVal.(*object.Symbol); isSym {
 			if sobj, ok := args[0].(object.SymbolPropertyStore); ok {
 				sdesc, found := sobj.GetSymbolPropertyDescriptor(sym)
 				if !found {
@@ -760,7 +817,7 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		// 字符串键: 统一走自有属性接口 —— 普通对象查 Properties, 数组查
 		// 索引/length/defineProperty 描述符, 函数查 name/length/prototype。
 		if store, ok := args[0].(object.OwnPropertyStore); ok {
-			desc, exists := store.OwnDescriptor(toStr(args[1]))
+			desc, exists := store.OwnDescriptor(toStr(keyVal))
 			if !exists {
 				return object.UndefinedSingleton
 			}
@@ -787,7 +844,7 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		}
 		wrapped := toObjectValue(args[0])
 		if store, ok := wrapped.(object.OwnPropertyStore); ok {
-			desc, exists := store.OwnDescriptor(toStr(args[1]))
+			desc, exists := store.OwnDescriptor(toStr(keyVal))
 			if !exists {
 				return object.UndefinedSingleton
 			}
@@ -869,7 +926,11 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		}
 		// 统一自有属性接口: 普通对象 / 数组 (索引+length+defineProperty 键) /
 		// 函数类 (length/name/prototype/静态成员) 一视同仁。
-		if store, ok := args[0].(object.OwnPropertyStore); ok {
+		v := args[0]
+		if !object.IsObjectValue(v) {
+			v = toObjectValue(v)
+		}
+		if store, ok := v.(object.OwnPropertyStore); ok {
 			ks := store.OwnKeys()
 			result := make([]object.Value, len(ks))
 			for i, k := range ks {
@@ -893,8 +954,31 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		if _, isNull := args[0].(*object.Null); isNull {
 			return object.NewTypeError("Object.getOwnPropertyDescriptors called on non-object")
 		}
+		result := object.NewPlainObject()
+		// Proxy: ownKeys trap + 每键 [[GetOwnProperty]] trap (ownKeys 顺序
+		// 与逐键 trap 副作用均须可观测)。
+		if p, ok := args[0].(*object.Proxy); ok {
+			keys, errVal := proxyOwnKeysInvariant(p)
+			if errVal != nil {
+				return throwFromCtor(errVal)
+			}
+			for _, k := range keys {
+				d := proxyGetOwnPropertyDescriptor(p, k)
+				if e, isErr := d.(*object.Error); isErr {
+					return throwFromCtor(e)
+				}
+				if d == nil || d == object.UndefinedSingleton {
+					continue
+				}
+				if sym, isSym := k.(*object.Symbol); isSym {
+					result.DefineOwnSymbolProperty(sym, object.DataProperty(d))
+				} else {
+					result.SetProperty(toStr(k), d)
+				}
+			}
+			return result
+		}
 		if g, ok := args[0].(*object.GlobalObject); ok {
-			result := object.NewObject()
 			for _, k := range g.OwnKeys() {
 				if d, ok := g.OwnDescriptor(k); ok {
 					result.SetProperty(k, describeProperty(d))
@@ -902,68 +986,31 @@ func setupObjectGlobal() *object.BuiltinFunction {
 			}
 			return result
 		}
-		if obj, ok := args[0].(*object.Object); ok {
-			if obj.Namespace != nil {
-				result := object.NewObject()
-				for _, k := range obj.Keys() {
-					d, ok := obj.OwnDescriptor(k)
-					if !ok {
-						continue
-					}
-					if e, isErr := d.Value.(*object.Error); isErr && e.ForceThrow {
-						return e
-					}
-					result.SetProperty(k, describeProperty(d))
-				}
-				if sp, ok := args[0].(object.SymbolPropertyStore); ok {
-					for _, sym := range sp.SymbolKeys() {
-						if d, ok := sp.GetSymbolPropertyDescriptor(sym); ok {
-							result.SetProperty(sym.Inspect(), describeProperty(d))
-						}
-					}
-				}
-				return result
-			}
-			result := object.NewObject()
-			for _, k := range obj.Keys() {
-				propDesc, ok := obj.Properties[k]
+		// 原始值 (字符串等) 按规范 ToObject 后取自有属性描述符。
+		v := args[0]
+		if !object.IsObjectValue(v) {
+			v = toObjectValue(v)
+		}
+		if store, ok := v.(object.OwnPropertyStore); ok {
+			for _, k := range store.OwnKeys() {
+				d, ok := store.OwnDescriptor(k)
 				if !ok {
 					continue
 				}
-				desc := object.NewObject()
-				if acc, isAcc := propDesc.Value.(*object.Accessor); isAcc {
-					if acc.Getter != nil {
-						desc.SetProperty("get", acc.Getter)
-					} else {
-						desc.SetProperty("get", object.UndefinedSingleton)
-					}
-					if acc.Setter != nil {
-						desc.SetProperty("set", acc.Setter)
-					} else {
-						desc.SetProperty("set", object.UndefinedSingleton)
-					}
-				} else {
-					// 反映真实的 writable，而不是硬编码 true
-					desc.SetProperty("value", propDesc.Value)
-					desc.SetProperty("writable", object.NewBoolean(propDesc.Writable))
+				if e, isErr := d.Value.(*object.Error); isErr && e.ForceThrow {
+					return e
 				}
-				desc.SetProperty("enumerable", object.NewBoolean(propDesc.Enumerable))
-				desc.SetProperty("configurable", object.NewBoolean(propDesc.Configurable))
-				result.SetProperty(k, desc)
+				result.SetProperty(k, describeProperty(d))
 			}
-			return result
 		}
-		// 统一自有属性接口: 数组 / 函数类同样返回逐属性描述符表。
-		if store, ok := args[0].(object.OwnPropertyStore); ok {
-			result := object.NewObject()
-			for _, k := range store.OwnKeys() {
-				if d, ok := store.OwnDescriptor(k); ok {
-					result.SetProperty(k, describeProperty(d))
+		if sp, ok := v.(object.SymbolPropertyStore); ok {
+			for _, sym := range sp.SymbolKeys() {
+				if d, ok := sp.GetSymbolPropertyDescriptor(sym); ok {
+					result.DefineOwnSymbolProperty(sym, object.DataProperty(describeProperty(d)))
 				}
 			}
-			return result
 		}
-		return object.NewObject()
+		return result
 	}))
 
 	// Object.isExtensible(obj)
@@ -1062,6 +1109,8 @@ func setupObjectGlobal() *object.BuiltinFunction {
 				return throwFromCtor(object.NewTypeError("Property description must be an object"))
 			}
 			return args[0] // 空字符串: 无可枚举自有属性
+		} else if _, isProxy := args[1].(*object.Proxy); isProxy {
+			// Proxy Properties 在下方 ownKeys 分支单独处理
 		} else if store, ok := args[1].(object.OwnPropertyStore); ok {
 			propsStore = store
 		} else {
@@ -1071,6 +1120,46 @@ func setupObjectGlobal() *object.BuiltinFunction {
 		store, ok := args[0].(object.OwnPropertyStore)
 		if !ok {
 			return throwFromCtor(object.NewTypeError("Object.defineProperties: target must be an object"))
+		}
+		// Proxy Properties: 规范 ObjectDefineProperties step 4 ——
+		// props.[[OwnPropertyKeys]]() (ownKeys trap/转发按 OrdinaryOwnPropertyKeys
+		// 次序: 数组索引 → 字符串创建序 → 符号创建序) 后逐键
+		// props.[[GetOwnProperty]](key) 过滤 enumerable 再取 descObj
+		// (defineProperties/proxy-no-ownkeys-returned-keys-order)。
+		if p, isP := args[1].(*object.Proxy); isP {
+			keys, errVal := proxyOwnKeysInvariant(p)
+			if errVal != nil {
+				return throwFromCtor(errVal)
+			}
+			for _, k := range keys {
+				d := proxyGetOwnPropertyDescriptor(p, k)
+				if e, isErr := d.(*object.Error); isErr {
+					return throwFromCtor(e)
+				}
+				if d == nil || d == object.UndefinedSingleton {
+					continue
+				}
+				if !object.IsObjectValue(d) {
+					return throwFromCtor(object.NewTypeError("Proxy 'getOwnPropertyDescriptor' trap must return an Object or undefined"))
+				}
+				if !resDescBool(d, "enumerable") {
+					if ev := callbackThrown(); ev != nil {
+						return throwFromCtor(ev)
+					}
+					continue
+				}
+				if sym, isSym := k.(*object.Symbol); isSym {
+					// 符号键取值需要 [[Get]] symbol 语义, 当前 Proxy 无符号
+					// GetProperty 通道; 无 gOPD 返回值的用例不受影响。
+					_ = sym
+					continue
+				} else if descVal, found := args[1].GetProperty(toStr(k)); found {
+					if errVal := defineOneProperty(args[0], store, toStr(k), descVal); errVal != nil {
+						return throwFromCtor(errVal)
+					}
+				}
+			}
+			return args[0]
 		}
 		for _, key := range propsStore.EnumerableOwnKeys() {
 			descVal, found := args[1].GetProperty(key)
@@ -1641,6 +1730,9 @@ func assignArraySetString(a *object.Array, name string, val, receiver object.Val
 	if a.ExtraProps == nil {
 		a.ExtraProps = make(map[string]object.Value)
 	}
+	if _, exists := a.ExtraProps[name]; !exists {
+		a.RecordExtraKey(name)
+	}
 	a.ExtraProps[name] = val
 	return nil
 }
@@ -1732,14 +1824,40 @@ func proxyOwnKeysInvariant(p *object.Proxy) ([]object.Value, object.Value) {
 		}
 		return out, nil
 	}
-	arr, ok := res.(*object.Array)
-	if !ok {
-		return nil, object.NewTypeError("'ownKeys' trap must return an array")
+	// CreateListFromArrayLike: trap 结果可以是任意对象 (不限于 Array),
+	// 按 length + 0..length-1 索引读取 (proxy-keys 族: 类数组对象带 getter,
+	// 读取顺序 length → 0 → 1 → ... 可观测)。
+	var list []object.Value
+	if arr, isArr := res.(*object.Array); isArr {
+		list = arr.Elements
+	} else {
+		if !object.IsObjectValue(res) {
+			return nil, object.NewTypeError("'ownKeys' trap must return an object")
+		}
+		lenVal, _ := res.GetProperty("length")
+		if ev := callbackThrown(); ev != nil {
+			return nil, ev
+		}
+		n := toLength(lenVal)
+		if ev := callbackThrown(); ev != nil {
+			return nil, ev
+		}
+		list = make([]object.Value, 0, n)
+		for i := int64(0); i < n; i++ {
+			el, _ := res.GetProperty(strconv.FormatInt(i, 10))
+			if ev := callbackThrown(); ev != nil {
+				return nil, ev
+			}
+			if el == nil {
+				el = object.UndefinedSingleton
+			}
+			list = append(list, el)
+		}
 	}
 	seen := map[string]bool{}
 	seenSym := map[*object.Symbol]bool{}
-	result := make([]object.Value, 0, len(arr.Elements))
-	for _, el := range arr.Elements {
+	result := make([]object.Value, 0, len(list))
+	for _, el := range list {
 		switch k := el.(type) {
 		case *object.String:
 			if seen[k.Value] {
@@ -1788,6 +1906,91 @@ func proxyOwnKeysInvariant(p *object.Proxy) ([]object.Value, object.Value) {
 		}
 	}
 	return result, nil
+}
+
+// enumerableOwnProperties 实现 EnumerableOwnProperties (7.3.22):
+// kind=1 返回值列表 (Object.values), kind=2 返回 [key, value] 对列表
+// (Object.entries)。逐键调用 [[GetOwnProperty]] 后即时判定 enumerable,
+// 因此枚举过程中 getter 增删/改写后续键可见 (values/entries getter-* 族);
+// 取值走 [[Get]] 以触发访问器。
+func enumerableOwnProperties(arg object.Value, kind int) object.Value {
+	if arg == object.UndefinedSingleton || arg == object.NullSingleton {
+		return object.NewTypeError("Cannot convert undefined or null to object")
+	}
+	result := []object.Value{}
+	appendPair := func(key string, val object.Value) {
+		if kind == 1 {
+			result = append(result, val)
+		} else {
+			result = append(result, object.NewArray([]object.Value{object.NewString(key), val}))
+		}
+	}
+	// Proxy: ownKeys trap → 逐键 gOPD trap 过滤 enumerable → get trap 取值。
+	if p, ok := arg.(*object.Proxy); ok {
+		keys, errVal := proxyOwnKeysInvariant(p)
+		if errVal != nil {
+			return throwFromCtor(errVal)
+		}
+		for _, k := range keys {
+			if _, isSym := k.(*object.Symbol); isSym {
+				continue
+			}
+			d := proxyGetOwnPropertyDescriptor(p, k)
+			if e, isErr := d.(*object.Error); isErr {
+				return throwFromCtor(e)
+			}
+			if d == nil || d == object.UndefinedSingleton || !object.IsObjectValue(d) {
+				continue
+			}
+			en := resDescBool(d, "enumerable")
+			if thrown := callbackThrown(); thrown != nil {
+				return throwFromCtor(thrown)
+			}
+			if !en {
+				continue
+			}
+			val, gerr := assignGetValue(p, k)
+			if gerr != nil {
+				return throwFromCtor(gerr)
+			}
+			appendPair(toStr(k), val)
+		}
+		return object.NewArray(result)
+	}
+	v := arg
+	if !object.IsObjectValue(v) {
+		v = toObjectValue(v)
+	}
+	keys := []string{}
+	if store, ok := v.(object.OwnPropertyStore); ok {
+		keys = store.OwnKeys()
+	}
+	for _, k := range keys {
+		desc, ok := ownDescriptorForObject(v, k)
+		if !ok {
+			continue
+		}
+		if e, isErr := desc.Value.(*object.Error); isErr && e.ForceThrow {
+			return e
+		}
+		if !desc.Enumerable {
+			continue
+		}
+		val, gerr := assignGetValueOrdinary(v, object.NewString(k), v)
+		if gerr != nil {
+			return throwFromCtor(gerr)
+		}
+		appendPair(k, val)
+	}
+	return object.NewArray(result)
+}
+
+// ownDescriptorForObject 取 v 的自有字符串键描述符 (仅 OwnPropertyStore)。
+func ownDescriptorForObject(v object.Value, key string) (object.PropertyDescriptor, bool) {
+	if store, ok := v.(object.OwnPropertyStore); ok {
+		return store.OwnDescriptor(key)
+	}
+	return object.PropertyDescriptor{}, false
 }
 
 // ownKeys 返回值的自有可枚举键列表，顺序遵循 OrdinaryOwnPropertyKeys。
@@ -3385,6 +3588,155 @@ func targetIsExtensibleOf(v object.Value) (bool, object.Value) {
 	return object.IsExtensible(v), nil
 }
 
+// proxySetIntegrityLevel 实现 SetIntegrityLevel(O, level) 的 Proxy 路径
+// (7.3.15): [[PreventExtensions]] → [[OwnPropertyKeys]] → (frozen) 逐键
+// [[GetOwnProperty]] → DefinePropertyOrThrow → defineProperty trap 传部分
+// 描述符 (seal: {configurable:false}; freeze 数据: 加 {writable:false};
+// freeze 访问器: 仅 {configurable:false})。trap 报 falsy / 不变式失败 →
+// TypeError。返回错误值 (nil 表示成功)。
+func proxySetIntegrityLevel(v object.Value, frozen bool) object.Value {
+	p, ok := v.(*object.Proxy)
+	if !ok {
+		return nil
+	}
+	if p.IsRevoked {
+		return object.NewTypeError("Cannot perform 'preventExtensions' on a proxy that has been revoked")
+	}
+	// [[PreventExtensions]] + 10.5.2 不变式
+	if res, handled, errVal := proxyTrapDispatch(v, "preventExtensions"); errVal != nil {
+		return errVal
+	} else if handled {
+		if !object.IsTruthyValue(res) {
+			return object.NewTypeError("'preventExtensions' trap returned false")
+		}
+		if p.Target != nil {
+			if ext, ev := targetIsExtensibleOf(p.Target); ev != nil {
+				return ev
+			} else if ext {
+				object.PreventExtensions(p.Target)
+				return object.NewTypeError("'preventExtensions' trap returned true but the proxy target is extensible")
+			}
+		}
+	} else {
+		object.PreventExtensions(innermostTargetOf(v))
+	}
+	keys, errVal := proxyOwnKeysInvariant(p)
+	if errVal != nil {
+		return errVal
+	}
+	for _, k := range keys {
+		descObj := object.NewPlainObject()
+		descObj.SetProperty("configurable", object.NewBoolean(false))
+		if frozen {
+			d := proxyGetOwnPropertyDescriptor(p, k)
+			if e, isErr := d.(*object.Error); isErr {
+				return e
+			}
+			if d == nil || d == object.UndefinedSingleton {
+				continue
+			}
+			if !object.IsObjectValue(d) {
+				return object.NewTypeError("Proxy 'getOwnPropertyDescriptor' trap must return an Object or undefined")
+			}
+			// IsAccessorDescriptor: 有 [[Get]]/[[Set]] 字段的访问器
+			pd, perr := toPropertyDescriptor(d)
+			if perr != nil {
+				return perr
+			}
+			if !pd.isAccessor() {
+				descObj.SetProperty("writable", object.NewBoolean(false))
+			}
+		}
+		res, handled, errVal := proxyTrapDispatch(v, "defineProperty", k, descObj)
+		if errVal != nil {
+			return errVal
+		}
+		if handled {
+			if !object.IsTruthyValue(res) {
+				return object.NewTypeError("'defineProperty' trap returned false")
+			}
+			parsed, perr := toPropertyDescriptor(descObj)
+			if perr != nil {
+				return perr
+			}
+			if err := proxyDefinePropertyInvariant(v, k, parsed); err != nil {
+				if e, isErr := err.(*object.Error); isErr {
+					return e
+				}
+			}
+			continue
+		}
+		// 无 defineProperty trap: 落到最内层 target 的 [[DefineOwnProperty]]
+		t := innermostTargetOf(v)
+		if store, ok2 := t.(object.OwnPropertyStore); ok2 {
+			if sym, isSym := k.(*object.Symbol); isSym {
+				if sp, ok3 := t.(object.SymbolPropertyStore); ok3 {
+					if errVal := defineOneSymbolProperty(sp, sym, descObj, t); errVal != nil {
+						return errVal
+					}
+				}
+			} else if errVal := defineOneProperty(t, store, toStr(k), descObj); errVal != nil {
+				return errVal
+			}
+		}
+	}
+	return nil
+}
+
+// proxyTestIntegrityLevel 实现 TestIntegrityLevel(O, level) 的 Proxy 路径
+// (7.3.16): [[IsExtensible]] → false 才继续; [[OwnPropertyKeys]] → 逐键
+// [[GetOwnProperty]]: 可配置 → false; frozen 且数据描述符可写 → false。
+func proxyTestIntegrityLevel(v object.Value, frozen bool) (bool, object.Value) {
+	p, ok := v.(*object.Proxy)
+	if !ok {
+		return false, nil
+	}
+	if p.IsRevoked {
+		return false, object.NewTypeError("Cannot perform 'isExtensible' on a proxy that has been revoked")
+	}
+	var ext bool
+	if res, handled, errVal := proxyTrapDispatch(v, "isExtensible"); errVal != nil {
+		return false, errVal
+	} else if handled {
+		ext = object.IsTruthyValue(res)
+		if p.Target != nil {
+			if te, ev := targetIsExtensibleOf(p.Target); ev != nil {
+				return false, ev
+			} else if te != ext {
+				return false, object.NewTypeError("'isExtensible' trap result is inconsistent with the extensibility of the proxy target")
+			}
+		}
+	} else {
+		ext = object.IsExtensible(innermostTargetOf(v))
+	}
+	if ext {
+		return false, nil
+	}
+	keys, errVal := proxyOwnKeysInvariant(p)
+	if errVal != nil {
+		return false, errVal
+	}
+	for _, k := range keys {
+		d := proxyGetOwnPropertyDescriptor(p, k)
+		if e, isErr := d.(*object.Error); isErr {
+			return false, e
+		}
+		if d == nil || d == object.UndefinedSingleton {
+			continue
+		}
+		if !object.IsObjectValue(d) {
+			return false, object.NewTypeError("Proxy 'getOwnPropertyDescriptor' trap must return an Object or undefined")
+		}
+		if resDescBool(d, "configurable") {
+			return false, nil
+		}
+		if frozen && resDescBool(d, "writable") {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // ProxyEnumerableOwnKeys 计算 proxy 的 for-in 键集 (规范
 // EnumerateObjectProperties 13.7.5.15 的等价实现): ownKeys trap (嵌套转发)
 // 收集自有键, 每个键经 [[GetOwnProperty]] (gOPD trap/转发) 过滤 enumerable
@@ -3475,7 +3827,7 @@ func proxyGetOwnPropertyDescriptor(pxy *object.Proxy, prop object.Value) object.
 			}
 			return object.UndefinedSingleton
 		}
-		res := object.CallFunction(trapVal, pxy.Handler, pxy.Target, prop, pxy)
+		res := object.CallFunction(trapVal, pxy.Handler, pxy.Target, prop)
 		if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 			return ev
 		}
@@ -4083,7 +4435,7 @@ func defineArrayLengthDesc(arr *object.Array, descVal object.Value) object.Value
 			return object.NewRangeError("array length exceeds implementation limit")
 		}
 		for len(arr.Elements) < newLen {
-			arr.Elements = append(arr.Elements, object.UndefinedSingleton)
+			arr.Elements = append(arr.Elements, nil) // 增长产生空洞而非 undefined 属性
 		}
 		arr.NonWritableLength = !newWritable
 		return nil
@@ -4125,7 +4477,30 @@ func groupByImpl(args []object.Value, useMap bool) object.Value {
 	if !useMap {
 		result = object.NewMap() // 先收集到 Map，最后按需转为对象
 	}
-	next, ok := object.Iterate(args[0])
+	var iterObj object.Value = args[0]
+	var next func() (object.Value, bool)
+	var ok bool
+	// 保留迭代器对象本身 (IteratorClose 必须在 iterator 而非 iterable 上调
+	// return, groupBy/closes-iterator 族)。
+	if o, isObj := args[0].(*object.Object); isObj {
+		if sym := object.GetGlobalSymbol("Symbol.iterator"); sym != nil {
+			if fn, found := o.GetSymbolProperty(sym); found && object.IsCallable(fn) {
+				it := object.CallFunction(fn, o)
+				if thrown := callbackThrown(); thrown != nil {
+					return thrown
+				}
+				if object.IsObjectValue(it) {
+					if n2, ok2 := object.IteratorNextFrom(it); ok2 {
+						iterObj, next, ok = it, n2, true
+					}
+				}
+			}
+		}
+	}
+	if !ok {
+		next, ok = object.Iterate(args[0])
+		iterObj = args[0]
+	}
 	if !ok {
 		return object.NewTypeError("groupBy: first argument is not iterable")
 	}
@@ -4135,7 +4510,7 @@ func groupByImpl(args []object.Value, useMap bool) object.Value {
 		// next()/value getter 抛错 (iterator-next-throws 族): IteratorClose
 		// 后如实上抛, 此前抛错被吞成 done, 用例假通过; 无限循环时挂死。
 		if thrown := callbackThrown(); thrown != nil {
-			object.CloseIterator(args[0])
+			object.CloseIterator(iterObj)
 			return thrown
 		}
 		if done {
@@ -4143,7 +4518,7 @@ func groupByImpl(args []object.Value, useMap bool) object.Value {
 		}
 		key := object.CallFunction(callback, object.UndefinedSingleton, item, object.NewInt(int64(i)))
 		if thrown := callbackThrown(); thrown != nil {
-			object.CloseIterator(args[0])
+			object.CloseIterator(iterObj)
 			return thrown
 		}
 		i++
@@ -4151,7 +4526,12 @@ func groupByImpl(args []object.Value, useMap bool) object.Value {
 		entryMap := result
 		var groupKey object.Value = key
 		if !useMap {
-			groupKey = object.NewString(toStr(key))
+			kv, errVal := toPropertyKeyValue(key)
+			if errVal != nil {
+				object.CloseIterator(iterObj)
+				return errVal
+			}
+			groupKey = kv
 		}
 		existing, found := entryMap.Get(groupKey)
 		if found {
@@ -4165,7 +4545,7 @@ func groupByImpl(args []object.Value, useMap bool) object.Value {
 	if useMap {
 		return result
 	}
-	// Map → 普通对象
+	// Map → 普通对象 (Object.groupBy 结果 [[Prototype]] 为 null, 19.2.1.2)
 	obj := object.NewObject()
 	for _, entry := range result.Entries {
 		obj.SetProperty(toStr(entry.Key), entry.Value)

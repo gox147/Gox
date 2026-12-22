@@ -3668,7 +3668,15 @@ runLoop:
 					// Symbol 键: 走各类型的符号键删除 (TypedArray 符号属性恒
 					// 可配置); 未实现符号删除的类型按规范返回 true。
 					if spd, ok2 := obj.(interface{ DeleteSymbolProperty(*object.Symbol) bool }); ok2 {
-						vm.stack.Push(object.NewBoolean(spd.DeleteSymbolProperty(sym)))
+						deleted := spd.DeleteSymbolProperty(sym)
+						if !deleted && vm.currentFrameIsStrict() {
+							if err := vm.throwNamedError("TypeError",
+								"Cannot delete property '%s' of object", key.Inspect()); err != nil {
+								return err
+							}
+							continue
+						}
+						vm.stack.Push(object.NewBoolean(deleted))
 					} else {
 						vm.stack.Push(object.NewBoolean(true))
 					}

@@ -3,6 +3,7 @@ package object
 import (
 	"math"
 	"strconv"
+	"sync/atomic"
 )
 
 // MaxDenseArrayElements 是数组的密实表示实现上限。
@@ -21,6 +22,8 @@ type Array struct {
 	proto Value
 	// ExtraProps 存储非数字索引的额外属性 (如 exec 返回的 index, input)
 	ExtraProps map[string]Value
+	// extraKeyOrder 记录 ExtraProps 键的写入顺序 (OwnKeys 用)。
+	extraKeyOrder []string
 	// PropDescs 存储 Object.defineProperty 显式定义过的自有属性描述符
 	// (按属性名)。存在描述符时, 读/写该属性必须经描述符语义
 	// (访问器调 getter/setter、不可写数据属性拒绝赋值), 见 OwnPropertyStore。
@@ -390,14 +393,35 @@ func (a *Array) SetPropertyResult(name string, val Value) bool {
 				// JS 可见路径由 VM 层 (setIndex) 抛 RangeError。
 				return true
 			}
-			for len(a.Elements) <= idx {
-				a.Elements = append(a.Elements, UndefinedSingleton)
+			for len(a.Elements) < idx {
+				a.Elements = append(a.Elements, nil)
+			}
+			if len(a.Elements) == idx {
+				a.Elements = append(a.Elements, nil)
 			}
 		}
 		a.Elements[idx] = val
 		return true
 	}
 
+	// 额外属性 (非索引字符串键): 原型链上的访问器 setter 必须生效
+	// (普通 [[Set]] 语义, 如 Object.defineProperty(Array.prototype,"prop",{set}))。
+	if a.ExtraProps == nil || a.ExtraProps[name] == nil {
+		if _, exists := a.ExtraProps[name]; !exists {
+			if desc, found := LookupProtoDescriptor(a, name); found {
+				if acc, isAcc := desc.Value.(*Accessor); isAcc {
+					if acc.Setter != nil && IsCallable(acc.Setter) {
+						CallFunction(acc.Setter, a, val)
+						return true
+					}
+					return false
+				}
+				if !desc.Writable {
+					return false
+				}
+			}
+		}
+	}
 	// 额外属性 (非索引字符串键): 不存在且不可扩展时静默失败。
 	if a.NonExtensible {
 		if _, exists := a.ExtraProps[name]; !exists {
@@ -407,8 +431,21 @@ func (a *Array) SetPropertyResult(name string, val Value) bool {
 	if a.ExtraProps == nil {
 		a.ExtraProps = make(map[string]Value)
 	}
+	if _, exists := a.ExtraProps[name]; !exists {
+		a.extraKeyOrder = append(a.extraKeyOrder, name)
+	}
 	a.ExtraProps[name] = val
 	return true
+}
+
+// RecordExtraKey 记录一个非索引字符串键的写入顺序 (已记录则忽略)。
+func (a *Array) RecordExtraKey(name string) {
+	for _, k := range a.extraKeyOrder {
+		if k == name {
+			return
+		}
+	}
+	a.extraKeyOrder = append(a.extraKeyOrder, name)
 }
 
 // SetProto 设置数组的原型
@@ -448,6 +485,11 @@ func (a *Array) GetSymbolPropertyDescriptor(sym *Symbol) (PropertyDescriptor, bo
 // SetSymbolProperty 用户赋值路径: 新建数据属性或按既有描述符写入。
 // 已存在且不可写时静默失败 (与 *Object.SetSymbolProperty 一致)。
 func (a *Array) SetSymbolProperty(sym *Symbol, val Value) {
+	a.SetSymbolPropertyResult(sym, val)
+}
+
+// SetSymbolPropertyResult 返回 [[Set]] 是否成功 (严格模式按 false 抛 TypeError)。
+func (a *Array) SetSymbolPropertyResult(sym *Symbol, val Value) bool {
 	if a.SymbolProperties == nil {
 		a.SymbolProperties = make(map[uint64]PropertyDescriptor)
 	}
@@ -455,17 +497,23 @@ func (a *Array) SetSymbolProperty(sym *Symbol, val Value) {
 		if acc, isAcc := d.Value.(*Accessor); isAcc {
 			if acc.Setter != nil && IsCallable(acc.Setter) {
 				CallFunction(acc.Setter, a, val)
+				return true
 			}
-			return
+			return false
 		}
 		if d.Writable {
 			d.Value = val
 			a.SymbolProperties[sym.ID] = d
+			return true
 		}
-		return
+		return false
+	}
+	if a.NonExtensible {
+		return false
 	}
 	a.symbolKeyOrder = append(a.symbolKeyOrder, sym)
 	a.SymbolProperties[sym.ID] = DataProperty(val)
+	return true
 }
 
 // DefineOwnSymbolProperty 以完整描述符定义自身 Symbol 键属性。
@@ -481,6 +529,43 @@ func (a *Array) DefineOwnSymbolProperty(sym *Symbol, desc PropertyDescriptor) {
 
 // SymbolKeys 按插入顺序返回自身 Symbol 键。
 func (a *Array) SymbolKeys() []*Symbol { return a.symbolKeyOrder }
+
+// argsIterBinding 缓存 arguments 对象自有 @@iterator 应绑定的 (符号, 方法)。
+// 规范 10.4.4.1/10.4.4.6 要求自有 @@iterator 取 %Array.prototype.values%
+// (内在方法), 与用户之后改写 Array.prototype.values 无关 —— 所以按
+// Array.prototype 对象身份缓存解析结果, 是"取得内在方法"而非"读当前属性"。
+// 缓存是为了让 arguments 物化 (每次带形参的函数调用) 不再走
+// GetGlobalSymbol 的互斥锁 + realm 解析 + 原型链查找 (round71 曾因此
+// 让 heavy-loop 用例越过 3s 超时线)。
+type argsIterBinding struct {
+	proto *Array
+	sym   *Symbol
+	vals  Value
+}
+
+var argsIterCache atomic.Pointer[argsIterBinding]
+
+// ArgumentsIteratorValue 返回 arguments 对象自有 @@iterator 用的符号与迭代方法。
+// 返回 val 为 nil 时调用方不应定义该 Symbol 键。
+func ArgumentsIteratorValue() (*Symbol, Value) {
+	proto, _ := GetArrayProto().(*Array)
+	if proto == nil {
+		return GetGlobalSymbol("Symbol.iterator"), nil
+	}
+	if e := argsIterCache.Load(); e != nil && e.proto == proto {
+		return e.sym, e.vals
+	}
+	sym := GetGlobalSymbol("Symbol.iterator")
+	var vals Value
+	if v, ok := proto.GetProperty("values"); ok {
+		vals = v
+	}
+	if vals == nil {
+		return sym, nil
+	}
+	argsIterCache.Store(&argsIterBinding{proto: proto, sym: sym, vals: vals})
+	return sym, vals
+}
 
 // NewArray 创建数组值的便捷函数。
 // 自动设置数组原型。
@@ -544,6 +629,29 @@ func (a *Array) freezeProperties(freeze bool) {
 			d.Writable = false
 		}
 		a.PropDescs[k] = d
+	}
+	// ExtraProps (非索引字符串键) 若未显式定义描述符, 同样要物化为不可配置。
+	for k, v := range a.ExtraProps {
+		if d, ok := a.PropDescs[k]; ok {
+			if d.Deleted {
+				continue
+			}
+			d.Configurable = false
+			if freeze {
+				d.Writable = false
+			}
+			a.PropDescs[k] = d
+			continue
+		}
+		if v == nil {
+			v = UndefinedSingleton
+		}
+		a.PropDescs[k] = PropertyDescriptor{
+			Value:        v,
+			Writable:     !freeze,
+			Enumerable:   true,
+			Configurable: false,
+		}
 	}
 	// Symbol 键自有属性同属 SetIntegrityLevel 范围 (与 *Object 同口径)。
 	for id, d := range a.SymbolProperties {

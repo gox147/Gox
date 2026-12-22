@@ -174,11 +174,15 @@ func GetProxyTrap(handler Value, trapName string) Value {
 // 注意与 GetProxyTrap 的区别: 后者把「存在但不可调用」也静默降级为 nil,
 // 会吃掉本该抛出的 TypeError。
 func GetProxyTrapMethod(handler Value, trapName string) (Value, bool) {
-	obj, ok := handler.(*Object)
+	// handler 可以是任意对象, 包括 Proxy (如 new Proxy(handler, check)):
+	// 读取 trap 属性本身要经其 [[Get]] (get trap), 不能仅支持 *Object。
+	gp, ok := handler.(interface {
+		GetProperty(string) (Value, bool)
+	})
 	if !ok {
 		return nil, false
 	}
-	val, found := obj.GetProperty(trapName)
+	val, found := gp.GetProperty(trapName)
 	if !found || val == nil {
 		return nil, false
 	}

@@ -1,5 +1,11 @@
 package object
 
+// SymbolPropertySetter 是可选扩展: 符号键赋值返回 [[Set]] 是否成功,
+// 供 VM 严格模式决定是否抛 TypeError。
+type SymbolPropertySetter interface {
+	SetSymbolPropertyResult(sym *Symbol, val Value) bool
+}
+
 // SymbolPropertyStore 是"非 *Object 对象类型的 Symbol 键自有属性"统一抽象。
 //
 // 背景: Gox 的 Symbol 键属性此前只存在于 *Object.SymbolProperties —— 数组
@@ -39,6 +45,22 @@ type SymbolPropertyStore interface {
 type funcSymStore struct {
 	props map[uint64]PropertyDescriptor
 	order []*Symbol
+	// nonExtensible 承载函数对象 [[Extensible]] 槽位 (符号键新增判定)。
+	nonExtensible bool
+}
+
+// MarkNonExtensible 由 PreventExtensions 调用, 让符号键槽同步不可扩展。
+func (s *funcSymStore) MarkNonExtensible() { s.nonExtensible = true }
+
+// freezeSymbolProps 把符号键自有属性按 SetIntegrityLevel 置为非配置 / 冻结。
+func (s *funcSymStore) freezeSymbolProps(freeze bool) {
+	for id, d := range s.props {
+		d.Configurable = false
+		if freeze {
+			d.Writable = false
+		}
+		s.props[id] = d
+	}
 }
 
 // GetSymbolProperty 查自身 Symbol 键属性值 (不沿原型链)。
@@ -69,18 +91,34 @@ func (s *funcSymStore) GetSymbolPropertyDescriptor(sym *Symbol) (PropertyDescrip
 // (不可写静默失败)。与 *Object.SetSymbolProperty 语义一致 —— 访问器不在此处
 // 展开 setter (读取侧的 getter 由 getSymbolIndexedValue 展开)。
 func (s *funcSymStore) SetSymbolProperty(sym *Symbol, val Value) {
+	s.SetSymbolPropertyResult(sym, val)
+}
+
+// SetSymbolPropertyResult 返回 [[Set]] 是否成功 (严格模式据此抛 TypeError)。
+func (s *funcSymStore) SetSymbolPropertyResult(sym *Symbol, val Value) bool {
 	if s.props == nil {
 		s.props = make(map[uint64]PropertyDescriptor)
 	}
 	if d, exists := s.props[sym.ID]; exists {
-		if d.Writable {
-			d.Value = val
-			s.props[sym.ID] = d
+		if acc, isAcc := d.Value.(*Accessor); isAcc {
+			if acc.Setter != nil && IsCallable(acc.Setter) {
+				return true
+			}
+			return false
 		}
-		return
+		if !d.Writable {
+			return false
+		}
+		d.Value = val
+		s.props[sym.ID] = d
+		return true
+	}
+	if s.nonExtensible {
+		return false
 	}
 	s.order = append(s.order, sym)
 	s.props[sym.ID] = DataProperty(val)
+	return true
 }
 
 // DefineOwnSymbolProperty 以完整描述符定义自身 Symbol 键属性。

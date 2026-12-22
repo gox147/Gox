@@ -722,9 +722,14 @@ func (o *Object) GetSymbolProperty(sym *Symbol) (Value, bool) {
 // 这一点是内建 @@toStringTag (writable:false) 的语义要求，否则
 // `X.prototype[Symbol.toStringTag] = v` 会绕过不可写性。
 func (o *Object) SetSymbolProperty(sym *Symbol, val Value) {
+	o.SetSymbolPropertyResult(sym, val)
+}
+
+// SetSymbolPropertyResult 返回 [[Set]] 是否成功 (严格模式按 false 抛 TypeError)。
+func (o *Object) SetSymbolPropertyResult(sym *Symbol, val Value) bool {
 	// 模块命名空间 [[Set]] 恒 false: 符号键同样不改写。
 	if o.Namespace != nil {
-		return
+		return false
 	}
 	if o.SymbolProperties == nil {
 		o.SymbolProperties = make(map[uint64]PropertyDescriptor)
@@ -735,20 +740,23 @@ func (o *Object) SetSymbolProperty(sym *Symbol, val Value) {
 		if acc, isAcc := d.Value.(*Accessor); isAcc {
 			if acc.Setter != nil && IsCallable(acc.Setter) {
 				CallFunction(acc.Setter, o, val)
+				return true
 			}
-			return
+			return false
 		}
 		if d.Writable {
 			d.Value = val
 			o.SymbolProperties[sym.ID] = d
+			return true
 		}
-		return
+		return false
 	}
 	if !o.Extensible {
-		return
+		return false
 	}
 	o.SymbolKeyList = append(o.SymbolKeyList, sym)
 	o.SymbolProperties[sym.ID] = DataProperty(val)
+	return true
 }
 
 // SetBuiltinSymbolProperty 以 Symbol 键内建属性语义 (writable:false,

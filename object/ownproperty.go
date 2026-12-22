@@ -186,6 +186,18 @@ func (a *Array) OwnKeys() []string {
 		seen[k] = true
 		keys = append(keys, k)
 	}
+	// ExtraProps (数组上普通赋值/内建附加的非索引键) 也是真实自有属性,
+	// 此前 OwnKeys 漏掉 → Object.getOwnPropertyNames(arr) 看不到 arr.foo。
+	for _, k := range a.extraKeyOrder {
+		if seen[k] || a.ExtraProps == nil {
+			continue
+		}
+		if _, ok := a.ExtraProps[k]; !ok {
+			continue
+		}
+		seen[k] = true
+		keys = append(keys, k)
+	}
 	return keys
 }
 
@@ -212,6 +224,24 @@ func (a *Array) EnumerableOwnKeys() []string {
 		if d, ok := a.PropDescs[k]; ok && d.Enumerable {
 			keys = append(keys, k)
 		}
+	}
+	for _, k := range a.extraKeyOrder {
+		if k == "length" || IsArrayIndexKey(k) {
+			continue
+		}
+		if a.ExtraProps == nil {
+			continue
+		}
+		if _, ok := a.ExtraProps[k]; !ok {
+			continue
+		}
+		if d, ok := a.PropDescs[k]; ok {
+			if d.Enumerable {
+				keys = append(keys, k)
+			}
+			continue
+		}
+		keys = append(keys, k)
 	}
 	return keys
 }
@@ -329,13 +359,17 @@ func (a *Array) DefineOwn(name string, desc PropertyDescriptor) bool {
 	// 属性上成立)。顺序: 先按新描述符同步/解除映射, 再落普通描述符存储。
 	if cell := a.mappedCell(name); cell != nil {
 		_, isAcc := desc.Value.(*Accessor)
+		if !isAcc && desc.Value != nil {
+			// Desc.[[Value]] 存在 → Set(map, P, value) 同步形参绑定
+			// (规范 10.4.4.1 step 8.b.i), 必须在解除映射之前完成。
+			*cell = desc.Value
+		}
 		if isAcc || !desc.Writable {
 			// 先把当前形参值固化到属性存储, 再解除映射。
+			if !isAcc && desc.Value == nil {
+				desc.Value = *cell
+			}
 			a.UnmapParam(name)
-		} else if desc.Value != nil {
-			// Desc.[[Value]] 存在 → Set(map, P, value) 同步形参绑定
-			// (规范 10.4.4.1 step 8.b.i)。
-			*cell = desc.Value
 		}
 	}
 	if a.PropDescs == nil {
@@ -346,8 +380,11 @@ func (a *Array) DefineOwn(name string, desc PropertyDescriptor) bool {
 	}
 	a.PropDescs[name] = desc
 	if idx, err := Atoi(name); err == nil && idx >= 0 {
-		for len(a.Elements) <= idx {
-			a.Elements = append(a.Elements, UndefinedSingleton)
+		for len(a.Elements) < idx {
+			a.Elements = append(a.Elements, nil) // 空洞: 不是自有属性
+		}
+		if len(a.Elements) == idx {
+			a.Elements = append(a.Elements, nil)
 		}
 		if _, isAcc := desc.Value.(*Accessor); !isAcc {
 			if desc.Value == nil {
@@ -624,6 +661,15 @@ func (c *Closure) EnumerableOwnKeys() []string {
 	// f.custom = 1、class 静态字段) 可枚举。内置静态成员与 class 静态
 	// 方法/访问器由 NonEnumProps 标记排除 (见 SetBuiltinProperty)。
 	var keys []string
+	// 结构性键 (length/name/prototype) 默认不可枚举, 但 defineProperty
+	// 显式置 enumerable:true 后必须列入 (order-after-define-property-with-function);
+	// 结构性键创建早于后续属性, 排在前面。
+	var structKeys []string
+	for _, k := range []string{"length", "name", "prototype"} {
+		if d, ok := c.PropDescs[k]; ok && !d.Deleted && d.Enumerable {
+			structKeys = append(structKeys, k)
+		}
+	}
 	for k := range c.Props {
 		if isFunctionStructuralKey(k) {
 			continue
@@ -650,7 +696,7 @@ func (c *Closure) EnumerableOwnKeys() []string {
 		}
 		keys = append(keys, k)
 	}
-	return orderFuncKeys(keys, c.propKeyOrder)
+	return append(structKeys, orderFuncKeys(keys, c.propKeyOrder)...)
 }
 
 func (c *Closure) HasOwn(name string) bool {

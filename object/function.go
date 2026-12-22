@@ -188,6 +188,9 @@ type Closure struct {
 	// %AsyncFunction.prototype% / %AsyncGeneratorFunction.prototype%。
 	// 由 vm.createClosure 赋值；nil 时回退到全局 %Function.prototype%。
 	FuncPrototype Value
+	// NonExtensible 承载用户函数对象的 [[Extensible]] 槽位 (round71:
+	// Object.preventExtensions/seal/freeze 此前对闭包无效)。
+	NonExtensible bool
 }
 
 func (c *Closure) Type() ObjectType { return CLOSURE_OBJ }
@@ -347,6 +350,9 @@ func (c *Closure) SetPropertyResult(name string, val Value) bool {
 		return false
 	}
 	if name == "prototype" {
+		if !closureHasPrototypeOwn(c) && c.NonExtensible {
+			return false
+		}
 		c.Proto = val
 		return true
 	}
@@ -389,6 +395,9 @@ func (c *Closure) SetPropertyResult(name string, val Value) bool {
 	if c.Props == nil {
 		c.Props = make(map[string]Value)
 	}
+	if _, exists := c.Props[name]; !exists && c.NonExtensible {
+		return false
+	}
 	noteFuncKey(&c.propKeyOrder, name)
 	c.Props[name] = val
 	// 默认按"内建/结构性"语义记为不可枚举; 用户赋值与 class 静态字段由 VM
@@ -405,6 +414,102 @@ func (c *Closure) MarkEnumerable(name string) {
 	if c.NonEnumProps != nil {
 		delete(c.NonEnumProps, name)
 	}
+}
+
+// IsExtensible / PreventExtensions / freezeProperties 让 *Closure 满足
+// extensibility / ExtensibleObject 接口 (Object.preventExtensions/seal/freeze)。
+func (c *Closure) IsExtensible() bool { return !c.NonExtensible }
+func (c *Closure) PreventExtensions() {
+	c.NonExtensible = true
+	c.MarkNonExtensible()
+}
+
+func (c *Closure) freezeProperties(freeze bool) {
+	if c.PropDescs == nil {
+		c.PropDescs = make(map[string]PropertyDescriptor)
+	}
+	// 结构性自有属性 length / name / prototype 也要落成不可配置 (freeze 时
+	// 还不可写) 的描述符, 否则 isFrozen 仍会看到可配置的虚拟属性。
+	if d, ok := c.PropDescs["length"]; ok {
+		if !d.Deleted {
+			d.Configurable = false
+			if freeze {
+				d.Writable = false
+			}
+			c.PropDescs["length"] = d
+		}
+	} else {
+		n := 0
+		if c.Fn != nil {
+			n = c.Fn.Length
+		}
+		d := closureLengthDescriptor(n)
+		d.Configurable = false
+		d.Writable = false
+		c.PropDescs["length"] = d
+	}
+	if d, ok := c.PropDescs["name"]; ok {
+		if !d.Deleted {
+			d.Configurable = false
+			if freeze {
+				d.Writable = false
+			}
+			c.PropDescs["name"] = d
+		}
+	} else if d, ok := functionNameDescriptor(c); ok {
+		d.Configurable = false
+		d.Writable = false
+		c.PropDescs["name"] = d
+	}
+	if closureHasPrototypeOwn(c) {
+		if d, ok := c.PropDescs["prototype"]; ok {
+			if !d.Deleted {
+				d.Configurable = false
+				if freeze {
+					d.Writable = false
+				}
+				c.PropDescs["prototype"] = d
+			}
+		} else {
+			v, _ := c.GetProperty("prototype")
+			if v == nil {
+				v = UndefinedSingleton
+			}
+			c.PropDescs["prototype"] = PropertyDescriptor{
+				Value: v, Writable: !freeze, Enumerable: false, Configurable: false,
+			}
+		}
+	}
+	// 其余显式描述符: 统一非配置 / 冻结。
+	for k, d := range c.PropDescs {
+		if d.Deleted {
+			continue
+		}
+		d.Configurable = false
+		if freeze {
+			d.Writable = false
+		}
+		c.PropDescs[k] = d
+	}
+	// Props 里尚未物化为描述符的普通属性 (赋值 / class 静态成员) 逐个物化。
+	for k, v := range c.Props {
+		if isFunctionStructuralKey(k) {
+			continue
+		}
+		if _, exists := c.PropDescs[k]; exists {
+			continue
+		}
+		if acc, isAcc := v.(*Accessor); isAcc {
+			c.PropDescs[k] = PropertyDescriptor{
+				Value: acc, Writable: false, Enumerable: !c.NonEnumProps[k], Configurable: false,
+			}
+			continue
+		}
+		c.PropDescs[k] = PropertyDescriptor{
+			Value: v, Writable: !freeze, Enumerable: !c.NonEnumProps[k], Configurable: false,
+		}
+	}
+	c.freezeSymbolProps(freeze)
 }
 
 // BuiltinFunction 表示用 Go 实现的内建函数。
@@ -477,10 +582,14 @@ type BuiltinFunction struct {
 // IsExtensible / PreventExtensions / freezeProperties 让 *BuiltinFunction 满足
 // extensibility / ExtensibleObject 接口（Object.freeze/seal/isFrozen 路径）。
 func (b *BuiltinFunction) IsExtensible() bool { return !b.NonExtensible }
-func (b *BuiltinFunction) PreventExtensions() { b.NonExtensible = true }
+func (b *BuiltinFunction) PreventExtensions() {
+	b.NonExtensible = true
+	b.MarkNonExtensible()
+}
 
 func (b *BuiltinFunction) freezeProperties(freeze bool) {
 	b.Frozen = freeze
+	b.freezeSymbolProps(freeze)
 	if len(b.PropDescs) > 0 {
 		for k, d := range b.PropDescs {
 			if d.Deleted {
