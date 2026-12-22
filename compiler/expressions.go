@@ -2064,13 +2064,6 @@ func (c *Compiler) compileArrayLiteral(node *ast.ArrayLiteral) error {
 
 func (c *Compiler) compileObjectLiteral(node *ast.ObjectLiteral) error {
 	c.emitter.EmitNoOperand(bytecode.OP_NEW_OBJECT)
-	for _, sp := range node.Spread {
-		// 对象展开: {...src}
-		if err := c.compileExpression(sp); err != nil {
-			return err
-		} // [obj, src]
-		c.emitter.EmitNoOperand(bytecode.OP_OBJECT_SPREAD) // [obj]
-	}
 	// withThisHome 在「方法定义 / 访问器」的 home object 语境里编译函数值:
 	// 对象字面量方法的 [[HomeObject]] 是字面量产生的对象本身, 没有可加载
 	// 的名字, 只能运行期取 this (evalHome.ThisHome, 见 emitEvalMarks 与
@@ -2087,7 +2080,7 @@ func (c *Compiler) compileObjectLiteral(node *ast.ObjectLiteral) error {
 		}()
 		return fn()
 	}
-	for _, prop := range node.Properties {
+	compileProp := func(prop *ast.Property) error {
 		if prop.Computed {
 			// 计算属性: [expr]: value / [expr]() {} / get [expr]() / set [expr](v)
 			if prop.Kind == ast.PROP_GETTER || prop.Kind == ast.PROP_SETTER {
@@ -2138,7 +2131,7 @@ func (c *Compiler) compileObjectLiteral(node *ast.ObjectLiteral) error {
 				// 后续元素的属性串位 (对象字面量内含 get [sym]() 时前置对象
 				// 变空对象, Iterator/zip abrupt 测试的 badIterators 即此)。
 				c.emitter.EmitNoOperand(bytecode.OP_POP)
-				continue
+				return nil
 			}
 			// 计算键值/方法: [expr]: value / [expr]() {}
 			// [obj] → DUP → [obj, obj]
@@ -2253,6 +2246,40 @@ func (c *Compiler) compileObjectLiteral(node *ast.ObjectLiteral) error {
 			} else {
 				c.emitter.Emit(bytecode.OP_DEF_PROP, idx) // [obj]
 			}
+		}
+		return nil
+	}
+	emitSpread := func(sp ast.Expression) error {
+		// 对象展开: {...src}
+		if err := c.compileExpression(sp); err != nil {
+			return err
+		} // [obj, src]
+		c.emitter.EmitNoOperand(bytecode.OP_OBJECT_SPREAD) // [obj]
+		return nil
+	}
+	if len(node.Entries) > 0 {
+		for _, e := range node.Entries {
+			if e.Spread != nil {
+				if err := emitSpread(e.Spread); err != nil {
+					return err
+				}
+			} else if e.Property != nil {
+				if err := compileProp(e.Property); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	// 兼容未填 Entries 的旧构造 (如 JSX/测试直接建 AST): 先展开再属性。
+	for _, sp := range node.Spread {
+		if err := emitSpread(sp); err != nil {
+			return err
+		}
+	}
+	for _, prop := range node.Properties {
+		if err := compileProp(prop); err != nil {
+			return err
 		}
 	}
 	return nil

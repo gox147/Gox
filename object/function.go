@@ -233,11 +233,13 @@ func (c *Closure) GetProperty(name string) (Value, bool) {
 		}
 		return NewInt(0), true
 	case "prototype":
-		// 箭头函数、async 函数(非生成器)都没有 prototype 属性。
-		// 注意 async generator 的 wrapper 也是 IsAsync=true 但 IsGenerator=false，
-		// 它**有** prototype —— 需用 IsAsyncGenerator 把它排除。
-		if c.IsArrow || (c.Fn != nil && c.Fn.IsAsync && !c.Fn.IsGenerator && !c.Fn.IsAsyncGenerator) {
-			return UndefinedSingleton, true
+		// 箭头函数、async 函数(非生成器)、方法定义 (对象字面量简洁方法 /
+		// 访问器 / class 方法) 都没有 prototype 自有属性。GetProperty 的
+		// found 返回值同时驱动 HasProperty (`'prototype' in fn`)，返回
+		// true 会让 desc.get 等方法的 `in` 误判为真 (test262 getters-prop-desc
+		// 等)；与 closureHasPrototypeOwn 保持同一口径。
+		if !closureHasPrototypeOwn(c) {
+			return nil, false
 		}
 		if c.Proto != nil {
 			return c.Proto, true

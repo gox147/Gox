@@ -3618,12 +3618,15 @@ func (p *Parser) parseObjectLiteral() ast.Expression {
 		if p.curTokenIs(lexer.SPREAD_REST) {
 			// 对象展开 {...a}
 			p.nextToken()
-			obj.Spread = append(obj.Spread, p.parseExpression(LOWEST))
+			sp := p.parseExpression(LOWEST)
+			obj.Spread = append(obj.Spread, sp)
+			obj.Entries = append(obj.Entries, ast.ObjectLiteralEntry{Spread: sp})
 			lastWasSpread = true
 		} else {
 			prop := p.parseProperty()
 			if prop != nil {
 				obj.Properties = append(obj.Properties, prop)
+				obj.Entries = append(obj.Entries, ast.ObjectLiteralEntry{Property: prop})
 			}
 		}
 		if p.peekTokenIs(lexer.COMMA) {

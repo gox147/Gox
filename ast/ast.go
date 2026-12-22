@@ -1019,15 +1019,36 @@ type ObjectLiteral struct {
 	Token      lexer.Token // {
 	Properties []*Property
 	Spread     []Expression // 展开对象 ({ ...a, y: 2 } 中的 a)
+	// Entries 按源码顺序记录属性与展开项 (规范 CopyDataProperties 必须
+	// 按 interleaved 顺序求值; 旧实现把 Spread/Properties 分开存导致
+	// `{y:1, ...o}` 先展开后赋值, 覆盖顺序反了)。
+	Entries []ObjectLiteralEntry
 	// SpreadIsLast 表示唯一的展开项是否直接收尾 (后面紧跟 '}')。
 	// 字面量里 `{...a, b}` 合法, 但转成解构模式时 rest 必须最后 ⇒
 	// literalToPattern 靠它区分 `{a, ...r}` 与 `{...r, a}`。
 	SpreadIsLast bool
 }
 
+// ObjectLiteralEntry 是对象字面量里一个按源码顺序排列的成员:
+// Property 非 nil 为普通属性/方法/访问器, Spread 非 nil 为展开项。
+type ObjectLiteralEntry struct {
+	Property *Property
+	Spread   Expression
+}
+
 func (ol *ObjectLiteral) TokenLiteral() string { return ol.Token.Literal }
 func (ol *ObjectLiteral) String() string {
 	parts := make([]string, 0, len(ol.Properties)+len(ol.Spread))
+	if len(ol.Entries) > 0 {
+		for _, e := range ol.Entries {
+			if e.Spread != nil {
+				parts = append(parts, "..."+e.Spread.String())
+			} else if e.Property != nil {
+				parts = append(parts, e.Property.String())
+			}
+		}
+		return "{" + joinStrings(parts, ", ") + "}"
+	}
 	for _, sp := range ol.Spread {
 		parts = append(parts, "..."+sp.String())
 	}

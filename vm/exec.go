@@ -2594,47 +2594,19 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 			copy(rest, a.Elements[start:])
 			vm.stack.Push(object.NewArray(rest))
 		case bytecode.OP_OBJECT_SPREAD:
-			// 弹出源对象, 复制其可枚举自有属性到栈顶下方的对象 (CopyDataProperties)。
+			// 弹出源对象, 按 CopyDataProperties 复制其可枚举自有属性到栈顶
+			// 下方的对象 (对象字面量新建的普通对象): 按 [[OwnPropertyKeys]]
+			// 顺序 (含 Symbol 键 / Proxy trap 语义), 经 Get 取值, 以
+			// CreateDataProperty 写目标。
 			src := vm.stack.Pop()
 			dst := vm.stack.Peek()
 			to, ok := dst.(*object.Object)
 			if !ok {
 				continue
 			}
-			if so, ok := src.(*object.Object); ok {
-				if so.Namespace != nil {
-					// 命名空间 exotic: EnumerableOwnProperties 需先检查未初始化
-					// 绑定 (抛 ReferenceError) 再复制导出的可枚举绑定值。
-					names := so.EnumerableKeys()
-					if errV := so.NamespaceUninitError(names); errV != nil {
-						if !vm.handleThrow(errV) {
-							return &ThrowError{Value: errV}
-						}
-						continue
-					}
-					for _, k := range names {
-						v, _ := so.GetProperty(k)
-						to.SetProperty(k, v)
-					}
-				} else {
-					for _, k := range so.EnumerableKeys() {
-						if desc, exists := so.Properties[k]; exists {
-							to.SetProperty(k, desc.Value)
-						}
-					}
-				}
-			} else if arr, ok := src.(*object.Array); ok {
-				for i, v := range arr.Elements {
-					to.SetProperty(fmt.Sprintf("%d", i), v)
-				}
-			} else if store, ok := src.(object.OwnPropertyStore); ok {
-				// 函数类 (Closure/BuiltinFunction/BuiltinMethod) 等: 走统一接口。
-				for _, k := range store.EnumerableOwnKeys() {
-					if v, found := src.(interface {
-						GetProperty(string) (object.Value, bool)
-					}).GetProperty(k); found {
-						to.SetProperty(k, v)
-					}
+			if errV := stdlib.SpreadCopyDataProperties(to, src); errV != nil {
+				if !vm.handleThrow(errV) {
+					return &ThrowError{Value: errV}
 				}
 			}
 

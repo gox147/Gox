@@ -37,6 +37,7 @@ func (o *Object) DefineAccessor(name string, getter, setter Value) {
 		}
 	}
 	// 字面量访问器 (get x(){}) 默认 enumerable/configurable 均为 true。
+	o.appendKey(name)
 	o.Properties[name] = PropertyDescriptor{
 		Value:        NewAccessor(getter, setter),
 		Writable:     false,
@@ -121,6 +122,7 @@ func (o *Object) DefineBuiltinAccessor(name string, getter, setter Value) {
 			return
 		}
 	}
+	o.appendKey(name)
 	o.Properties[name] = PropertyDescriptor{
 		Value:        NewAccessor(getter, setter),
 		Writable:     false,
@@ -168,6 +170,7 @@ func (o *Object) DefineNonEnumerableAccessor(name string, getter, setter Value) 
 			return
 		}
 	}
+	o.appendKey(name)
 	o.Properties[name] = PropertyDescriptor{
 		Value:        NewAccessor(getter, setter),
 		Writable:     false,

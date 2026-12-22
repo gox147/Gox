@@ -206,7 +206,11 @@ func buildJSXCall(ltTok, nameTok lexer.Token, props []*ast.Property, children []
 		})
 	}
 
-	propsArg := ast.Expression(&ast.ObjectLiteral{Token: ltTok, Properties: props})
+	ol := &ast.ObjectLiteral{Token: ltTok, Properties: props}
+	for _, prop := range props {
+		ol.Entries = append(ol.Entries, ast.ObjectLiteralEntry{Property: prop})
+	}
+	propsArg := ast.Expression(ol)
 	args := append([]ast.Expression{propsArg}, children...)
 
 	if isComponent {
