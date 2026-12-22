@@ -205,6 +205,19 @@ type Parser struct {
 	// (class 解析在成员循环前压入, 退出时弹出) —— 供 constructor 的
 	// super() 合法性判定。
 	classHeritageStack []bool
+
+	// groupedExprs 记录来自括号表达式的 AST 节点指针。Gox 的 AST 不为
+	// 分组表达式建独立节点，而若干表达式早错需要区分「有无括号」
+	// (如 `??` 与 `&&`/`||` 混用、可选链 tagged template)，见
+	// expression_early_errors.go。
+	groupedExprs map[ast.Expression]bool
+
+	// pendingDuplicateProto 收集含重复 `__proto__` 定义的对象字面量。
+	// 与 coverInitPending 同理：对象字面量在 cover grammar 下可能是解构
+	// 赋值目标 (`({ __proto__: x, __proto__: y } = obj)` 合法，Annex B 的
+	// 重复 __proto__ 早错只作用于真正的对象字面量)，因此须等语句收尾时
+	// 确认未被 literalToPattern 消费才报错。
+	pendingDuplicateProto []*ast.ObjectLiteral
 }
 
 // SetNewTargetForbidden 强制本编译单元内禁止 new.target (供 eval/Function 编译桥)。
@@ -642,6 +655,21 @@ func (p *Parser) reportUnconsumedCoverInit() {
 		}
 	}
 	p.coverInitPending = p.coverInitPending[:0]
+	// 同理，未被解构赋值目标消费的重复 __proto__ 对象字面量才是早错。
+	for range p.pendingDuplicateProto {
+		p.addError("SyntaxError: duplicate '__proto__' property in object literal")
+	}
+	p.pendingDuplicateProto = p.pendingDuplicateProto[:0]
+}
+
+// clearDuplicateProto 把已被解构模式消费的对象字面量从待报错清单移除。
+func (p *Parser) clearDuplicateProto(obj *ast.ObjectLiteral) {
+	for i, e := range p.pendingDuplicateProto {
+		if e == obj {
+			p.pendingDuplicateProto = append(p.pendingDuplicateProto[:i], p.pendingDuplicateProto[i+1:]...)
+			return
+		}
+	}
 }
 
 // isBlockStart 判断当前 LBRACE 是否开始块语句 (而非对象字面量)。
@@ -809,6 +837,7 @@ func (p *Parser) checkTemplateToken(tok lexer.Token) {
 func (p *Parser) parseStatement() ast.Statement {
 	startLine, startCol := p.curToken().Line, p.curToken().Column
 	p.coverInitPending = p.coverInitPending[:0]
+	p.pendingDuplicateProto = p.pendingDuplicateProto[:0]
 	stmt := p.parseStatementBody()
 	// 语句收尾: 未被解构赋值目标消费的 CoverInitializedName 即早错
 	// (真正的对象字面量不得含 `{ x = 默认值 }`, 见 object/cover-initialized-name.js)。
@@ -2981,6 +3010,7 @@ func (p *Parser) parseStringOrTemplate() ast.Expression {
 // parseTaggedTemplate 处理 tagged template: tag`...`
 // 作为中缀解析函数注册: 表达式后紧跟模板开始 token (BACKTICK)。
 func (p *Parser) parseTaggedTemplate(tag ast.Expression) ast.Expression {
+	p.checkOptionalChainTaggedTemplate(tag)
 	tt := &ast.TaggedTemplateExpression{
 		Token: p.curToken(),
 		Tag:   tag,
@@ -3127,6 +3157,7 @@ func (p *Parser) parseGroupedOrArrow() ast.Expression {
 	if id, ok := expr.(*ast.Identifier); ok {
 		id.Parenthesized = true
 	}
+	p.markGrouped(expr)
 	return expr
 }
 
@@ -3646,6 +3677,9 @@ func (p *Parser) parseObjectLiteral() ast.Expression {
 	if !p.curTokenIs(lexer.RBRACE) {
 		return nil
 	}
+	if p.checkDuplicateProtoProperty(obj.Properties) {
+		p.pendingDuplicateProto = append(p.pendingDuplicateProto, obj)
+	}
 	return obj
 }
 
@@ -3675,6 +3709,12 @@ func (p *Parser) parseProperty() *ast.Property {
 	if p.curTokenIs(lexer.ASTERISK) {
 		isGenerator = true
 		p.nextToken()
+		// 对象字面量的 MethodDefinition 不得含私有名 (`{ * #m() {} }` 是早错,
+		// 即便嵌在 class 体内也不许 —— 见 private-name-early-error-gen*.js)。
+		if p.curTokenIs(lexer.PRIVATE_NAME) {
+			p.addError("SyntaxError: private names are not allowed in object literals")
+			return nil
+		}
 	}
 
 	// async 方法简写: async m() {} / async [expr]() {} / async async() {}
@@ -3750,6 +3790,7 @@ func (p *Parser) parseProperty() *ast.Property {
 		p.nextToken() // 到 {
 		fn.Body, fn.Strict = p.parseNonArrowFunctionBody(false, false)
 		p.checkUseStrictWithNonSimpleParams(fn.Parameters)
+		p.checkAccessorParameters(prop.Kind, fn.Parameters)
 		restoreSuper()
 		restore()
 		if fn.Strict {
@@ -3788,6 +3829,7 @@ func (p *Parser) parseProperty() *ast.Property {
 			p.addError("shorthand property must be identifier")
 			return nil
 		}
+		p.checkShorthandPropertyKey(prop.Computed, isGenerator || isAsync, id)
 		// shorthand 的键同时是 IdentifierReference: 严格模式/生成器/模块里
 		// yield 是保留字, `({ yield })` 在此为 SyntaxError
 		// (test262 object/identifier-shorthand-yield-invalid-strict-mode.js,
@@ -3850,6 +3892,7 @@ func (p *Parser) parseProperty() *ast.Property {
 		p.nextToken()
 		fn.Body, fn.Strict = p.parseNonArrowFunctionBody(isAsync, isGenerator)
 		p.checkUseStrictWithNonSimpleParams(fn.Parameters)
+		p.checkUniqueParamNames(fn.Parameters)
 		restoreSuper()
 		restore()
 		if fn.Strict {
@@ -3886,6 +3929,7 @@ func (p *Parser) parseBinaryExpression(left ast.Expression) ast.Expression {
 	}
 	precedence := getPrecedence(p.curToken().Literal)
 	if p.curTokenIs(lexer.EXPONENT) {
+		p.checkExponentiationUnaryBase(left)
 		precedence-- // 右结合
 	}
 	p.nextToken()
@@ -3897,9 +3941,12 @@ func (p *Parser) parseLogicalExpression(left ast.Expression) ast.Expression {
 	expr := &ast.LogicalExpression{
 		Token: p.curToken(), Left: left, Operator: p.curToken().Literal,
 	}
+	// 判断混用早错须在 p.nextToken() 之前做 —— addError 取 curToken 报位置。
+	p.checkCoalesceMix(expr.Operator, left)
 	precedence := getPrecedence(p.curToken().Literal)
 	p.nextToken()
 	expr.Right = p.parseExpression(precedence)
+	p.checkCoalesceMix(expr.Operator, expr.Right)
 	return expr
 }
 
@@ -3941,6 +3988,7 @@ func (p *Parser) parseAssignmentExpression(left ast.Expression) ast.Expression {
 	// 覆盖 `eval = 1`、`eval &&= 2`、`eval ??= 3` 等简单/复合/逻辑赋值。
 	if id, ok := left.(*ast.Identifier); ok {
 		p.checkStrictEvalArgumentsIdent(id, "an assignment target")
+		p.checkStrictReservedAssignment(id, "an assignment target")
 	}
 	// 赋值左值校验 (AssignmentTargetType): 解构模式与简单/成员目标合法,
 	// 其余 (如 `x - y = 1`、`1 = 2`) 解析期直接报错。
@@ -4039,6 +4087,7 @@ func (p *Parser) literalToPattern(expr ast.Expression) ast.Expression {
 		return pattern
 	case *ast.ObjectLiteral:
 		pattern := &ast.ObjectPattern{Token: lit.Token, Properties: []*ast.PatternProperty{}}
+		p.clearDuplicateProto(lit)
 		// 对象 rest (赋值模式): {...target} —— 必须唯一且最后; 赋值语境的
 		// rest 目标还允许成员表达式 ({...src.y} = x)。
 		if len(lit.Spread) > 0 {
