@@ -3377,6 +3377,55 @@ func ProxyEnumerableOwnKeys(v object.Value) []string {
 	return out
 }
 
+// ForInEnumerableKeys 按规范 sec-enumerate-object-properties 收集 for-in 的键:
+// 自有可枚举字符串键在前, 再沿 [[Prototype]] 链逐层收集; 被内层自有属性
+// (包括不可枚举属性) 遮蔽的键不再出现。此前 VM 的 OP_FOR_IN_INIT 只取接收者
+// 的自有可枚举键, 导致原型链上的可枚举属性完全不被 for-in 枚举
+// (Object/defineProperty 的 15.2.3.6-4-* inherited enumerable 族、
+// language/statements/for-in/order-property-on-prototype 等)。
+func ForInEnumerableKeys(val object.Value) []string {
+	if !object.IsObjectValue(val) {
+		return nil
+	}
+	shadowed := make(map[string]bool)
+	emitted := make(map[string]bool)
+	var keys []string
+	cur := val
+	for cur != nil && !isNullValue(cur) && !isUndefinedValue(cur) {
+		var all, enum []string
+		var next object.Value
+		if px, ok := cur.(*object.Proxy); ok {
+			if px.IsRevoked {
+				break
+			}
+			enum = ProxyEnumerableOwnKeys(cur)
+			all = enum
+			var errVal object.Value
+			next, errVal = targetProtoOf(cur)
+			if errVal != nil {
+				break
+			}
+		} else {
+			if store, ok := cur.(object.OwnPropertyStore); ok {
+				all = store.OwnKeys()
+				enum = store.EnumerableOwnKeys()
+			}
+			next = object.ProtoOf(cur)
+		}
+		for _, k := range enum {
+			if !shadowed[k] && !emitted[k] && !object.IsPrivateHiddenKey(k) {
+				emitted[k] = true
+				keys = append(keys, k)
+			}
+		}
+		for _, k := range all {
+			shadowed[k] = true
+		}
+		cur = next
+	}
+	return keys
+}
+
 // proxyGetOwnPropertyDescriptor 实现 Proxy [[GetOwnProperty]] (9.5.5):
 // trap 分发 + 规范不变式校验。错误以 *Error 值返回 (builtin throw 语义)。
 // GetMethod 语义: trap 为 undefined/null → 视同缺失, 转发 target;

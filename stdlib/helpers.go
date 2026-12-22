@@ -249,7 +249,10 @@ func toStr(v object.Value) string {
 
 // isFalsy 判断值是否为假值。
 func isFalsy(v object.Value) bool {
-	v = object.UnwrapPrimitive(v)
+	// 规范 ToBoolean: 所有对象 (含 Boolean/Number/String 包装对象) 恒为 true。
+	// 此前先 UnwrapPrimitive 会把 new Boolean(false) / new Number(0) /
+	// new String("") 拆包成 falsy 原始值, 令 ToPropertyDescriptor 的
+	// { enumerable: new Boolean(false) } 等 15.2.3.6-3-* 族误判为不可枚举。
 	return object.IsFalsy(v)
 }
 

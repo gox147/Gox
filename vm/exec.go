@@ -2937,48 +2937,19 @@ runLoop:
 		case bytecode.OP_FOR_IN_INIT:
 			// 弹出对象, 推入对象键迭代器
 			val := vm.stack.Pop()
-			switch v := val.(type) {
-			case *object.Object:
-				if v.Namespace != nil {
-					// for-in 的 EnumerateObjectProperties 对已导出未初始化绑定
-					// 须先抛 ReferenceError (enumerate-binding-uninit 族)。
-					if errV := v.NamespaceUninitError(v.EnumerableKeys()); errV != nil {
-						if !vm.handleThrow(errV) {
-							return &ThrowError{Value: errV}
-						}
-						continue
+			if v, ok := val.(*object.Object); ok && v.Namespace != nil {
+				// for-in 的 EnumerateObjectProperties 对已导出未初始化绑定
+				// 须先抛 ReferenceError (enumerate-binding-uninit 族)。
+				if errV := v.NamespaceUninitError(v.EnumerableKeys()); errV != nil {
+					if !vm.handleThrow(errV) {
+						return &ThrowError{Value: errV}
 					}
-				}
-				vm.stack.Push(runtime.NewObjectKeysIterator(v))
-			case *object.Array:
-				// for...in: 索引键 + defineProperty 定义的**可枚举**字符串
-				// 键 (EnumerableOwnKeys 的规范顺序: 整数索引升序在前)。
-				// exec 结果数组上的 "groups"/"indices" 走 DefineOwn 落
-				// PropDescs, propertyHelper 的 isEnumerable 用 for-in 探测,
-				// 漏枚举会让所有 verifyProperty(result, "groups", …) 假阴。
-				// ExtraProps (arr.foo = 1) 维持历史行为不枚举。
-				iter := runtime.NewObjectKeysIteratorWithKeys(v, v.EnumerableOwnKeys())
-				vm.stack.Push(iter)
-			default:
-				// Proxy: for-in 走 EnumerateObjectProperties 等价实现
-				// (ownKeys trap 收集 + gOPD 过滤 enumerable; propertyHelper
-				// 的 isEnumerable 用 for-in 探测, 漏枚举会让 Proxy
-				// gOPD 族的 verifyProperty 假阴)。
-				if _, isProxy := val.(*object.Proxy); isProxy {
-					if keys := stdlib.ProxyEnumerableOwnKeys(val); keys != nil {
-						vm.stack.Push(runtime.NewObjectKeysIteratorWithKeys(val, keys))
-						break
-					}
-				}
-				// 函数类 (Closure/BuiltinFunction/BuiltinMethod) 等实现
-				// OwnPropertyStore 的对象: 用自有可枚举键 (排除 name/length/
-				// prototype 与内置/class 静态方法)。其余值 (原始值等) 空迭代。
-				if store, ok := val.(object.OwnPropertyStore); ok {
-					vm.stack.Push(runtime.NewObjectKeysIteratorWithKeys(val, store.EnumerableOwnKeys()))
-				} else {
-					vm.stack.Push(runtime.NewObjectKeysIterator(object.NewObject()))
+					continue
 				}
 			}
+			// for-in 须沿原型链逐层枚举可枚举字符串键, 内层自有属性(含不可枚举)
+			// 遮蔽外层同名键; 此前只取自有键, 原型链上的可枚举属性全被漏掉。
+			vm.stack.Push(runtime.NewObjectKeysIteratorWithKeys(val, stdlib.ForInEnumerableKeys(val)))
 		case bytecode.OP_FOR_IN_NEXT:
 			// 读取栈顶迭代器, 取下一个键
 			iter := vm.stack.Peek()

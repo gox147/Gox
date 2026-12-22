@@ -935,6 +935,12 @@ func setupArrayProto() *object.Object {
 
 	// toSorted(compareFn): sorted() 的新副本
 	p.SetBuiltinProperty("toSorted", object.NewBuiltinMethod("toSorted", func(this object.Value, args ...object.Value) object.Value {
+		// 规范 sec-array.prototype.tosorted 第 1 步: 先校验 compareFn 可调用性,
+		// 再 ToObject(this) / LengthOfArrayLike。此前在 asArrayLike 里先读 length,
+		// length getter 抛异常时会掩盖 comparefn-not-a-function 期望的 TypeError。
+		if len(args) > 0 && !isUndefinedValue(args[0]) && !object.IsCallable(args[0]) {
+			return object.NewTypeError("%s is not a function", toStr(args[0]))
+		}
 		l, errVal := asArrayLike("toSorted", this)
 		if errVal != nil {
 			return errVal
@@ -2075,8 +2081,17 @@ func asArrayLike(method string, this object.Value) (*arrayLike, object.Value) {
 	// 值 (规范要求 obj === ToObject(this)), 且原型上的 length/索引读不到 ——
 	// test262 的 15.4.4.*/S15.4.4.* "applied to primitive" 族即因此整族失败。
 	this = toObjectValue(this)
+	// LengthOfArrayLike 的第一步 Get(O, "length") 可能触发 getter 抛异常;
+	// getter 经回调桥执行, 异常存于 callback error。此前未取回该异常,
+	// 导致 every/reduce/reduceRight/find/findLast/forEach/filter/map/some
+	// 的 return-abrupt-from-this-length 族把 Test262Error 吞掉 (或误转成
+	// TypeError)。规范要求 ReturnIfAbrupt 原样传播。
+	lv, ok := this.GetProperty("length")
+	if thrown := callbackThrown(); thrown != nil {
+		return nil, thrown
+	}
 	var n int64
-	if lv, ok := this.GetProperty("length"); ok && lv != nil {
+	if ok && lv != nil {
 		// ToLength(Symbol) 按规范抛 TypeError (LengthOfArrayLike 的 abrupt)
 		if _, isSym := lv.(*object.Symbol); isSym {
 			return nil, object.NewTypeError("Cannot convert a Symbol value to a number")
@@ -2085,6 +2100,10 @@ func asArrayLike(method string, this object.Value) (*arrayLike, object.Value) {
 			f, nerr := toNumberViaPrimitive(lv)
 			if nerr != nil {
 				return nil, nerr
+			}
+			// ToPrimitive 调用 valueOf/toString 也可能经回调桥抛异常。
+			if thrown := callbackThrown(); thrown != nil {
+				return nil, thrown
 			}
 			n = toLength(object.NewNumber(f))
 		} else {
