@@ -1,6 +1,9 @@
 package object
 
-import "strconv"
+import (
+	"sort"
+	"strconv"
+)
 
 // PrimitiveObject 是 new Boolean(..) / new Number(..) / new String(..)
 // 产生的原始值包装对象: 普通对象 + 内部槽 [[PrimitiveValue]]。
@@ -112,13 +115,38 @@ func (w *PrimitiveObject) OwnKeys() []string {
 		for i := 0; i < n; i++ {
 			keys = append(keys, strconv.Itoa(i))
 		}
-		// 用户显式 defineProperty("length") 的键去重 (虚拟 length 恒在后)。
+		// OrdinaryOwnPropertyKeys (10.1.11.1): 整数索引键升序在前 (含虚拟
+		// 字符索引与用户数字键), 其后非索引字符串键按创建时间序 ——
+		// StringCreate 先建 length 再建用户属性, 所以 "length" 位于整数索引
+		// 之后、用户非索引字符串键之前:
+		//   new String("") + a/b        → ["length","a","b"]
+		//   new String("abc") + str[5]  → ["0","1","2","5","length"]
+		seenNum := make(map[int]bool, n+1)
+		nums := make([]int, 0, n+1)
+		for i := 0; i < n; i++ {
+			seenNum[i] = true
+			nums = append(nums, i)
+		}
+		var props []string
 		for _, k := range w.Object.OwnKeys() {
+			if idx, err := strconv.Atoi(k); err == nil && idx >= 0 && strconv.Itoa(idx) == k {
+				if !seenNum[idx] {
+					seenNum[idx] = true
+					nums = append(nums, idx)
+				}
+				continue
+			}
 			if k != "length" {
-				keys = append(keys, k)
+				props = append(props, k)
 			}
 		}
+		sort.Ints(nums)
+		keys = keys[:0]
+		for _, idx := range nums {
+			keys = append(keys, strconv.Itoa(idx))
+		}
 		keys = append(keys, "length")
+		keys = append(keys, props...)
 		return keys
 	}
 	return w.Object.OwnKeys()

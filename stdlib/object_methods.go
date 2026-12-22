@@ -3493,9 +3493,10 @@ func describeProperty(desc object.PropertyDescriptor) object.Value {
 	// 必须是"普通对象" ([[Prototype]] = Object.prototype): test262 大量用例
 	// 在 gOPD 结果上调 hasOwnProperty/toString 等原型方法
 	// (NewObject 的 Proto 是 null, 会得到 "undefined is not a function")。
+	// 键顺序按规范 6.2.4.4 FromPropertyDescriptor:
+	//   数据描述符: value, writable, enumerable, configurable
+	//   访问器描述符: get, set, enumerable, configurable
 	result := object.NewPlainObject()
-	result.SetProperty("configurable", object.NewBoolean(desc.Configurable))
-	result.SetProperty("enumerable", object.NewBoolean(desc.Enumerable))
 	if acc, isAcc := desc.Value.(*object.Accessor); isAcc {
 		if acc.Getter != nil {
 			result.SetProperty("get", acc.Getter)
@@ -3507,10 +3508,14 @@ func describeProperty(desc object.PropertyDescriptor) object.Value {
 		} else {
 			result.SetProperty("set", object.UndefinedSingleton)
 		}
+		result.SetProperty("enumerable", object.NewBoolean(desc.Enumerable))
+		result.SetProperty("configurable", object.NewBoolean(desc.Configurable))
 		return result
 	}
 	result.SetProperty("value", desc.Value)
 	result.SetProperty("writable", object.NewBoolean(desc.Writable))
+	result.SetProperty("enumerable", object.NewBoolean(desc.Enumerable))
+	result.SetProperty("configurable", object.NewBoolean(desc.Configurable))
 	return result
 }
 

@@ -617,13 +617,23 @@ func (o *Object) DeleteSymbolProperty(sym *Symbol) bool {
 		return !IsToStringTagSymbol(sym)
 	}
 	if o.SymbolProperties == nil {
-		return false
-	}
-	if _, ok := o.SymbolProperties[sym.ID]; ok {
-		delete(o.SymbolProperties, sym.ID)
 		return true
 	}
-	return false
+	d, ok := o.SymbolProperties[sym.ID]
+	if !ok {
+		return true
+	}
+	if !d.Configurable {
+		return false
+	}
+	delete(o.SymbolProperties, sym.ID)
+	for i, s := range o.SymbolKeyList {
+		if s.ID == sym.ID {
+			o.SymbolKeyList = append(o.SymbolKeyList[:i], o.SymbolKeyList[i+1:]...)
+			break
+		}
+	}
+	return true
 }
 
 // NewObject 创建空对象的便捷函数。

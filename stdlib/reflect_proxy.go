@@ -1,6 +1,7 @@
 package stdlib
 
 import (
+	"math"
 	"strconv"
 
 	"github.com/14752222/Gox/object"
@@ -137,19 +138,19 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if len(args) < 2 {
 			return object.NewTypeError("Reflect.get: property key is required")
 		}
-		key := toPropKey(args[1])
-		// trap 收到规范化的 Property Key: 字符串键用 toPropKey 结果,
-		// Symbol 键原样传 (ToPropertyKey 不转换 Symbol)。
-		trapKey := object.Value(object.NewString(key))
-		if _, isSym := args[1].(*object.Symbol); isSym {
-			trapKey = args[1]
+		// 规范 26.1.6 step 2: ? ToPropertyKey(propertyKey) —— 对象键的
+		// @@toPrimitive/toString 抛出必须原样传播 (Symbol 保留为符号键)。
+		keyVal, errVal := toPropertyKeyValue(args[1])
+		if errVal != nil {
+			return errVal
 		}
+		key := reflectKeyString(keyVal)
 		var receiver object.Value = args[0]
 		if len(args) > 2 {
 			receiver = args[2]
 		}
 		// proxy: get trap 分发 (GetMethod 语义); 无 trap 时沿 target 转发
-		if res, handled, errVal := reflectProxyTrap(target, "get", trapKey, receiver); errVal != nil {
+		if res, handled, errVal := reflectProxyTrap(target, "get", keyVal, receiver); errVal != nil {
 			return errVal
 		} else if handled {
 			if res == nil {
@@ -166,7 +167,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		// 会按 "Symbol(Symbol.iterator)" 字符串查不到而返回 undefined ——
 		// proxy get trap 中 Reflect.get(target, propKey, receiver) 的常规写法
 		// 会因此把 Symbol 属性全部读丢 (Iterator/zipKeyed iterables-iteration 等)。
-		if sym, isSym := args[1].(*object.Symbol); isSym {
+		if sym, isSym := keyVal.(*object.Symbol); isSym {
 			desc, found := object.LookupSymbolPropertyDescriptorChain(target, sym)
 			if !found || desc.Value == nil {
 				return object.UndefinedSingleton
@@ -215,7 +216,12 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if len(args) < 2 {
 			return object.NewTypeError("Reflect.set: property key is required")
 		}
-		key := toPropKey(args[1])
+		// 规范 26.1.13 step 2: key = ? ToPropertyKey(propertyKey)
+		keyVal, errVal := toPropertyKeyValue(args[1])
+		if errVal != nil {
+			return errVal
+		}
+		key := reflectKeyString(keyVal)
 		// V 可省略 (缺省 undefined): Reflect.set(obj, key) 合法。
 		val := object.Value(object.UndefinedSingleton)
 		if len(args) > 2 {
@@ -226,7 +232,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			receiver = args[3]
 		}
 		// proxy: set trap 分发; trap 返回 falsy → Reflect.set 返回 false
-		if res, handled, errVal := reflectProxyTrap(target, "set", args[1], val, receiver); errVal != nil {
+		if res, handled, errVal := reflectProxyTrap(target, "set", keyVal, val, receiver); errVal != nil {
 			return errVal
 		} else if handled {
 			return object.NewBoolean(object.IsTruthyValue(res))
@@ -239,11 +245,16 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		// 也不写 receiver/prototype); 有效索引按 receiver 的类型创建/更新
 		// 自有属性。
 		if ta, ok := target.(*object.TypedArray); ok {
-			if sym, isSym := args[1].(*object.Symbol); isSym {
+			if sym, isSym := keyVal.(*object.Symbol); isSym {
 				if receiver == object.Value(ta) {
 					ta.SetSymbolProperty(sym, val)
 					return object.TrueSingleton
 				}
+				okSet, errVal := reflectSetDataOnReceiver(keyVal, val, receiver)
+				if errVal != nil {
+					return errVal
+				}
+				return object.NewBoolean(okSet)
 			} else if f, isCanonical := object.CanonicalNumericIndexString(key); isCanonical {
 				if receiver == object.Value(ta) {
 					okSet, errVal := ta.SetOwnE(key, val)
@@ -255,7 +266,14 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 				if !ta.IsValidIntegerIndex(f) {
 					return object.TrueSingleton
 				}
-				okSet, errVal := reflectSetDataOnReceiver(key, val, receiver)
+				okSet, errVal := reflectSetDataOnReceiver(keyVal, val, receiver)
+				if errVal != nil {
+					return errVal
+				}
+				return object.NewBoolean(okSet)
+			}
+			if receiver != object.Value(ta) {
+				okSet, errVal := reflectSetDataOnReceiver(keyVal, val, receiver)
 				if errVal != nil {
 					return errVal
 				}
@@ -267,22 +285,12 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			}
 			return object.NewBoolean(okSet)
 		}
-		// 不可写 / 不可扩展时必须返回 false，而不是无条件 true
-		if o, ok := target.(*object.Object); ok {
-			if o.Namespace != nil {
-				// 模块命名空间 [[Set]] 恒 false (只读视图)。
-				return object.FalseSingleton
-			}
-			if desc, exists := o.Properties[key]; exists {
-				if !desc.Writable {
-					return object.FalseSingleton
-				}
-			} else if !o.Extensible {
-				return object.FalseSingleton
-			}
+		// 普通对象/数组/函数类: 规范 9.1.9 OrdinarySet(O, P, V, Receiver)。
+		okSet, errVal2 := reflectOrdinarySet(target, keyVal, val, receiver)
+		if errVal2 != nil {
+			return errVal2
 		}
-		target.SetProperty(key, val)
-		return object.TrueSingleton
+		return object.NewBoolean(okSet)
 	}))
 
 	// Reflect.has(target, key) — 检查属性是否存在 (含原型链)
@@ -294,9 +302,13 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if len(args) < 2 {
 			return object.NewTypeError("Reflect.has: property key is required")
 		}
-		key := toPropKey(args[1])
+		keyVal, errVal := toPropertyKeyValue(args[1])
+		if errVal != nil {
+			return errVal
+		}
+		key := reflectKeyString(keyVal)
 		// proxy: has trap 分发
-		if res, handled, errVal := reflectProxyTrap(target, "has", args[1]); errVal != nil {
+		if res, handled, errVal := reflectProxyTrap(target, "has", keyVal); errVal != nil {
 			return errVal
 		} else if handled {
 			return object.NewBoolean(object.IsTruthyValue(res))
@@ -307,7 +319,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		// TypedArray: [[HasProperty]] —— 规范数值索引按 IsValidIntegerIndex
 		// 裁决 (越界/-0/非整数 → false), 其余键 Ordinary 自有 + 原型链。
 		if ta, ok := target.(*object.TypedArray); ok {
-			if sym, isSym := args[1].(*object.Symbol); isSym {
+			if sym, isSym := keyVal.(*object.Symbol); isSym {
 				_, found := ta.GetSymbolPropertyDescriptor(sym)
 				return object.NewBoolean(found)
 			}
@@ -316,10 +328,15 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		// 模块命名空间: 导出的字符串键恒 has (含未初始化绑定), 符号键只有
 		// @@toStringTag 存在; 不能走 GetProperty (会提前触发 ReferenceError)。
 		if o, ok := target.(*object.Object); ok && o.Namespace != nil {
-			if sym, isSym := args[1].(*object.Symbol); isSym {
+			if sym, isSym := keyVal.(*object.Symbol); isSym {
 				return object.NewBoolean(o.HasOwnSymbolProperty(sym))
 			}
 			_, found, _ := o.Namespace.NamespaceLookup(key)
+			return object.NewBoolean(found)
+		}
+		// Symbol 键: 沿原型链查符号属性 (含原型链上的内建符号成员)。
+		if sym, isSym := keyVal.(*object.Symbol); isSym {
+			_, found := object.LookupSymbolPropertyDescriptorChain(target, sym)
 			return object.NewBoolean(found)
 		}
 		_, found := target.GetProperty(key)
@@ -344,22 +361,26 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if len(args) < 2 {
 			return object.NewTypeError("Reflect.deleteProperty: property key is required")
 		}
-		key := toPropKey(args[1])
+		keyVal, errVal := toPropertyKeyValue(args[1])
+		if errVal != nil {
+			return errVal
+		}
+		key := reflectKeyString(keyVal)
 		// proxy: deleteProperty trap 分发
-		if res, handled, errVal := reflectProxyTrap(target, "deleteProperty", args[1]); errVal != nil {
+		if res, handled, errVal := reflectProxyTrap(target, "deleteProperty", keyVal); errVal != nil {
 			return errVal
 		} else if handled {
 			// [[Delete]] 不变量 (10.5.7 step 14-15): trap 报 true 但 target
 			// 自有属性不可配置 → TypeError。
 			if p, isP := target.(*object.Proxy); isP && object.IsTruthyValue(res) {
-				if sym, isSym := args[1].(*object.Symbol); isSym {
+				if sym, isSym := keyVal.(*object.Symbol); isSym {
 					if sp, ok2 := p.Target.(object.SymbolPropertyStore); ok2 {
 						if td, found := sp.GetSymbolPropertyDescriptor(sym); found && !td.Configurable {
 							return object.NewTypeError("proxy 'deleteProperty': target property is non-configurable")
 						}
 					}
 				} else if store, ok2 := p.Target.(object.OwnPropertyStore); ok2 {
-					if td, found := store.OwnDescriptor(toPropKey(args[1])); found && !td.Configurable {
+					if td, found := store.OwnDescriptor(key); found && !td.Configurable {
 						return object.NewTypeError("proxy 'deleteProperty': target property is non-configurable")
 					}
 				}
@@ -369,12 +390,27 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if p, ok := target.(*object.Proxy); ok {
 			target = p.Target
 		}
-		// 模块命名空间符号键: @@toStringTag 不可配置 → false; 其它符号键
-		// 不存在 → OrdinaryDelete 返回 true。
-		if sym, isSym := args[1].(*object.Symbol); isSym {
-			if o, ok := target.(*object.Object); ok && o.Namespace != nil {
+		// Symbol 键: 按 [[Delete]] 语义查自有描述符 (不存在 → true;
+		// 不可配置 → false; 可配置 → 删除符号槽)。
+		if sym, isSym := keyVal.(*object.Symbol); isSym {
+			if o, ok := target.(*object.Object); ok {
 				return object.NewBoolean(o.DeleteSymbolProperty(sym))
 			}
+			if dec, ok := target.(interface {
+				DeleteSymbolProperty(*object.Symbol) bool
+			}); ok {
+				// 类型化数组符号键恒可配置 (规范 10.7.8.6)。
+				if sp, ok2 := target.(object.SymbolPropertyStore); ok2 {
+					if d, found := sp.GetSymbolPropertyDescriptor(sym); found && !d.Configurable {
+						return object.FalseSingleton
+					}
+				}
+				return object.NewBoolean(dec.DeleteSymbolProperty(sym))
+			}
+			if _, ok := target.(object.SymbolPropertyStore); ok {
+				return object.TrueSingleton
+			}
+			return object.TrueSingleton
 		}
 		// 走 DeleteProperty 而不是直接 delete map: 后者会漏掉
 		// Object.InsertOrder 的清理，导致键重新加入后顺序错乱。
@@ -388,12 +424,6 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			}
 			return object.TrueSingleton
 		case *object.TypedArray:
-			// [[Delete]] (10.7.8.6): 规范数值索引按 IsValidIntegerIndex 裁决
-			// (范围内元素恒 false), 其余键 OrdinaryDelete。
-			if sym, isSym := args[1].(*object.Symbol); isSym {
-				t.DeleteSymbolProperty(sym)
-				return object.TrueSingleton
-			}
 			return object.NewBoolean(t.DeleteOwn(key))
 		}
 		return object.TrueSingleton
@@ -472,10 +502,11 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 
 	// Reflect.ownKeys(target) — 返回自有属性键数组
 	reflectObj.SetBuiltinProperty("ownKeys", object.NewBuiltin("ownKeys", func(args ...object.Value) object.Value {
-		if len(args) < 1 {
-			return object.NewArray(nil)
+		// 规范 26.1.11 step 1: Type(target) 非 Object → TypeError。
+		target, errVal := reflectTargetArg(args, "Reflect.ownKeys")
+		if errVal != nil {
+			return errVal
 		}
-		target := args[0]
 		// proxy: ownKeys trap 分发; 结果 CreateListFromArrayLike
 		if res, handled, errVal := reflectProxyTrap(target, "ownKeys"); errVal != nil {
 			return errVal
@@ -494,22 +525,13 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			for _, k := range t.Keys() {
 				keys = append(keys, object.NewString(k))
 			}
-		case *object.Array:
-			for i := range t.Elements {
-				keys = append(keys, object.NewString(strconv.Itoa(i)))
-			}
-			keys = append(keys, object.NewString("length"))
 		default:
-			// 统一自有属性接口: 函数类 (length/name/prototype + 静态成员) 与
-			// 全局对象等也按 OrdinaryOwnPropertyKeys 返回自有字符串键。此前
-			// default 直接返回空数组 —— Reflect.ownKeys(fn) 恒为 []。无
-			// OwnPropertyStore 的类型 (原始值 / Map / Set 等) 维持历史行为。
-			store, ok := target.(object.OwnPropertyStore)
-			if !ok {
-				return object.NewArray(nil)
-			}
-			for _, k := range store.OwnKeys() {
-				keys = append(keys, object.NewString(k))
+			// 统一自有属性接口: 数组 (跳过洞、索引升序 + length + 额外键)、
+			// 原始值包装 (String 索引/length)、函数类与全局对象。
+			if store, ok := target.(object.OwnPropertyStore); ok {
+				for _, k := range store.OwnKeys() {
+					keys = append(keys, object.NewString(k))
+				}
 			}
 		}
 		// Symbol 键按插入顺序附在字符串键之后 (OrdinaryOwnPropertyKeys 末段)。
@@ -523,10 +545,11 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 
 	// Reflect.isExtensible(target) — 检查是否可扩展
 	reflectObj.SetBuiltinProperty("isExtensible", object.NewBuiltin("isExtensible", func(args ...object.Value) object.Value {
-		if len(args) < 1 {
-			return object.NewBoolean(false)
+		// 规范 26.1.10 step 1: Type(target) 非 Object → TypeError。
+		target, errVal := reflectTargetArg(args, "Reflect.isExtensible")
+		if errVal != nil {
+			return errVal
 		}
-		target := args[0]
 		// proxy: isExtensible trap 分发
 		if res, handled, errVal := reflectProxyTrap(target, "isExtensible"); errVal != nil {
 			return errVal
@@ -536,29 +559,35 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if p, ok := target.(*object.Proxy); ok {
 			target = p.Target
 		}
-		if o, ok := target.(*object.Object); ok {
-			return object.NewBoolean(o.Extensible)
-		}
-		return object.TrueSingleton
+		return object.NewBoolean(object.IsExtensible(target))
 	}))
 
 	// Reflect.apply(fn, thisArg, argsArray) — 以 thisArg 调用 fn
 	reflApply := object.NewBuiltin("apply", func(args ...object.Value) object.Value {
-		if len(args) < 1 {
-			return object.UndefinedSingleton
+		// 规范 26.1.1 step 1: IsCallable(target) 为假 → TypeError。
+		if len(args) < 1 || !object.IsCallable(args[0]) {
+			return throwFromCtor(object.NewTypeError("Reflect.apply: target is not callable"))
 		}
 		fn := args[0]
 		var thisArg object.Value = object.UndefinedSingleton
 		if len(args) > 1 {
 			thisArg = args[1]
 		}
-		var callArgs []object.Value
+		var argsListArg object.Value = object.UndefinedSingleton
 		if len(args) > 2 {
-			if arr, ok := args[2].(*object.Array); ok {
-				callArgs = arr.Elements
-			}
+			argsListArg = args[2]
 		}
-		return object.CallFunction(fn, thisArg, callArgs...)
+		// 规范 step 3: CreateListFromArrayLike(argumentsList) —— 类数组对象
+		// (函数/包装对象/带 length getter 的对象) 也要逐索引读取。
+		callArgs, errVal := createListFromArrayLike(argsListArg)
+		if errVal != nil {
+			return throwFromCtor(errVal)
+		}
+		res := object.CallFunction(fn, thisArg, callArgs...)
+		if thrown := callbackThrown(); thrown != nil {
+			return throwFromCtor(thrown)
+		}
+		return res
 	})
 	// 目标可合法返回 Error 对象 (如 Reflect.apply(Error, undefined, ['x']))
 	reflApply.ReturnIsValue = true
@@ -573,14 +602,8 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			return throwFromCtor(object.NewTypeError("Reflect.construct: target is not a constructor"))
 		}
 		fn := args[0]
-
-		var ctorArgs []object.Value
-		if len(args) > 1 {
-			if arr, ok := args[1].(*object.Array); ok {
-				ctorArgs = append([]object.Value(nil), arr.Elements...)
-			}
-		}
-		// newTarget 省略时等于 target
+		// newTarget 省略时等于 target (规范 26.1.2 step 2-3: IsConstructor 校验在
+		// CreateListFromArrayLike 之前)。
 		newTarget := fn
 		if len(args) > 2 && args[2] != nil && !isUndefinedValue(args[2]) {
 			// 规范 sec-reflect.construct 第 3 步: newTarget 必须实现
@@ -591,6 +614,15 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 				return throwFromCtor(object.NewTypeError("Reflect.construct: newTarget is not a constructor"))
 			}
 			newTarget = args[2]
+		}
+		var argsListArg object.Value = object.UndefinedSingleton
+		if len(args) > 1 {
+			argsListArg = args[1]
+		}
+		// 规范 step 4: CreateListFromArrayLike(argumentsList)。
+		ctorArgs, errVal := createListFromArrayLike(argsListArg)
+		if errVal != nil {
+			return throwFromCtor(errVal)
 		}
 		// 规范 sec-reflect.construct 步骤 2: IsConstructor(newTarget) 为假抛
 		// TypeError。isConstructor harness 正是靠这一步判定原型方法 (无
@@ -704,12 +736,28 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if errVal != nil {
 			return errVal
 		}
-		if len(args) < 3 {
-			return object.NewTypeError("Reflect.defineProperty: property key and descriptor are required")
+		if len(args) < 2 {
+			return object.NewTypeError("Reflect.defineProperty: property key is required")
 		}
-		desc := args[2]
-		// proxy: defineProperty trap 分发; trap 返回 falsy → false
-		if res, handled, errVal := reflectProxyTrap(target, "defineProperty", args[1], desc); errVal != nil {
+		// 规范 26.1.3 step 2: key = ? ToPropertyKey(propertyKey) 先于描述符
+		// 解析 (return-abrupt-from-property-key: 对象键 toString 抛
+		// Test262Error 须原样传播, 不能被缺参 TypeError 抢先)。
+		keyVal, errVal := toPropertyKeyValue(args[1])
+		if errVal != nil {
+			return errVal
+		}
+		key := reflectKeyString(keyVal)
+		var descVal object.Value = object.UndefinedSingleton
+		if len(args) > 2 {
+			descVal = args[2]
+		}
+		parsed, descErr := toPropertyDescriptor(descVal)
+		if descErr != nil {
+			return descErr
+		}
+		// proxy: defineProperty trap 分发 (trap 收到规范化键与原始描述符对象);
+		// trap 返回 falsy → false
+		if res, handled, errVal := reflectProxyTrap(target, "defineProperty", keyVal, descVal); errVal != nil {
 			return errVal
 		} else if handled {
 			return object.NewBoolean(object.IsTruthyValue(res))
@@ -718,34 +766,11 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			// 无 trap: 解包 target 继续走普通定义路径
 			target = p.Target
 		}
-		if store, ok := target.(object.OwnPropertyStore); ok {
-			key := toPropKey(args[1])
-			parsed, errVal2 := toPropertyDescriptor(args[2])
-			if errVal2 != nil {
-				return errVal2
-			}
-			// TypedArray 规范数值索引键: exotic [[DefineOwnProperty]], 失败
-			// 按 Reflect.defineProperty 规范返回 false。
-			if ta, isTA := target.(*object.TypedArray); isTA {
-				if f, isCanonical := object.CanonicalNumericIndexString(key); isCanonical {
-					okSet, errV := ta.DefineOwnIndexedE(f, taDescFromParsed(parsed))
-					if errV != nil {
-						return errV
-					}
-					return object.NewBoolean(okSet)
-				}
-			}
+		// Symbol 键: 按符号槽的 [[DefineOwnProperty]] 落位 (含校验, 失败 → false)。
+		if sym, isSym := keyVal.(*object.Symbol); isSym {
+			// 模块命名空间符号键: 走 NamespaceDefineOwnSymbol。
 			if o, isObj := target.(*object.Object); isObj && o.Namespace != nil {
-				if sym, isSym := args[1].(*object.Symbol); isSym {
-					okDef, errV := o.NamespaceDefineOwnSymbol(sym, parsed.hasValue, parsed.desc.Value,
-						parsed.hasWritable, parsed.desc.Writable, parsed.hasEnumerable, parsed.desc.Enumerable,
-						parsed.hasConfigurable, parsed.desc.Configurable, parsed.isAccessor())
-					if errV != nil {
-						return errV
-					}
-					return object.NewBoolean(okDef)
-				}
-				okDef, errV := o.NamespaceDefineOwnString(key, parsed.hasValue, parsed.desc.Value,
+				okDef, errV := o.NamespaceDefineOwnSymbol(sym, parsed.hasValue, parsed.desc.Value,
 					parsed.hasWritable, parsed.desc.Writable, parsed.hasEnumerable, parsed.desc.Enumerable,
 					parsed.hasConfigurable, parsed.desc.Configurable, parsed.isAccessor())
 				if errV != nil {
@@ -753,10 +778,52 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 				}
 				return object.NewBoolean(okDef)
 			}
-			store.DefineOwn(key, parsedToDesc(parsed))
+			sp, ok := target.(object.SymbolPropertyStore)
+			if !ok {
+				return object.FalseSingleton
+			}
+			return object.NewBoolean(reflectDefineOwnSymbol(sp, sym, parsed, target))
+		}
+		store, ok := target.(object.OwnPropertyStore)
+		if !ok {
+			return object.FalseSingleton
+		}
+		if o, isObj := target.(*object.Object); isObj && o.Namespace != nil {
+			okDef, errV := o.NamespaceDefineOwnString(key, parsed.hasValue, parsed.desc.Value,
+				parsed.hasWritable, parsed.desc.Writable, parsed.hasEnumerable, parsed.desc.Enumerable,
+				parsed.hasConfigurable, parsed.desc.Configurable, parsed.isAccessor())
+			if errV != nil {
+				return errV
+			}
+			return object.NewBoolean(okDef)
+		}
+		// TypedArray 规范数值索引键: exotic [[DefineOwnProperty]], 失败按
+		// Reflect.defineProperty 规范返回 false。
+		if ta, isTA := target.(*object.TypedArray); isTA {
+			if f, isCanonical := object.CanonicalNumericIndexString(key); isCanonical {
+				okSet, errV := ta.DefineOwnIndexedE(f, taDescFromParsed(parsed))
+				if errV != nil {
+					return errV
+				}
+				return object.NewBoolean(okSet)
+			}
+		}
+		// Array "length": ArraySetLength (规范 10.4.2.1), 非法值抛 RangeError,
+		// 不可配置/不可扩展等兼容性拒绝按 [[DefineOwnProperty]] 返回 false。
+		if arr, isArr := target.(*object.Array); isArr && key == "length" {
+			if errV := defineArrayLengthDesc(arr, descVal); errV != nil {
+				if e, isErr := errV.(*object.Error); isErr && e.Name == "RangeError" {
+					return errV
+				}
+				return object.FalseSingleton
+			}
 			return object.TrueSingleton
 		}
-		return object.FalseSingleton
+		final, valErr := validateAndApplyDesc(target, store, key, parsed)
+		if valErr != nil {
+			return object.FalseSingleton
+		}
+		return object.NewBoolean(store.DefineOwn(key, final))
 	}))
 
 	// Reflect.getOwnPropertyDescriptor(target, key) — 自有属性描述符。
@@ -770,10 +837,15 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if len(args) < 2 {
 			return object.NewTypeError("Reflect.getOwnPropertyDescriptor: property key is required")
 		}
-		if pxy, ok := target.(*object.Proxy); ok {
-			return proxyGetOwnPropertyDescriptor(pxy, args[1])
+		// 规范 26.1.7 step 2: key = ? ToPropertyKey(propertyKey)。
+		keyVal, errVal := toPropertyKeyValue(args[1])
+		if errVal != nil {
+			return errVal
 		}
-		if sym, isSym := args[1].(*object.Symbol); isSym {
+		if pxy, ok := target.(*object.Proxy); ok {
+			return proxyGetOwnPropertyDescriptor(pxy, keyVal)
+		}
+		if sym, isSym := keyVal.(*object.Symbol); isSym {
 			if sp, ok := target.(object.SymbolPropertyStore); ok {
 				if d, exists := sp.GetSymbolPropertyDescriptor(sym); exists {
 					return describeProperty(d)
@@ -782,7 +854,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			return object.UndefinedSingleton
 		}
 		if store, ok := target.(object.OwnPropertyStore); ok {
-			key := toPropKey(args[1])
+			key := reflectKeyString(keyVal)
 			if d, exists := store.OwnDescriptor(key); exists {
 				if e, isErr := d.Value.(*object.Error); isErr && e.ForceThrow {
 					return e
@@ -808,11 +880,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if p, ok := target.(*object.Proxy); ok {
 			target = p.Target
 		}
-		if o, ok := target.(*object.Object); ok {
-			o.Extensible = false
-			return object.TrueSingleton
-		}
-		return object.FalseSingleton
+		return object.NewBoolean(object.PreventExtensions(target))
 	}))
 
 	env.Declare("Reflect", reflectObj, false)
@@ -827,15 +895,60 @@ func reflectTargetArg(args []object.Value, api string) (object.Value, object.Val
 	return args[0], nil
 }
 
+// reflectKeyString 把规范化后的 Property Key (*String / *Symbol) 转成字符串
+// 形态的存储键 (Symbol 只用于不区分符号槽的兜底路径)。
+func reflectKeyString(key object.Value) string {
+	switch k := key.(type) {
+	case *object.String:
+		return k.Value
+	case *object.Symbol:
+		return k.Inspect()
+	}
+	if key == nil {
+		return "undefined"
+	}
+	return object.ToString(key)
+}
+
 // reflectSetDataOnReceiver 实现 OrdinarySet 在目标自有数据描述符可写后
 // 对 receiver 的落盘: receiver 已有自有属性则按现有描述符改值 (访问器/
 // 不可写 → false), 没有则要求 receiver 可扩展并 CreateDataProperty。
 // TypedArray receiver 走 Integer-Indexed exotic 的索引有效性/元素写入
-// (转换异常经第二个返回值传播)。
-func reflectSetDataOnReceiver(key string, val, receiver object.Value) (bool, object.Value) {
+// (转换异常经第二个返回值传播)。key 为 ToPropertyKey 结果 (*String/*Symbol)。
+func reflectSetDataOnReceiver(keyVal object.Value, val, receiver object.Value) (bool, object.Value) {
 	if !object.IsObjectLike(receiver) {
 		return false, nil
 	}
+	// receiver 是 Proxy: 规范 10.1.9.2 step 5 要求经 receiver.[[GetOwnProperty]]
+	// 与 receiver.[[DefineOwnProperty]] 落地 (不是 [[Set]], 不能触发 set trap
+	// 递归)。Proxy 不实现 OwnPropertyStore, 必须走 gOPD/defineProperty trap。
+	if rp, isProxy := receiver.(*object.Proxy); isProxy {
+		return reflectProxyReceiverSet(rp, keyVal, val)
+	}
+	if sym, isSym := keyVal.(*object.Symbol); isSym {
+		sp, ok := receiver.(object.SymbolPropertyStore)
+		if !ok {
+			return false, nil
+		}
+		if desc, exists := sp.GetSymbolPropertyDescriptor(sym); exists {
+			if _, isAcc := desc.Value.(*object.Accessor); isAcc {
+				return false, nil
+			}
+			if !desc.Writable {
+				return false, nil
+			}
+			nd := desc
+			nd.Value = val
+			sp.DefineOwnSymbolProperty(sym, nd)
+			return true, nil
+		}
+		if !object.IsExtensible(receiver) {
+			return false, nil
+		}
+		sp.DefineOwnSymbolProperty(sym, object.DataProperty(val))
+		return true, nil
+	}
+	key := reflectKeyString(keyVal)
 	if rta, ok := receiver.(*object.TypedArray); ok {
 		f, isCanonical := object.CanonicalNumericIndexString(key)
 		if !isCanonical {
@@ -870,15 +983,299 @@ func reflectSetDataOnReceiver(key string, val, receiver object.Value) (bool, obj
 	return store.DefineOwn(key, object.DataProperty(val)), nil
 }
 
-// toPropKey 将属性键值转为字符串。
-func toPropKey(v object.Value) string {
-	switch k := v.(type) {
-	case *object.String:
-		return k.Value
-	case *object.Number:
-		return k.Inspect()
-	case *object.Symbol:
-		return k.Inspect()
+// reflectProxyReceiverSet 处理 OrdinarySet 中 receiver 为 Proxy 的落地:
+// 按规范 10.1.9.2 step 5 先做 receiver.[[GetOwnProperty]] (拒绝访问器或
+// 不可写), 再以完整数据描述符调用 receiver.[[DefineOwnProperty]]。
+// trap 缺失时转发到最内层 target 的普通属性槽 (嵌套 proxy 不重复查 trap)。
+func reflectProxyReceiverSet(rp *object.Proxy, keyVal object.Value, val object.Value) (bool, object.Value) {
+	// 1. receiver.[[GetOwnProperty]]
+	found := false
+	res, handled, errv := proxyTrapDispatch(rp, "getOwnPropertyDescriptor", keyVal)
+	if errv != nil {
+		return false, errv
 	}
-	return v.Inspect()
+	if handled {
+		if res != nil && res != object.UndefinedSingleton {
+			parsed, perr := toPropertyDescriptor(res)
+			if perr != nil {
+				return false, perr
+			}
+			if parsed.isAccessor() {
+				return false, nil
+			}
+			if !parsed.hasWritable || !parsed.desc.Writable {
+				return false, nil
+			}
+			found = true
+		}
+	} else {
+		base := innermostTargetOf(rp)
+		if sym, isSym := keyVal.(*object.Symbol); isSym {
+			if sp, ok := base.(object.SymbolPropertyStore); ok {
+				if d, exists := sp.GetSymbolPropertyDescriptor(sym); exists {
+					if _, isAcc := d.Value.(*object.Accessor); isAcc {
+						return false, nil
+					}
+					if !d.Writable {
+						return false, nil
+					}
+					found = true
+				}
+			}
+		} else if store, ok := base.(object.OwnPropertyStore); ok {
+			if d, exists := store.OwnDescriptor(reflectKeyString(keyVal)); exists {
+				if _, isAcc := d.Value.(*object.Accessor); isAcc {
+					return false, nil
+				}
+				if !d.Writable {
+					return false, nil
+				}
+				found = true
+			}
+		}
+	}
+	if !found && !object.IsExtensible(innermostTargetOf(rp)) {
+		return false, nil
+	}
+	// 2. receiver.[[DefineOwnProperty]](P, {value, writable:true,
+	//    enumerable:true, configurable:true}) —— 规范 OrdinarySet step 5.f。
+	descObj := object.NewObject()
+	descObj.SetProperty("value", val)
+	descObj.SetProperty("writable", object.TrueSingleton)
+	descObj.SetProperty("enumerable", object.TrueSingleton)
+	descObj.SetProperty("configurable", object.TrueSingleton)
+	dres, dhandled, derr := proxyTrapDispatch(rp, "defineProperty", keyVal, descObj)
+	if derr != nil {
+		return false, derr
+	}
+	if dhandled {
+		return object.IsTruthyValue(dres), nil
+	}
+	base := innermostTargetOf(rp)
+	if sym, isSym := keyVal.(*object.Symbol); isSym {
+		if sp, ok := base.(object.SymbolPropertyStore); ok {
+			sp.DefineOwnSymbolProperty(sym, object.DataProperty(val))
+			return true, nil
+		}
+		return false, nil
+	}
+	if store, ok := base.(object.OwnPropertyStore); ok {
+		return store.DefineOwn(reflectKeyString(keyVal), object.DataProperty(val)), nil
+	}
+	return false, nil
+}
+
+// reflectOrdinarySet 实现规范 9.1.9 OrdinarySet(O, P, V, Receiver):
+// 沿 target 原型链找自有描述符, 访问器调用 setter(this=receiver), 数据
+// 描述符检查 writable 后把值落到 receiver 的自有属性 (而非 target)。
+func reflectOrdinarySet(target object.Value, keyVal object.Value, val, receiver object.Value) (bool, object.Value) {
+	// 模块命名空间 [[Set]] 恒 false (只读视图)。
+	if o, ok := target.(*object.Object); ok && o.Namespace != nil {
+		return false, nil
+	}
+	cur := target
+	for depth := 0; cur != nil && depth < 64; depth++ {
+		d, found := reflectOwnDesc(cur, keyVal)
+		if !found {
+			parent := object.ProtoOf(cur)
+			if parent == nil || isNullValue(parent) || isUndefinedValue(parent) {
+				// 规范 step 4.d: 缺省数据描述符 {writable:true, enumerable:true, configurable:true}
+				d = object.PropertyDescriptor{
+					Value:        object.UndefinedSingleton,
+					Writable:     true,
+					Enumerable:   true,
+					Configurable: true,
+				}
+				found = true
+			} else {
+				cur = parent
+				continue
+			}
+		}
+		if acc, isAcc := d.Value.(*object.Accessor); isAcc {
+			if acc.Setter == nil || !object.IsCallable(acc.Setter) {
+				return false, nil
+			}
+			object.CallFunction(acc.Setter, receiver, val)
+			if thrown := callbackThrown(); thrown != nil {
+				return false, thrown
+			}
+			return true, nil
+		}
+		// 数据描述符 step 5
+		if !d.Writable {
+			return false, nil
+		}
+		if !object.IsObjectLike(receiver) {
+			return false, nil
+		}
+		rd, rexists := reflectOwnDesc(receiver, keyVal)
+		if rexists {
+			if _, isAcc := rd.Value.(*object.Accessor); isAcc {
+				return false, nil
+			}
+			if !rd.Writable {
+				return false, nil
+			}
+		} else if !object.IsExtensible(receiver) {
+			return false, nil
+		}
+		return reflectSetDataOnReceiver(keyVal, val, receiver)
+	}
+	return false, nil
+}
+
+// reflectOwnDesc 查值自身 (不沿原型链) 的 Property Key 描述符。
+func reflectOwnDesc(v object.Value, keyVal object.Value) (object.PropertyDescriptor, bool) {
+	if sym, isSym := keyVal.(*object.Symbol); isSym {
+		if sp, ok := v.(object.SymbolPropertyStore); ok {
+			return sp.GetSymbolPropertyDescriptor(sym)
+		}
+		return object.PropertyDescriptor{}, false
+	}
+	name := reflectKeyString(keyVal)
+	if store, ok := v.(object.OwnPropertyStore); ok {
+		return store.OwnDescriptor(name)
+	}
+	if v != nil {
+		if val, found := v.GetProperty(name); found {
+			return object.DataProperty(val), true
+		}
+	}
+	return object.PropertyDescriptor{}, false
+}
+
+// reflectDefineOwnSymbol 按 ValidateAndApplyPropertyDescriptor 语义在符号槽
+// 上定义属性, 失败 (不可扩展/不可配置兼容性违反) 返回 false 而非抛错 ——
+// Reflect.defineProperty 的规范返回值。
+func reflectDefineOwnSymbol(sp object.SymbolPropertyStore, sym *object.Symbol, parsed parsedDesc, target object.Value) bool {
+	existing, exists := sp.GetSymbolPropertyDescriptor(sym)
+	nd := existing
+	if !exists {
+		if !object.IsExtensible(target) {
+			return false
+		}
+		nd = object.PropertyDescriptor{Value: object.UndefinedSingleton}
+	}
+	existingAcc, existingIsAcc := nd.Value.(*object.Accessor)
+	parsedAcc := parsed.isAccessor()
+	if exists && !nd.Configurable {
+		if parsed.hasConfigurable && parsed.desc.Configurable {
+			return false
+		}
+		if parsed.hasEnumerable && parsed.desc.Enumerable != nd.Enumerable {
+			return false
+		}
+		descIsGeneric := !parsedAcc && !parsed.hasValue && !parsed.hasWritable
+		if !descIsGeneric && existingIsAcc != parsedAcc {
+			return false
+		}
+		if !existingIsAcc {
+			if !nd.Writable {
+				if parsed.hasWritable && parsed.desc.Writable {
+					return false
+				}
+				if parsed.hasValue && !objectIs(parsed.desc.Value, nd.Value) {
+					return false
+				}
+			}
+		} else {
+			if parsed.hasGet && !objectIs(accField(parsed.getter), accField(existingAcc.Getter)) {
+				return false
+			}
+			if parsed.hasSet && !objectIs(accField(parsed.setter), accField(existingAcc.Setter)) {
+				return false
+			}
+		}
+	}
+	if parsed.isAccessor() {
+		var g, s object.Value
+		if existingIsAcc {
+			g, s = accField(existingAcc.Getter), accField(existingAcc.Setter)
+		} else {
+			g, s = object.UndefinedSingleton, object.UndefinedSingleton
+		}
+		if parsed.hasGet {
+			g = accField(parsed.getter)
+		}
+		if parsed.hasSet {
+			s = accField(parsed.setter)
+		}
+		nd.Value = object.NewAccessor(g, s)
+		nd.Writable = false
+	} else {
+		if parsed.hasValue {
+			nd.Value = parsed.desc.Value
+		} else if !exists {
+			nd.Value = object.UndefinedSingleton
+		}
+		if parsed.hasWritable {
+			nd.Writable = parsed.desc.Writable
+		}
+	}
+	if parsed.hasEnumerable {
+		nd.Enumerable = parsed.desc.Enumerable
+	}
+	if parsed.hasConfigurable {
+		nd.Configurable = parsed.desc.Configurable
+	}
+	sp.DefineOwnSymbolProperty(sym, nd)
+	return true
+}
+
+// createListFromArrayLike 实现规范 7.3.17 CreateListFromArrayLike(obj):
+// 非对象 → TypeError; 读 length (getter 异常传播), 逐索引 Get 收集元素。
+func createListFromArrayLike(v object.Value) ([]object.Value, object.Value) {
+	if v == nil || !object.IsObjectLike(v) {
+		return nil, object.NewTypeError("CreateListFromArrayLike called on non-object")
+	}
+	lengthVal, found := v.GetProperty("length")
+	if thrown := callbackThrown(); thrown != nil {
+		return nil, thrown
+	}
+	if !found || lengthVal == nil {
+		lengthVal = object.UndefinedSingleton
+	}
+	n, errVal := reflectToLength(lengthVal)
+	if errVal != nil {
+		return nil, errVal
+	}
+	list := make([]object.Value, 0, minInt64(n, 1024))
+	for i := int64(0); i < n; i++ {
+		val, ok := v.GetProperty(strconv.FormatInt(i, 10))
+		if thrown := callbackThrown(); thrown != nil {
+			return nil, thrown
+		}
+		if !ok || val == nil {
+			val = object.UndefinedSingleton
+		}
+		list = append(list, val)
+	}
+	return list, nil
+}
+
+// reflectToLength 将 length 字段值转为 [0, 2^53-1] 的整数 (ToLength 语义,
+// 转换异常经第二个返回值传播)。
+func reflectToLength(v object.Value) (int64, object.Value) {
+	if v == nil {
+		return 0, nil
+	}
+	f, errVal := toNumberViaPrimitive(v)
+	if errVal != nil {
+		return 0, errVal
+	}
+	if math.IsNaN(f) || f <= 0 {
+		return 0, nil
+	}
+	if f >= 9007199254740991 {
+		return 9007199254740991, nil
+	}
+	return int64(math.Trunc(f)), nil
+}
+
+func minInt64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
 }
