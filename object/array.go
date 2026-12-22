@@ -538,7 +538,7 @@ func (a *Array) SymbolKeys() []*Symbol { return a.symbolKeyOrder }
 // GetGlobalSymbol 的互斥锁 + realm 解析 + 原型链查找 (round71 曾因此
 // 让 heavy-loop 用例越过 3s 超时线)。
 type argsIterBinding struct {
-	proto *Array
+	proto Value
 	sym   *Symbol
 	vals  Value
 }
@@ -548,7 +548,7 @@ var argsIterCache atomic.Pointer[argsIterBinding]
 // ArgumentsIteratorValue 返回 arguments 对象自有 @@iterator 用的符号与迭代方法。
 // 返回 val 为 nil 时调用方不应定义该 Symbol 键。
 func ArgumentsIteratorValue() (*Symbol, Value) {
-	proto, _ := GetArrayProto().(*Array)
+	proto := GetArrayProto()
 	if proto == nil {
 		return GetGlobalSymbol("Symbol.iterator"), nil
 	}

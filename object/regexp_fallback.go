@@ -217,7 +217,11 @@ func (r *RegExp) FindStringSubmatchIndexAt(s string, startByte int) []int {
 		if startByte < 0 || startByte > len(s) {
 			return nil
 		}
-		loc := r.Regexp.FindStringSubmatchIndex(s[startByte:])
+		re := r.Regexp
+		if startByte > 0 && r.noStartRegexp != nil {
+			re = r.noStartRegexp
+		}
+		loc := re.FindStringSubmatchIndex(s[startByte:])
 		if loc == nil {
 			return nil
 		}

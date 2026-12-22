@@ -25,6 +25,10 @@ type RegExp struct {
 	Flags   string          // 标志位 (g, i, m, s, u, y)
 	Regexp  *regexp.Regexp  // Go 编译后的正则
 	Regexp2 *regexp2.Regexp // 降级引擎（RE2 编译失败才启用，见 regexp_fallback.go）
+	// noStartRegexp 是同一条 RE2 正则但把非 multiline 的起始锚点 ^ 换成永败
+	// 断言。lastIndex > 0 时 RE2 只能对切片 input[start:] 匹配, 切片起点会被
+	// 误当成文本绝对起点 —— /^|x/ 之类会把 ^ 在非零位置再匹配一次。
+	noStartRegexp *regexp.Regexp
 	// FallbackGroupNames 非 nil 时，降级引擎里的命名组已重写为 k1..kN
 	// （.NET 组名字符集比 JS 窄，见 renameGroupsForFallback）；此切片
 	// 按捕获组序号存真实 JS 组名（未命名组为 ""），SubexpNames 用它还原。
@@ -538,6 +542,13 @@ func NewRegExp(pattern, flags string) (*RegExp, error) {
 	// 转换 JS 正则到 Go 正则
 	goPattern := jsToGoRegex(pattern, r.IgnoreCase, r.Multiline, r.DotAll, r.Unicode, r.UnicodeSets)
 	re, err := regexp.Compile(goPattern)
+	if err == nil && !r.Multiline {
+		if ns, ok := disableStartAnchors(goPattern); ok {
+			if nre, nerr := regexp.Compile(ns); nerr == nil {
+				r.noStartRegexp = nre
+			}
+		}
+	}
 	if err != nil {
 		// T2 根因单 rvDg77: RE2 无回溯, lookbehind / \k<name> / \1 / (?i-:…)
 		// 一律编译失败。用 regexp2 降级重试 —— 只有原本必败的模式才走到这,
@@ -1759,4 +1770,47 @@ func isModifierFlag(c byte) bool {
 		return true
 	}
 	return false
+}
+
+// disableStartAnchors 把 RE2 模式里字符类外的 ^ (绝对起始锚点) 替换成永远
+// 不匹配的断言 (?:\b\B)。用于 lastIndex>0 的切片匹配: JS 的 ^ 只认整个输入
+// 的起点, 切片后却会认切片起点。返回 (新模式, 是否有替换)。
+func disableStartAnchors(pattern string) (string, bool) {
+	var b strings.Builder
+	changed := false
+	inClass := false
+	escaped := false
+	for i := 0; i < len(pattern); i++ {
+		c := pattern[i]
+		if escaped {
+			b.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' {
+			b.WriteByte(c)
+			escaped = true
+			continue
+		}
+		if c == '[' {
+			inClass = true
+			b.WriteByte(c)
+			continue
+		}
+		if c == ']' {
+			inClass = false
+			b.WriteByte(c)
+			continue
+		}
+		if c == '^' && !inClass {
+			b.WriteString(`(?:\b\B)`)
+			changed = true
+			continue
+		}
+		b.WriteByte(c)
+	}
+	if !changed {
+		return pattern, false
+	}
+	return b.String(), true
 }

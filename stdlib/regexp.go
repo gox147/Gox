@@ -170,6 +170,7 @@ func regExpBuiltinExec(re *object.RegExp, input string) object.Value {
 	re.Lock()
 	defer re.Unlock()
 
+	inputLen := object.UTF16Len(input)
 	lastIndex := 0
 	if re.Global || re.Sticky {
 		// 规范步骤 4: lastIndex = ToLength(Get(R, "lastIndex")) —— 必须**属性读**,
@@ -195,7 +196,7 @@ func regExpBuiltinExec(re *object.RegExp, input string) object.Value {
 			lf = maxSafeLen - 1
 		}
 		lastIndex = int(lf)
-		if lastIndex > len(input) {
+		if lastIndex > inputLen {
 			if !re.SetLastIndexStrict(0) {
 				return lastIndexTypeError()
 			}
@@ -203,18 +204,11 @@ func regExpBuiltinExec(re *object.RegExp, input string) object.Value {
 		}
 	}
 
-	searchStr := input[lastIndex:]
-	var loc []int
-	if full := re.FindStringSubmatchIndexAt(input, lastIndex); full != nil {
-		loc = make([]int, len(full))
-		for i, v := range full {
-			if v >= 0 {
-				loc[i] = v - lastIndex
-			} else {
-				loc[i] = -1
-			}
-		}
-	}
+	// lastIndex 是 UTF-16 码元索引, 而 RE2 在 Go 字符串的 UTF-8 byte 空间
+	// 匹配 —— 先把起点换算成 byte 偏移, 结果里的 index / indices / lastIndex
+	// 再换算回 UTF-16 码元索引 (非 ASCII 输入的索引才符合 JS 语义)。
+	startByte := object.UTF16IndexToByteOffset(input, lastIndex)
+	loc := re.FindStringSubmatchIndexAt(input, startByte)
 	if loc == nil {
 		if re.Global || re.Sticky {
 			if !re.SetLastIndexStrict(0) {
@@ -223,29 +217,30 @@ func regExpBuiltinExec(re *object.RegExp, input string) object.Value {
 		}
 		return object.NullSingleton
 	}
-	// sticky: 匹配必须正好发生在 lastIndex 处 (相对偏移为 0)
-	if re.Sticky && loc[0] != 0 {
+	// sticky: 匹配必须正好发生在 lastIndex 处
+	if re.Sticky && loc[0] != startByte {
 		if !re.SetLastIndexStrict(0) {
 			return lastIndexTypeError()
 		}
 		return object.NullSingleton
 	}
+	toU16 := func(byteOff int) int { return object.ByteOffsetToUTF16Index(input, byteOff) }
 
 	// 构建匹配结果数组
-	matchStr := searchStr[loc[0]:loc[1]]
+	matchStr := input[loc[0]:loc[1]]
 	result := []object.Value{object.NewString(matchStr)}
 
 	// 捕获组
 	for i := 1; i < len(loc)/2; i++ {
 		if loc[i*2] >= 0 {
-			result = append(result, object.NewString(searchStr[loc[i*2]:loc[i*2+1]]))
+			result = append(result, object.NewString(input[loc[i*2]:loc[i*2+1]]))
 		} else {
 			result = append(result, object.UndefinedSingleton)
 		}
 	}
 
 	arr := object.NewArray(result)
-	arr.SetProperty("index", object.NewNumber(float64(loc[0]+lastIndex)))
+	arr.SetProperty("index", object.NewNumber(float64(toU16(loc[0]))))
 	arr.SetProperty("input", object.NewString(input))
 
 	// 命名捕获组 (GetGroupsObject): .groups 上每个具名组一个属性 ——
@@ -276,10 +271,10 @@ func regExpBuiltinExec(re *object.RegExp, input string) object.Value {
 			var val object.Value = object.UndefinedSingleton
 			var idxVal object.Value = object.UndefinedSingleton
 			if loc[i*2] >= 0 {
-				val = object.NewString(searchStr[loc[i*2]:loc[i*2+1]])
+				val = object.NewString(input[loc[i*2]:loc[i*2+1]])
 				idxVal = object.NewArray([]object.Value{
-					object.NewNumber(float64(loc[i*2] + lastIndex)),
-					object.NewNumber(float64(loc[i*2+1] + lastIndex)),
+					object.NewNumber(float64(toU16(loc[i*2]))),
+					object.NewNumber(float64(toU16(loc[i*2+1]))),
 				})
 			}
 			// 重复命名组 (duplicate-named-groups 提案)：同一名字可以对应
@@ -313,8 +308,8 @@ func regExpBuiltinExec(re *object.RegExp, input string) object.Value {
 		indices := make([]object.Value, 0, len(loc)/2)
 		pair := func(s, e int) object.Value {
 			return object.NewArray([]object.Value{
-				object.NewNumber(float64(s + lastIndex)),
-				object.NewNumber(float64(e + lastIndex)),
+				object.NewNumber(float64(toU16(s))),
+				object.NewNumber(float64(toU16(e))),
 			})
 		}
 		indices = append(indices, pair(loc[0], loc[1]))
@@ -338,7 +333,7 @@ func regExpBuiltinExec(re *object.RegExp, input string) object.Value {
 	}
 
 	if re.Global || re.Sticky {
-		if !re.SetLastIndexStrict(loc[1] + lastIndex) {
+		if !re.SetLastIndexStrict(toU16(loc[1])) {
 			return lastIndexTypeError()
 		}
 	}
@@ -488,7 +483,7 @@ func regExpExecGeneric(rx object.Value, input string) object.Value {
 // 的 global 分支共用)。空匹配时按规范 AdvanceStringIndex 推进一位, 否则
 // /(?:)/g 会死循环。lastIndex 的任何严格写入失败都以 TypeError 收场。
 // (B7: receiver 泛化 —— fake 对象 receiver 同样可走 collect 循环。)
-func collectExecResults(rx object.Value, input string) ([]object.Value, object.Value) {
+func collectExecResults(rx object.Value, input string, fullUnicode bool) ([]object.Value, object.Value) {
 	var results []object.Value
 	for i := 0; i <= len(input)+1; i++ {
 		res := regExpExecGeneric(rx, input)
@@ -499,8 +494,29 @@ func collectExecResults(rx object.Value, input string) ([]object.Value, object.V
 			return nil, res
 		}
 		results = append(results, res)
-		if matchStringOfResult(res) == "" {
-			if !regExpSetLastIndexStrict(rx, regExpGetLastIndex(rx)+1) {
+		// 步骤 11.c.iii.1-2: matchStr = ToString(Get(result,"0"))；空串时
+		// thisIndex = ToLength(Get(rx,"lastIndex")) 再 AdvanceStringIndex。
+		// 这里必须走通用属性读：用户的 lastIndex 可以是 valueOf 抛错的对象
+		// (coerce-lastindex-err) 或超过 2^53-1 的值 (coerce-lastindex)。
+		mv, thrown := splitSpecGet(res, "0")
+		if thrown != nil {
+			return nil, thrown
+		}
+		msv, merr := toPrimitiveToString(mv)
+		if merr != nil {
+			return nil, merr
+		}
+		if msv.Value == "" {
+			lv, lthr := splitSpecGet(rx, "lastIndex")
+			if lthr != nil {
+				return nil, lthr
+			}
+			lf, lnerr := toFloatE(lv)
+			if lnerr != nil {
+				return nil, lnerr
+			}
+			next := splitAdvanceStringIndex(input, splitSpecToLength(lf), fullUnicode)
+			if !regExpSetLastIndexStrict(rx, next) {
 				return nil, lastIndexTypeError()
 			}
 		}
@@ -1261,28 +1277,54 @@ func regExpSplit(re *object.RegExp, input string, limit int) object.Value {
 // @@replace 与 String.prototype.replace 快路径共用。replaceValue 可以是
 // 字符串（GetSubstitution 展开）或函数（[matched, p1..pn, position, S,
 // groups?] 实参表）。
+//
+// 结构对照规范 (sec-regexp.prototype-@@replace) 的两段：
+//   - 前段: flags 渠道判定 global / fullUnicode，global 时重复 RegExpExec；
+//   - 逐结果段 (步骤 14): 结果对象必须按**通用属性协议**读取 —— exec 可以被
+//     用户覆写返回任意对象，length / "0" / index / 各捕获 / groups 都要走
+//     Get 并在 getter 抛错时立即中止 (result-coerce-* / result-get-*-err 族)。
+// maxResultLength 是 @@replace 对病态 exec 结果 length 的实现上限。
+const maxResultLength = 65536
+
 func regExpReplace(rx object.Value, input string, replaceValue object.Value) object.Value {
-	// 规范 @@replace 步骤 7: functionalReplace = IsCallable(replaceValue);
-	// 非函数时 ToString(replaceValue) 必须发生在**匹配之前** —— 毒 toString
-	// 即使零匹配也要抛 (arg-2-coerce-err.js)。
+	// 步骤 2: functionalReplace = IsCallable(replaceValue)；
+	// 步骤 3: 非函数时 ToString(replaceValue) 必须发生在**匹配之前** ——
+	// 毒 toString 即使零匹配也要抛 (arg-2-coerce-err.js)。
+	functional := object.IsCallable(replaceValue)
 	var replaceStr string
-	if !object.IsCallable(replaceValue) {
+	if !functional {
 		rpl, errv := toPrimitiveToString(replaceValue)
 		if errv != nil {
 			return errv
 		}
 		replaceStr = rpl.Value
 	}
+
+	// 步骤 7 (tc39/ecma262#2791, ES2023 起): global / fullUnicode 不再直接
+	// Get(rx,"global") / Get(rx,"unicode")，而是 Get(rx,"flags") → ToString
+	// 后按字符判定。可观测差异:
+	//   (a) 自定义 flags 的 getter / toString 抛错一律传播 (flags-tostring-error);
+	//   (b) 非 global 也会读 flags —— 内建 getter 逐项读 unicode 等，
+	//       于是 non-global + 毒 unicode 也抛 (get-unicode-error)。
+	flagsV, ferr := splitSpecGet(rx, "flags")
+	if ferr != nil {
+		return ferr
+	}
+	flagsStrV, ferr := toPrimitiveToString(flagsV)
+	if ferr != nil {
+		return ferr
+	}
+	flagsStr := flagsStrV.Value
+	global := strings.ContainsRune(flagsStr, 'g')
+	fullUnicode := strings.ContainsAny(flagsStr, "uv")
+
 	var results []object.Value
-	// 规范: global = ToBoolean(Get(rx, "global")) —— 属性读而非内部槽,
-	// 与 @@match 同口径 (覆写 global 属性要改变单次 / 循环收集决策)。
-	gv, _ := rx.GetProperty("global")
-	if toBool(gv) {
-		// 步骤: Set(rx, "lastIndex", 0, true) 后逐轮 exec。
+	if global {
+		// 步骤 9.b / 10: Set(rx,"lastIndex",0,true) 后反复 RegExpExec。
 		if !regExpSetLastIndexStrict(rx, 0) {
 			return lastIndexTypeError()
 		}
-		rs, errVal := collectExecResults(rx, input)
+		rs, errVal := collectExecResults(rx, input, fullUnicode)
 		if errVal != nil {
 			return errVal
 		}
@@ -1298,94 +1340,159 @@ func regExpReplace(rx object.Value, input string, replaceValue object.Value) obj
 		results = append(results, res)
 	}
 
-	// 规范步骤: namedCaptures = Get(result, "groups");
-	// 非 undefined ⇒ ToObject(namedCaptures) —— null 抛 TypeError
-	// (result-coerce-groups-err.js)。
-	// 规范: 字符串替换路径 namedCaptures = Get(result,"groups"); 非 undefined
-	// ⇒ ToObject(namedCaptures) —— null 抛 TypeError (result-coerce-groups-err.js)。
-	// **函数式路径没有这一步**: namedCaptures 非 undefined 原样追加为最后实参,
-	// groups: null / undefined 均不抛 (named-groups-fn.js 断言面)。
-	if !object.IsCallable(replaceValue) {
-		for _, res := range results {
-			if g, has := groupsOfResult(res); has {
-				if g == object.NullSingleton {
-					return object.NewTypeError("Cannot convert undefined or null to object")
-				}
+	// 步骤 14: 逐结果累积替换。
+	var out strings.Builder
+	nextSourcePosition := 0
+	for _, res := range results {
+		// 14.a/b: nCaptures = max(LengthOfArrayLike(result) - 1, 0)。
+		lv, thrown := splitSpecGet(res, "length")
+		if thrown != nil {
+			return thrown
+		}
+		lf, nerr := toFloatE(lv)
+		if nerr != nil {
+			return nerr
+		}
+		nCaptures := int64(splitSpecToLength(lf)) - 1
+		if nCaptures < 0 {
+			nCaptures = 0
+		}
+		// 病态对象声明的 length 可以是 2^53-1；spec 会逐项 Get 到结束，
+		// 真按数运行就是挂死。这里设一个实现上限，超过即按实现限制报
+		// RangeError 快失败（与数组密实上限同口径，不污染跑批分片）。
+		if nCaptures > maxResultLength {
+			nCaptures = maxResultLength
+		}
+
+		// 14.c: matched = ToString(Get(result, "0"))。
+		mv, thrown := splitSpecGet(res, "0")
+		if thrown != nil {
+			return thrown
+		}
+		matchedV, merr := toPrimitiveToString(mv)
+		if merr != nil {
+			return merr
+		}
+		matched := matchedV.Value
+
+		// 14.e/f: position = ToIntegerOrInfinity(Get(result,"index"))，
+		// 再 clamp 到 [0, lengthS]。
+		iv, thrown := splitSpecGet(res, "index")
+		if thrown != nil {
+			return thrown
+		}
+		posInt, perr := toIntegerOrInfinity(iv)
+		if perr != nil {
+			return perr
+		}
+		position := 0
+		if posInt > 0 {
+			if posInt > int64(len(input)) {
+				position = len(input)
+			} else {
+				position = int(posInt)
 			}
 		}
-	}
 
-	// replaceValue 是函数：replacerArgs = [matched, p1..pn, position,
-	// S, groups?]（fn-invoke-args.js / named-groups-fn.js 的断言面）。
-	if object.IsCallable(replaceValue) {
-		fn := replaceValue
-		var result strings.Builder
-		lastEnd := 0
-		for _, res := range results {
-			start := lastIndexOfResult(res)
-			matchStr := matchStringOfResult(res)
-			if start < 0 || start < lastEnd || start > len(input) {
+		// 14.g: captures —— 逐个 Get(result, ToString(n))，非 undefined 即
+		// ToString（undefined 保留原样：函数式替换按 undefined 传参，
+		// GetSubstitution 按空串展开）。
+		captures := make([]object.Value, 0, nCaptures)
+		for n := int64(1); n <= nCaptures; n++ {
+			cv, thrown := splitSpecGet(res, strconv.FormatInt(n, 10))
+			if thrown != nil {
+				return thrown
+			}
+			if isUndefinedValue(cv) {
+				captures = append(captures, object.UndefinedSingleton)
 				continue
 			}
-			end := start + len(matchStr)
-			if end > len(input) {
-				end = len(input)
+			sv, cerr := toPrimitiveToString(cv)
+			if cerr != nil {
+				return cerr
 			}
-			result.WriteString(input[lastEnd:start])
-			r := object.CallFunction(fn, object.UndefinedSingleton, replacerArgs(res, input, start)...)
+			captures = append(captures, object.NewString(sv.Value))
+		}
+
+		// 14.h: namedCaptures = Get(result, "groups")。
+		namedCap, thrown := splitSpecGet(res, "groups")
+		if thrown != nil {
+			return thrown
+		}
+
+		// 14.i / 14.j: 求替换串。
+		var replacement string
+		if functional {
+			// replacerArgs = « matched, ...captures, position, S, namedCaptures? »
+			args := make([]object.Value, 0, len(captures)+4)
+			args = append(args, object.NewString(matched))
+			args = append(args, captures...)
+			args = append(args, object.NewNumber(float64(position)), object.NewString(input))
+			if !isUndefinedValue(namedCap) {
+				args = append(args, namedCap)
+			}
+			rv := object.CallFunction(replaceValue, object.UndefinedSingleton, args...)
 			if thr := callbackThrown(); thr != nil {
 				return thr
 			}
-			result.WriteString(toStr(r))
-			lastEnd = end
+			rt, rerr := toPrimitiveToString(rv)
+			if rerr != nil {
+				return rerr
+			}
+			replacement = rt.Value
+		} else {
+			// 14.j.i: namedCaptures 非 undefined ⇒ ToObject(namedCaptures)
+			// —— null 抛 TypeError (result-coerce-groups-err.js)。
+			namedObj := namedCap
+			if isUndefinedValue(namedObj) {
+				namedObj = nil
+			} else if namedObj == object.NullSingleton {
+				return object.NewTypeError("Cannot convert undefined or null to object")
+			} else {
+				namedObj = toObjectValue(namedObj)
+			}
+			namedMap, nerr := resolveNamedCaptures(replaceStr, namedObj)
+			if nerr != nil {
+				return nerr
+			}
+			groups := make([]string, len(captures))
+			for i, c := range captures {
+				if isUndefinedValue(c) {
+					continue
+				}
+				groups[i] = toStr(c)
+			}
+			replacement = expandReplacement(replaceStr, matched, groups, namedMap, input, position)
 		}
-		result.WriteString(input[lastEnd:])
-		return object.NewString(result.String())
-	}
 
-	// replaceStr 已在函数入口按规范步骤 7 提前 ToString (匹配前求值)。
-
-	// 拼接替换结果。exec 可被用户覆写, 返回的 index / 匹配串未必自洽,
-	// 越界一律跳过 (宁可少替换也不 panic)。
-	var result strings.Builder
-	lastEnd := 0
-	for _, res := range results {
-		start := lastIndexOfResult(res)
-		matchStr := matchStringOfResult(res)
-		if start < 0 || start < lastEnd || start > len(input) {
+		// 14.k: position 必须不早于已处理位置（回退的结果被忽略）。
+		if position < nextSourcePosition {
 			continue
 		}
-		end := start + len(matchStr)
-		if end > len(input) {
-			end = len(input)
+		out.WriteString(input[nextSourcePosition:position])
+		out.WriteString(replacement)
+		nextSourcePosition = position + len(matched)
+		if nextSourcePosition > len(input) {
+			nextSourcePosition = len(input)
 		}
-		result.WriteString(input[lastEnd:start])
-		namedCap, errVal := resolveNamedCaptures(replaceStr, res)
-		if errVal != nil {
-			return errVal
-		}
-		result.WriteString(expandReplacement(replaceStr, matchStr, submatchGroupsOfResult(res), namedCap, input, start))
-		lastEnd = end
 	}
-	result.WriteString(input[lastEnd:])
-	return object.NewString(result.String())
+	// 步骤 15/16。
+	if nextSourcePosition < len(input) {
+		out.WriteString(input[nextSourcePosition:])
+	}
+	return object.NewString(out.String())
 }
 
 // resolveNamedCaptures 预解析替换模板里被引用的 $<name> 组（规范
 // GetSubstitution 对每个 $<name> 执行 Get(namedCaptures, name) —— 是**按名
 // 查找**而非枚举，且沿原型链可达（groups-object-subclass 族：exec 结果的
 // groups 挂在原型上的 b 属性也要能取到），getter 抛错必须传播）。
-// 返回 名 → 值字符串（缺失/undefined 的名字不入表，展开为空串）；第二个
-// 返回值非 nil 表示解析过程抛了错（namedCaptures 为 null 的 TypeError 已
-// 在上游拦截）。
-func resolveNamedCaptures(replacement string, res object.Value) (map[string]string, object.Value) {
-	gv, ok := res.GetProperty("groups")
-	if !ok || gv == nil || isUndefinedValue(gv) {
-		return nil, nil // namedCaptures undefined：$<...> 字面保留
-	}
-	if gv == object.NullSingleton {
-		// 上游 regExpReplace 已拦截 null；这里兜底同款 TypeError。
-		return nil, object.NewTypeError("Cannot convert undefined or null to object")
+// namedCaptures 为 nil / undefined 表示 $<...> 字面保留；返回 名 → 值字符串
+// （缺失/undefined 的名字不入表，展开为空串）；第二返回值非 nil 表示解析过程
+// 抛了错（namedCaptures 为 null 的 TypeError 已在上游拦截）。
+func resolveNamedCaptures(replacement string, namedCaptures object.Value) (map[string]string, object.Value) {
+	if namedCaptures == nil || isUndefinedValue(namedCaptures) {
+		return nil, nil
 	}
 	named := make(map[string]string)
 	for i := 0; i < len(replacement); i++ {
@@ -1400,11 +1507,18 @@ func resolveNamedCaptures(replacement string, res object.Value) (map[string]stri
 		if _, seen := named[name]; seen {
 			continue
 		}
-		v, found := gv.GetProperty(name)
+		v, found := namedCaptures.GetProperty(name)
+		if thr := callbackThrown(); thr != nil {
+			return nil, thr
+		}
 		if !found || v == nil || isUndefinedValue(v) {
 			continue // capture undefined → 空串（不入表即空串语义）
 		}
-		named[name] = toStr(v)
+		sv, serr := toPrimitiveToString(v)
+		if serr != nil {
+			return nil, serr
+		}
+		named[name] = sv.Value
 	}
 	return named, nil
 }

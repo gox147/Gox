@@ -1,6 +1,9 @@
 package stdlib
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/14752222/Gox/object"
 	"github.com/14752222/Gox/runtime"
 )
@@ -47,4 +50,15 @@ func SetupTest262Globals(env *runtime.Environment) {
 		return holder
 	}))
 	env.Declare("$262", dollar, false)
+	// 宿主约定的 print: test262 用例来自各宿主 (如 V8 d8), 少量用例会引用
+	// print 作为宿主调试函数 (如 built-ins/RegExp/.../coerce-global.js 里的
+	// `Array.print = print;`)。只做字符串化输出, 不参与语言语义。
+	env.Declare("print", object.NewBuiltin("print", func(args ...object.Value) object.Value {
+		parts := make([]string, len(args))
+		for i, a := range args {
+			parts[i] = object.ToString(a)
+		}
+		fmt.Println(strings.Join(parts, " "))
+		return object.UndefinedSingleton
+	}), false)
 }

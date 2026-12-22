@@ -213,3 +213,59 @@ func ReplaceLoneSurrogates(s string) string {
 	}
 	return FromUTF16(u)
 }
+
+// UTF16IndexToByteOffset 把 JS 的 UTF-16 码元索引换算成 Go 字符串的 byte 偏移。
+// 索引落在代理对中间时向上取整到该码点之后的边界 (非 u 正则的半代理项匹配
+// 在 UTF-8 表示下无法表达, 取整避免切入非法字节)。
+func UTF16IndexToByteOffset(s string, idx int) int {
+	if idx <= 0 {
+		return 0
+	}
+	if isASCIIString(s) {
+		if idx >= len(s) {
+			return len(s)
+		}
+		return idx
+	}
+	units := 0
+	for pos, r := range s {
+		if units >= idx {
+			return pos
+		}
+		n := 1
+		if r > 0xFFFF {
+			n = 2
+		}
+		if units+n > idx {
+			// 索引落在该码点内部: 返回码点结束处的 byte 偏移
+			return pos + utf8.RuneLen(r)
+		}
+		units += n
+	}
+	return len(s)
+}
+
+// ByteOffsetToUTF16Index 把 Go 字符串的 byte 偏移换算成 JS UTF-16 码元索引。
+func ByteOffsetToUTF16Index(s string, off int) int {
+	if off <= 0 {
+		return 0
+	}
+	if isASCIIString(s) {
+		if off >= len(s) {
+			return len(s)
+		}
+		return off
+	}
+	units := 0
+	for pos, r := range s {
+		if pos >= off {
+			return units
+		}
+		if r > 0xFFFF {
+			units += 2
+		} else {
+			units++
+		}
+	}
+	return units
+}
