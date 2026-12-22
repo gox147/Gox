@@ -1,0 +1,66 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-22T00:28:14Z",
+  "label": "round56 对象展开/method prototype",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 6,
+  "base": {
+    "rev": "e03a814",
+    "commit": "e03a814",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "b3c8fb3",
+    "dirty": true
+  },
+  "ns_per_op": {
+    "base_median": 144821392.0,
+    "candidate_median": 137399389.0,
+    "gain_pct": 5.124935548195808
+  },
+  "b_per_op": {
+    "base_median": 10741874.5,
+    "candidate_median": 10742995.0
+  },
+  "allocs_per_op": {
+    "base_median": 402950.0,
+    "candidate_median": 402953.0
+  },
+  "rounds_candidate_faster": 6,
+  "rounds_counted": 6,
+  "outlier": "keep",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "pass",
+  "samples": {
+    "base": [
+      144109770.0,
+      157811859.0,
+      141571438.0,
+      146441685.0,
+      144336255.0,
+      145306529.0
+    ],
+    "candidate": [
+      134875505.0,
+      142042567.0,
+      132428457.0,
+      137148861.0,
+      137649917.0,
+      139102893.0
+    ]
+  }
+}
