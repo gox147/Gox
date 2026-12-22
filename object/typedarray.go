@@ -951,6 +951,31 @@ func (t *TypedArray) lookupPrototypeChain(name string) (Value, bool) {
 	return nil, false
 }
 
+// newTypedArrayIterator 实现 CreateArrayIterator(O, kind) 对 TypedArray 的实时
+// 读取语义 (ES2024 23.2.3.32/33/34): 规范每次 next() 都重新取 O.length 并
+// Get(O, ToString(index)), 而不是在迭代器创建时把元素拍成静态快照。因此
+// for-of 遍历期间对底层 buffer 的原地写入、以及 resizable/length-tracking
+// 视图的长度变化都必须立即反映在后续迭代值上。
+// kind: 0 = values / [@@iterator], 1 = keys, 2 = entries。
+func (t *TypedArray) newTypedArrayIterator(kind int) *JSIterator {
+	i := 0
+	return &JSIterator{Name: "Array", NextFn: func() (Value, bool) {
+		if i >= t.arrLength() {
+			return UndefinedSingleton, true
+		}
+		idx := i
+		i++
+		switch kind {
+		case 1:
+			return NewInt(int64(idx)), false
+		case 2:
+			return NewArray([]Value{NewInt(int64(idx)), t.getElement(idx)}), false
+		default:
+			return t.getElement(idx), false
+		}
+	}}
+}
+
 // callMethod 分派 TypedArray 的内建方法。
 func (t *TypedArray) callMethod(name string) (Value, bool) {
 	// 需要回调的通用算法共享一个形态: 捕获起始长度 (规范在入口读
@@ -971,29 +996,19 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 	switch name {
 	case NewSymbol("Symbol.iterator").Inspect():
 		return NewBuiltin("[Symbol.iterator]", func(args ...Value) Value {
-			return NewArrayIterator(t.ToArray())
+			return t.newTypedArrayIterator(0)
 		}), true
 	case "values":
 		return iterMethod("values", func(ta *TypedArray, args []Value) Value {
-			return NewArrayIterator(ta.ToArray())
+			return ta.newTypedArrayIterator(0)
 		})
 	case "keys":
 		return iterMethod("keys", func(ta *TypedArray, args []Value) Value {
-			n := ta.arrLength()
-			els := make([]Value, n)
-			for i := 0; i < n; i++ {
-				els[i] = NewInt(int64(i))
-			}
-			return NewArrayIterator(NewArray(els))
+			return ta.newTypedArrayIterator(1)
 		})
 	case "entries":
 		return iterMethod("entries", func(ta *TypedArray, args []Value) Value {
-			n := ta.arrLength()
-			els := make([]Value, n)
-			for i := 0; i < n; i++ {
-				els[i] = NewArray([]Value{NewInt(int64(i)), ta.getElement(i)})
-			}
-			return NewArrayIterator(NewArray(els))
+			return ta.newTypedArrayIterator(2)
 		})
 	case "set":
 		return iterMethod("set", func(ta *TypedArray, sargs []Value) Value {

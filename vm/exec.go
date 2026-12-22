@@ -123,6 +123,7 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 	savedBoundary := vm.throwBoundary
 	vm.throwBoundary = startFrameIdx
 	defer func() { vm.throwBoundary = savedBoundary }()
+runLoop:
 	for vm.frameIdx >= startFrameIdx {
 		frame := vm.currentFrame()
 
@@ -2468,7 +2469,16 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				for {
 					val, done, err := vm.genResume(gen, object.UndefinedSingleton)
 					if err != nil {
-						return err
+						// genResume 的子执行受 throwBoundary 限制, 外层 try/catch
+						// 不会在生成器帧解退: 异常以 *ThrowError 返回到这里,
+						// 必须经 rethrowBridgeError 在当前帧重新走抛出流程,
+						// 否则 spread 展开期间的生成器异常会绕过 try/catch。
+						if terr := vm.rethrowBridgeError(err); terr != nil {
+							return terr
+						}
+						// 异常已被 catch 接住: PC 已跳 catchPC、栈已恢复,
+						// 直接回到主循环取指 (不能继续驱动已终止的生成器)。
+						continue runLoop
 					}
 					if done {
 						break
@@ -2487,13 +2497,23 @@ func (vm *VM) runFrom(startFrameIdx int) error {
 				if err == errHandledThrow {
 					continue
 				}
-				return err
+				// @@iterator 的 getter / 调用抛错经子执行返回 *ThrowError,
+				// 必须在当前帧重新走抛出流程, 否则外层 try/catch 接不到
+				// (spread-err-*-err-itr-get-* 族)。
+				if terr := vm.rethrowBridgeError(err); terr != nil {
+					return terr
+				}
+				continue
 			} else if gen, isGen := resolved.(*object.Generator); ok && isGen {
 				vm.stack.Push(gen)
 				for {
 					val, done, err := vm.genResume(gen, object.UndefinedSingleton)
 					if err != nil {
-						return err
+						// 同上: 生成器异常须在当前帧重新走抛出流程才能被 try/catch 接住。
+						if terr := vm.rethrowBridgeError(err); terr != nil {
+							return terr
+						}
+						continue runLoop
 					}
 					if done {
 						break
