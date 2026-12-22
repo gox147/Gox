@@ -248,7 +248,17 @@ func (a *Array) HasOwn(name string) bool {
 //     enumerable:true, configurable:true} (洞位值为 undefined)。
 func (a *Array) OwnDescriptor(name string) (PropertyDescriptor, bool) {
 	if d, ok := a.PropDescs[name]; ok {
+		// mapped arguments: 索引仍在 [[ParameterMap]] 中时, 描述符的
+		// [[Value]] 是形参绑定的当前值 (规范 10.4.4.2 [[GetOwnProperty]]
+		// 用规范值重写 value), 标志位沿用 defineProperty 后的 PropDescs。
+		if cell := a.mappedCell(name); cell != nil {
+			d.Value = *cell
+		}
 		return d, true
+	}
+	if cell := a.mappedCell(name); cell != nil {
+		// 从未 defineProperty 过的 mapped 索引: 标准可枚举可配置数据属性。
+		return DataProperty(*cell), true
 	}
 	if v, ok := a.ExtraProps[name]; ok {
 		// ExtraProps 属性按普通可枚举可配置数据属性处理
@@ -281,6 +291,9 @@ func (a *Array) DeleteOwn(name string) bool {
 		if !d.Configurable {
 			return false
 		}
+		// mapped 索引被 delete: 仅移除 [[ParameterMap]] 条目 (规范 10.4.4.2
+		// delete 分支), 不固化值 —— 属性随后按普通洞语义消失。
+		a.removeParamMapping(name)
 		delete(a.PropDescs, name)
 		if idx, err := Atoi(name); err == nil && idx >= 0 && idx < len(a.Elements) {
 			a.Elements[idx] = nil // delete 产生洞, 不是 undefined 元素
@@ -297,6 +310,8 @@ func (a *Array) DeleteOwn(name string) bool {
 		return false
 	}
 	if idx, err := Atoi(name); err == nil && idx >= 0 && idx < len(a.Elements) {
+		// mapped 索引 delete 同样仅移除映射 (规范 10.4.4.2), 不固化值。
+		a.removeParamMapping(name)
 		a.Elements[idx] = nil // delete 产生洞, 不是 undefined 元素
 		return true
 	}
@@ -308,6 +323,21 @@ func (a *Array) DeleteOwn(name string) bool {
 // (Array.prototype 方法 / JSON / inspect) 仍看到定义的值; 访问器描述符
 // 仅在索引位占位 undefined, 读取一律经 PropDescs 调用 getter。
 func (a *Array) DefineOwn(name string, desc PropertyDescriptor) bool {
+	// mapped arguments exotic [[DefineOwnProperty]] (规范 10.4.4.1):
+	// 索引仍在 [[ParameterMap]] 中时, 描述符的 value 变更须同步回形参 cell;
+	// 属性被改为 non-writable 或访问器时移除映射 (映射只在 writable 数据
+	// 属性上成立)。顺序: 先按新描述符同步/解除映射, 再落普通描述符存储。
+	if cell := a.mappedCell(name); cell != nil {
+		_, isAcc := desc.Value.(*Accessor)
+		if isAcc || !desc.Writable {
+			// 先把当前形参值固化到属性存储, 再解除映射。
+			a.UnmapParam(name)
+		} else if desc.Value != nil {
+			// Desc.[[Value]] 存在 → Set(map, P, value) 同步形参绑定
+			// (规范 10.4.4.1 step 8.b.i)。
+			*cell = desc.Value
+		}
+	}
 	if a.PropDescs == nil {
 		a.PropDescs = make(map[string]PropertyDescriptor)
 	}

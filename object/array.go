@@ -46,6 +46,73 @@ type Array struct {
 	// IsArguments 标记该数组对象是 arguments 对象 ([[ParameterMap]] 槽位):
 	// Object.prototype.toString 的 builtinTag 因此是 "Arguments" 而非 "Array"。
 	IsArguments bool
+	// MappedCells 是 mapped arguments exotic object 的 [[ParameterMap]] 槽位:
+	// 索引 i 的元素是指向形参绑定 cell 的指针 (*Value, 指向调用帧
+	// Locals[baseSlot+i])。规范 10.4.4.2/10.4.4.3: mapped 索引的 [[Get]] /
+	// [[Set]] 直接转发到该 cell —— 于是 `a=2` 与 `arguments[0]=2` 双向同步,
+	// 且不必在 OP_STORE 热点路径做任何检查。元素为 nil 表示该索引已解除映射
+	// (delete / writable:false)。slice 非 nil 表示这是 mapped arguments
+	// (非严格 + 简单形参列表); 普通 arguments / unmapped 为 nil。
+	// 用 slice 而非 map[string]*Value 是刻意的: GetProperty 是超热点路径,
+	// mapaccess2_faststr (字符串哈希查找) 会让 fib28 慢 22%; 整数索引 slice
+	// 无此开销 (实测回归到基线)。
+	MappedCells []*Value
+}
+
+// SetMappedCells 由 VM 在物化 arguments 时注入 [[ParameterMap]] (索引 → 形参
+// cell)。cell 指向调用帧 Locals 的元素, 帧在简单形参函数调用期间底层数组固定
+// (参数 slot 不会触发 append), 地址稳定; 帧因闭包捕获而不入池复用。
+func (a *Array) SetMappedCells(cells []*Value) { a.MappedCells = cells }
+
+// mappedCell 返回规范索引键 name 对应的形参 cell。仅当本对象是 mapped
+// arguments 且该索引仍在映射表中时返回非 nil —— 映射一旦被 delete /
+// writable:false 解除, 对应元素置 nil, 后续读写回落到普通数组语义。
+func (a *Array) mappedCell(name string) *Value {
+	if len(a.MappedCells) == 0 {
+		return nil
+	}
+	idx, err := strconv.Atoi(name)
+	if err != nil || idx < 0 || idx >= len(a.MappedCells) {
+		return nil
+	}
+	return a.MappedCells[idx]
+}
+
+// removeParamMapping 仅移除 [[ParameterMap]] 条目 (规范 args.[[Delete]] 的
+// map.[[Delete]] 步骤), 不固化值 —— delete 后属性整体消失, 读取应为 undefined。
+// 与 UnmapParam 的区别: 后者用于 defineProperty(writable:false)/访问器, 需把
+// 当前形参值固化为普通数据属性; delete 路径绝不能固化, 否则删掉的属性会带着
+// 旧值复活 (test262 S13_A13_T1 / 11.4.1-4.a-17)。
+func (a *Array) removeParamMapping(name string) {
+	if len(a.MappedCells) == 0 {
+		return
+	}
+	if idx, err := strconv.Atoi(name); err == nil && idx >= 0 && idx < len(a.MappedCells) {
+		a.MappedCells[idx] = nil
+	}
+}
+
+// UnmapParam 解除一个索引的映射 (规范 DefineOwnProperty 把属性改为
+// non-writable / 访问器时移除 [[ParameterMap]] 条目并固化值)。
+func (a *Array) UnmapParam(name string) {
+	if len(a.MappedCells) == 0 {
+		return
+	}
+	idx, err := strconv.Atoi(name)
+	if err != nil || idx < 0 || idx >= len(a.MappedCells) {
+		return
+	}
+	if cell := a.MappedCells[idx]; cell != nil {
+		// 把当前形参值固化到 Elements / PropDescs, 使解除映射后读到的值不变。
+		if idx < len(a.Elements) {
+			a.Elements[idx] = *cell
+		}
+		if a.PropDescs == nil {
+			a.PropDescs = make(map[string]PropertyDescriptor)
+		}
+		a.PropDescs[name] = DataProperty(*cell)
+	}
+	a.MappedCells[idx] = nil
 }
 
 // holeValue 是数组洞 (elision) 的栈上标记类型。
@@ -107,6 +174,13 @@ func (a *Array) GetProperty(name string) (Value, bool) {
 	switch name {
 	case "length":
 		return NewInt(int64(len(a.Elements))), true
+	}
+
+	// mapped arguments: mapped 索引的 [[Get]] 直接读形参绑定 cell
+	// (规范 10.4.4.2)。优先级最高 —— defineProperty 把索引设为
+	// non-configurable 但未触及 value 时映射仍在, 读的是形参当前值。
+	if cell := a.mappedCell(name); cell != nil {
+		return *cell, true
 	}
 
 	// 显式定义过的描述符 (Object.defineProperty): 访问器调用 getter
@@ -223,6 +297,15 @@ func (a *Array) SetProperty(name string, val Value) {
 // SetPropertyResult 与 SetProperty 语义相同, 返回 [[Set]] 是否成功。
 // false 表示严格模式下 VM 应抛 TypeError (6.2.3.2 PutValue), 非严格静默忽略。
 func (a *Array) SetPropertyResult(name string, val Value) bool {
+	// mapped arguments: mapped 索引的 [[Set]] 直接写形参绑定 cell
+	// (规范 10.4.4.3), 并同步 Elements 供不经描述符通道的读使用。
+	if cell := a.mappedCell(name); cell != nil {
+		*cell = val
+		if idx, err := strconv.Atoi(name); err == nil && idx >= 0 && idx < len(a.Elements) {
+			a.Elements[idx] = val
+		}
+		return true
+	}
 	if name == "length" {
 		// 可以通过设置 length 截断或扩展数组
 		if n, ok := val.(*Number); ok {
