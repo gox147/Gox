@@ -1,0 +1,66 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-22T04:12:25Z",
+  "label": "round60: 同步生成器 yield* 委托",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 6,
+  "base": {
+    "rev": "0400ead",
+    "commit": "0400ead",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "1ba2757",
+    "dirty": false
+  },
+  "ns_per_op": {
+    "base_median": 135956114.0,
+    "candidate_median": 138521022.0,
+    "gain_pct": -1.8865705443743415
+  },
+  "b_per_op": {
+    "base_median": 10743906.0,
+    "candidate_median": 10744090.5
+  },
+  "allocs_per_op": {
+    "base_median": 402948.0,
+    "candidate_median": 402949.0
+  },
+  "rounds_candidate_faster": 1,
+  "rounds_counted": 6,
+  "outlier": "keep",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      135759533.0,
+      136152695.0,
+      138173734.0,
+      137522024.0,
+      134771380.0,
+      134346984.0
+    ],
+    "candidate": [
+      139381439.0,
+      142783625.0,
+      142468737.0,
+      136163208.0,
+      137660605.0,
+      137641356.0
+    ]
+  }
+}
