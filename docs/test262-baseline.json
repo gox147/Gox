@@ -1,11 +1,11 @@
 {
   "说明": "test262 合规率基线 —— 由 test262.yml 在每次跑批通过后自动更新（scripts/check-compliance.py --update-baseline）。它是「上一次通过闸门时的合规率」，不是人工台账。",
   "生成方式": "python3 scripts/check-compliance.py --current <results> --update-baseline",
-  "generated_at": "2026-12-22T07:43:28Z",
-  "commit": "e519fb99b518b2dc83559a544381149c120f74a9",
+  "generated_at": "2026-12-22T08:26:38Z",
+  "commit": "43b3694ffd1d7fb12183d5281776a9ed3fa61097",
   "suite": "language",
-  "rate_pct": 95.5684329011548,
-  "passed": 22924,
+  "rate_pct": 95.61429107433193,
+  "passed": 22935,
   "total": 23987,
   "skipped": 0
 }
