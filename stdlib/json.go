@@ -105,34 +105,28 @@ func setupJSON() *object.Object {
 			}
 		}
 
-		// 解析 space 参数
+		// 解析 space 参数 (ToIntegerOrInfinity 截断; Number/String 包装对象
+		// 按规范 ToNumber/ToString, 调用用户覆写的 valueOf/toString)
 		var indent string
 		if len(args) > 2 {
-			switch s := args[2].(type) {
-			case *object.Number:
-				n := int(s.Value)
-				if n > 0 {
-					if n > 10 {
-						n = 10
-					}
-					for i := 0; i < n; i++ {
-						indent += " "
-					}
-				}
-			case *object.String:
-				if len(s.Value) > 10 {
-					indent = s.Value[:10]
-				} else {
-					indent = s.Value
-				}
+			ind, spErr := jsonSpaceIndent(args[2])
+			if spErr != nil {
+				return spErr
 			}
+			indent = ind
 		}
 
 		// 循环引用检测: 规范要求抛 TypeError。检测放在序列化递归内部
 		// (路径栈 seen) —— 静态 hasCycle 只能查初始值, toJSON/replacer
 		// 动态返回的环形结构 (value-tojson-*-circular /
 		// replacer-function-*-circular 族) 此前漏检, 无限递归直至挂死。
-		result, cyc, tv := jsValueToJSONIndent(val, "", indent, replacerArr, hasReplacerArray, replacerFn, "",
+		// 规范 step 9: wrapper 是普通可扩展对象, 自有 "" 属性为数据属性
+		// (用 CreateDataProperty 语义绕过 Object.prototype 上的同名 setter)。
+		wrapper := object.NewPlainObject()
+		wrapper.DefineOwn("", object.PropertyDescriptor{
+			Value: val, Writable: true, Enumerable: true, Configurable: true,
+		})
+		result, cyc, tv := jsonSerializeProperty("", wrapper, "", indent, replacerArr, hasReplacerArray, replacerFn,
 			map[object.Value]bool{})
 		if tv != nil {
 			return tv // replacer/toJSON 的用户异常如实上抛
@@ -146,26 +140,41 @@ func setupJSON() *object.Object {
 		return object.NewString(result)
 	}))
 
-	// JSON.rawJSON(text) (ES2024): 把 JSON 文本标记为"原始 JSON"。
-	// 此前未注册 (T4 r8DmKW: JSON/rawJSON/isRawJSON not-a-constructor 族)。
-	// 数据本体规范上是内部槽, 这里用不可枚举的标记属性承载, 供 isRawJSON
-	// 品牌校验; JSON.stringify 的 rawJSON 输出通道尚未实现 (T9 领域)。
-	rawJSONMarkerKey := object.NewSymbol("Symbol.rawJSONMarker").Inspect()
+	// JSON.rawJSON(text) (ES2024) 与 isRawJSON:
+	// 规范用 [[IsRawJSON]] 内部槽承载原始 JSON 文本 (不可见属性), 此处经
+	// object.Object 的 rawJSONText 槽实现 —— 不再挂可见标记属性, 因此
+	// getOwnPropertyNames(rawJSON) === ["rawJSON"], 原型为 null, 对象冻结。
 	j.SetBuiltinProperty("rawJSON", object.NewBuiltin("rawJSON", func(args ...object.Value) object.Value {
-		if len(args) == 0 {
-			return object.NewTypeError("JSON.rawJSON: text argument is required")
+		var arg object.Value = object.UndefinedSingleton
+		if len(args) > 0 {
+			arg = args[0]
 		}
-		text := toStr(args[0])
+		text, errv := jsonToStringArg(arg)
+		if errv != nil {
+			return errv
+		}
+		isRawWS := func(c byte) bool {
+			return c == 0x09 || c == 0x0A || c == 0x0D || c == 0x20
+		}
+		if text == "" || isRawWS(text[0]) || isRawWS(text[len(text)-1]) {
+			return object.NewErrorWithName("SyntaxError", "JSON.rawJSON: argument is not valid JSON")
+		}
 		if _, err := parseOrderedJSON(text); err != nil {
 			return object.NewErrorWithName("SyntaxError", "JSON.rawJSON: argument is not valid JSON")
 		}
-		obj := object.NewObject()
-		obj.DefineOwn(rawJSONMarkerKey, object.PropertyDescriptor{
-			Value:        object.TrueSingleton,
+		if text[0] == '{' || text[0] == '[' {
+			return object.NewErrorWithName("SyntaxError", "JSON.rawJSON: argument must be a primitive JSON value")
+		}
+		obj := object.NewPlainObject()
+		obj.Proto = object.NullSingleton
+		obj.DefineOwn("rawJSON", object.PropertyDescriptor{
+			Value:        object.NewString(text),
 			Writable:     false,
-			Enumerable:   false,
+			Enumerable:   true,
 			Configurable: false,
 		})
+		obj.Extensible = false
+		obj.SetRawJSONText(text)
 		return obj
 	}))
 	j.SetBuiltinProperty("isRawJSON", object.NewBuiltin("isRawJSON", func(args ...object.Value) object.Value {
@@ -176,19 +185,22 @@ func setupJSON() *object.Object {
 		if !ok {
 			return object.FalseSingleton
 		}
-		v, found := obj.GetProperty(rawJSONMarkerKey)
-		return object.NewBoolean(found && v == object.TrueSingleton)
+		_, isRaw := obj.RawJSONText()
+		return object.NewBoolean(isRaw)
 	}))
 
 	j.SetBuiltinProperty("parse", object.NewBuiltin("parse", func(args ...object.Value) object.Value {
-		if len(args) == 0 {
-			return object.NewErrorWithName("SyntaxError", "Unexpected end of JSON input")
+		// 规范 step 1: Let JText be ? ToString(text)。
+		// 缺参按 undefined 处理 (ToString → "undefined" → SyntaxError); Symbol 抛
+		// TypeError; 对象经 @@toPrimitive/toString/valueOf, 用户钩子异常传播。
+		var arg object.Value = object.UndefinedSingleton
+		if len(args) > 0 {
+			arg = args[0]
 		}
-		// 规范: 参数先经 ToString 转换，JSON.parse(42) 等价于 JSON.parse("42")
-		if isUndefinedValue(args[0]) {
-			return object.NewErrorWithName("SyntaxError", "undefined is not valid JSON")
+		text, textErr := jsonToStringArg(arg)
+		if textErr != nil {
+			return textErr
 		}
-		text := toStr(args[0])
 		// 用保持键顺序的解析器: encoding/json 直接解析进 map 会让属性顺序
 		// 随机化，导致 JSON.stringify(JSON.parse(x)) 与 x 的键顺序不一致。
 		ordered, perr := parseOrderedJSON(text)
@@ -200,8 +212,12 @@ func setupJSON() *object.Object {
 		result := orderedToValue(ordered)
 		// 支持 reviver 函数
 		if len(args) > 1 && object.IsCallable(args[1]) {
-			holder := object.NewObject()
-			holder.SetProperty("", result)
+			// wrapper 是普通可扩展对象, 自有 "" 属性经 CreateDataProperty
+			// 创建 (绕过 Object.prototype 上的同名 setter)。
+			holder := object.NewPlainObject()
+			holder.DefineOwn("", object.PropertyDescriptor{
+				Value: result, Writable: true, Enumerable: true, Configurable: true,
+			})
 			result = applyReviver(args[1], holder, "")
 		}
 		return result
@@ -406,9 +422,18 @@ func applyReviver(reviver object.Value, holder object.Value, key string) object.
 			}
 		}
 	} else if obj, ok := unwrapped.(*object.Object); ok {
-		// 对象路径: 沿解包后的 target 对象递归; reviver 返回 undefined
-		// ⇒ 删除该属性 (含 InsertOrder 维护)。
-		keys := obj.EnumerableKeys()
+		// 对象路径: 规范 EnumerableOwnPropertyNames(val, "key") 必须落在
+		// 原值 val 上 (Proxy 触发 ownKeys/gOPD trap 并传播异常)。
+		var keys []string
+		if _, isProxyVal := val.(*object.Proxy); isProxyVal {
+			var kerr object.Value
+			keys, kerr = jsonEnumerableKeysChecked(val)
+			if kerr != nil {
+				return kerr
+			}
+		} else {
+			keys = obj.EnumerableKeys()
+		}
 		for _, k := range keys {
 			childVal := applyReviver(reviver, obj, k)
 			// 同数组路径: 子递归的错误值原样向上传播。
@@ -876,9 +901,17 @@ func parseOrderedValue(dec *json.Decoder) (*orderedValue, error) {
 func orderedToValue(v *orderedValue) object.Value {
 	switch v.kind {
 	case kindObject:
-		obj := object.NewObject()
+		// 规范: JSON.parse 生成普通对象 (原型 %Object.prototype%), 各属性按
+		// CreateDataProperty 定义 —— 绕过原型上的 setter 且 "__proto__" 是
+		// 普通自有数据属性 (S15.12.2_A1)。
+		obj := object.NewPlainObject()
 		for _, k := range v.obj.keys {
-			obj.SetProperty(k, orderedToValue(v.obj.values[k]))
+			obj.DefineOwn(k, object.PropertyDescriptor{
+				Value:        orderedToValue(v.obj.values[k]),
+				Writable:     true,
+				Enumerable:   true,
+				Configurable: true,
+			})
 		}
 		return obj
 	case kindArray:

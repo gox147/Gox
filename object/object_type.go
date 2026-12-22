@@ -103,6 +103,9 @@ type Object struct {
 	// object→runtime / object→stdlib 的循环依赖; 品牌检查即"该槽非 nil"。
 	// 派生类 (extends ShadowRealm) 实例同样靠此槽被内建方法认出。
 	shadowRealmSlot interface{} // Namespace 非 nil 表示本对象是 Module Namespace Exotic Object
+	// rawJSONText 非空表示对象带 [[IsRawJSON]] 内部槽 (JSON.rawJSON 产物),
+	// JSON.stringify 直接输出该原始文本。内部槽不可被 JS 枚举/观察。
+	rawJSONText string
 	// (ECMA-262 10.4.6): 自带 exotic 内部方法 (动态查询导出、排序键、恒不可
 	// 扩展/原型为 null、[[Set]] 恒 false、未初始化绑定抛 ReferenceError)。
 	Namespace NamespaceProvider
@@ -137,6 +140,21 @@ func (o *Object) Type() ObjectType { return OBJECT_OBJ }
 // IsExtensible / PreventExtensions 让 *Object 满足 extensibility 接口,
 // 供 object.IsExtensible / PreventExtensions 统一分发 (与 *Array 同构)。
 func (o *Object) IsExtensible() bool { return o.Extensible }
+
+// SetRawJSONText 标记对象带有 [[IsRawJSON]] 内部槽并记录原始 JSON 文本。
+func (o *Object) SetRawJSONText(s string) {
+	if o != nil {
+		o.rawJSONText = s
+	}
+}
+
+// RawJSONText 返回 [[IsRawJSON]] 内部槽文本; 无该槽时 ok=false。
+func (o *Object) RawJSONText() (string, bool) {
+	if o == nil || o.rawJSONText == "" {
+		return "", false
+	}
+	return o.rawJSONText, true
+}
 
 // IsToStringTagSymbol 报告 sym 是否是全局 Symbol.toStringTag。
 func IsToStringTagSymbol(sym *Symbol) bool {
