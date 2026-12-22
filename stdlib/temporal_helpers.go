@@ -1206,6 +1206,37 @@ func checkCalendarString(s string) object.Value {
 	return tgRange("Invalid calendar ID: " + s)
 }
 
+// checkCalendarIDStrict 校验构造器 calendar 参数：必须是规范 calendar ID
+// 本身（CalId 字符集 + 仅 iso8601），不把 ISO 8601 字符串当作日历注解载体。
+// （ToTemporalCalendarIdentifier 的属性包/withCalendar 路径仍走宽松版。）
+func checkCalendarIDStrict(s string) object.Value {
+	lower := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c > 127 {
+			return tgRange("Invalid calendar ID: " + s)
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		lower = append(lower, c)
+	}
+	id := string(lower)
+	if id == "" {
+		return tgRange("empty string is not a valid calendar ID")
+	}
+	for _, c := range []byte(id) {
+		ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+		if !ok {
+			return tgRange("Invalid calendar ID: " + s)
+		}
+	}
+	if id != object.DefaultCalendarID {
+		return tgRange("Unsupported calendar: " + id)
+	}
+	return nil
+}
+
 // checkCalendarProp 校验属性包上的 calendar 字段:
 // 缺失/undefined → 无错; Calendar 实例 → 校验其 ID;
 // 非字符串 → TypeError; 非法/不支持 → RangeError。
@@ -1299,7 +1330,7 @@ func ctorCalendarID(v object.Value) (string, object.Value) {
 	if !ok {
 		return "", tgType("calendar must be a string")
 	}
-	if e := checkCalendarString(s.Value); e != nil {
+	if e := checkCalendarIDStrict(s.Value); e != nil {
 		return "", e
 	}
 	return object.DefaultCalendarID, nil

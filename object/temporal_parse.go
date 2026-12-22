@@ -511,7 +511,8 @@ func (p *isoScanner) parseAnnotations(f *TemporalFields) bool {
 			calCritical = critical
 			continue
 		}
-		// 偏移注解 ([+02:00] / [-05:30:15]): 本身就是时区。
+		// 偏移注解 ([+02:00]): 本身就是时区标识符，须满足 UTCOffsetName 文法
+		// (只到分钟；秒/小数秒一律非法，即使小数部分为 0)。
 		if body[0] == '+' || body[0] == '-' {
 			if tz != "" {
 				return false
@@ -519,6 +520,9 @@ func (p *isoScanner) parseAnnotations(f *TemporalFields) bool {
 			sub := &isoScanner{s: body}
 			var tf TemporalFields
 			if !sub.parseOffset(&tf) || !sub.eof() {
+				return false
+			}
+			if !IsValidTimeZoneID(body) {
 				return false
 			}
 			f.OffsetSeconds = tf.OffsetSeconds
@@ -539,7 +543,10 @@ func (p *isoScanner) parseAnnotations(f *TemporalFields) bool {
 			}
 			continue
 		}
-		if !isAsciiAlphaNumExt(body) || tz != "" {
+		// 时区注解必须是**有效**的 TimeZoneIdentifier（IANA 名或偏移标识符）：
+		// 语法匹配但宿主不存在的名字（如 [Bad/IANA/00]）按 ParseISODateTime
+		// 规范在任何入口都抛 RangeError——即使 plain 类型最终会忽略该注解。
+		if !isAsciiAlphaNumExt(body) || tz != "" || !isValidTimeZoneAnnotationID(body) {
 			return false
 		}
 		tz = body
@@ -563,6 +570,30 @@ func parseCalendarAnnotation(body string) string {
 		}
 	}
 	return v
+}
+
+// isValidTimeZoneAnnotationID 校验 [ ... ] 里的时区注解是否满足
+// TimeZoneIANAName 语法：按 '/' 分段，每段必须非空且以 ASCII 字母开头
+// (或为 "."/"..")。注意这里只做**文法**校验，不查 tzdb 是否可用——
+// plain/instant 类型会忽略注解，但语法不合法的名字（如 [Bad/IANA/00]）
+// 必须按 ParseISODateTime 规范抛 RangeError。
+func isValidTimeZoneAnnotationID(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, comp := range strings.Split(id, "/") {
+		if comp == "" {
+			return false
+		}
+		if comp == "." || comp == ".." {
+			continue
+		}
+		c := comp[0]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			return false
+		}
+	}
+	return true
 }
 
 // isAsciiAlphaNumExt 检查是否为合法的时区标识符字符集合。

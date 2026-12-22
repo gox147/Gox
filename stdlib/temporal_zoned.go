@@ -471,11 +471,11 @@ func setupTemporalZonedDateTime(temporal *object.Object, reg *object.RealmRegist
 			}
 			tzid = tz
 		}
-		// 第三参 calendar: undefined 缺省; 其余值 (含 null/number/object)
-		// 按 ToTemporalCalendarIdentifier 校验 (calendar-wrong-type 族)。
+		// 第三参 calendar: undefined 缺省; 其余值按规范 calendar ID 严格校验
+		// (ISO 8601 字符串不能当 calendar 名; calendar-invalid-iso-string 族)。
 		cal := object.DefaultCalendarID
 		if len(args) > 2 && args[2] != object.UndefinedSingleton {
-			c, cErr := toCalendarIDValue(args[2])
+			c, cErr := ctorCalendarID(args[2])
 			if cErr != nil {
 				return cErr
 			}
