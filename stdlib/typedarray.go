@@ -408,11 +408,15 @@ func buildTypedArrayGlobals(env *runtime.Environment, reg *object.RealmRegistry)
 		}
 	}
 	// Symbol.iterator = values (规范同函数对象; 这里语义等价即可)。
+	// 描述符须 {writable:true, enumerable:false, configurable:true} ——
+	// BuiltinSymbolProperty 是 writable:false 的数据属性形态, 方法要用
+	// BuiltinSymbolMethodProperty (TypedArray/prototype/Symbol.iterator.js)。
 	if v, ok := taProto.GetProperty("values"); ok {
-		taProto.SetBuiltinSymbolProperty(object.GetGlobalSymbol("Symbol.iterator"), v)
+		taProto.DefineOwnSymbolProperty(object.GetGlobalSymbol("Symbol.iterator"), object.BuiltinSymbolMethodProperty(v))
 	}
 	// Symbol.toStringTag getter: TA 实例返回构造器名, 其他 receiver 返回 undefined。
-	taProto.DefineSymbolAccessor(object.GetGlobalSymbol("Symbol.toStringTag"),
+	// 访问器属性须 enumerable:false (Symbol.toStringTag/prop-desc.js)。
+	taProto.DefineSymbolAccessorNonEnumerable(object.GetGlobalSymbol("Symbol.toStringTag"),
 		object.NewBuiltinMethod("get [Symbol.toStringTag]", func(this object.Value, args ...object.Value) object.Value {
 			if ta, ok := this.(*object.TypedArray); ok {
 				return object.NewString(ta.Kind.Name)

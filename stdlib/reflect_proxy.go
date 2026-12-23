@@ -247,8 +247,7 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		if ta, ok := target.(*object.TypedArray); ok {
 			if sym, isSym := keyVal.(*object.Symbol); isSym {
 				if receiver == object.Value(ta) {
-					ta.SetSymbolProperty(sym, val)
-					return object.TrueSingleton
+					return object.NewBoolean(ta.SetSymbolPropertyResult(sym, val))
 				}
 				okSet, errVal := reflectSetDataOnReceiver(keyVal, val, receiver)
 				if errVal != nil {
@@ -256,6 +255,11 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 				}
 				return object.NewBoolean(okSet)
 			} else if f, isCanonical := object.CanonicalNumericIndexString(key); isCanonical {
+				// ES2026 immutable buffer: 规范 [[Set]] 在区分 receiver 之前
+				// 就返回 false (不做值转换、不写 receiver)。
+				if ta.Buffer != nil && ta.Buffer.Immutable {
+					return object.FalseSingleton
+				}
 				if receiver == object.Value(ta) {
 					okSet, errVal := ta.SetOwnE(key, val)
 					if errVal != nil {
@@ -1075,6 +1079,28 @@ func reflectOrdinarySet(target object.Value, keyVal object.Value, val, receiver 
 	}
 	cur := target
 	for depth := 0; cur != nil && depth < 64; depth++ {
+		// 原型链上遇到 TypedArray: 规范数值索引键走 Integer-Indexed [[Set]]
+		// (receiver 与 TA 相同则转换并写元素; 否则无效索引直接 true、有效索引
+		// 在 receiver 上建数据属性)。
+		if ta, isTA := cur.(*object.TypedArray); isTA {
+			if _, isSym := keyVal.(*object.Symbol); !isSym {
+				if f, canon := object.CanonicalNumericIndexString(reflectKeyString(keyVal)); canon {
+					if ta.Buffer != nil && ta.Buffer.Immutable {
+						return false, nil
+					}
+					if receiver == object.Value(ta) {
+						if errv := ta.SetElementAt(f, val); errv != nil {
+							return false, errv
+						}
+						return true, nil
+					}
+					if !ta.IsValidIntegerIndex(f) {
+						return true, nil
+					}
+					return reflectSetDataOnReceiver(keyVal, val, receiver)
+				}
+			}
+		}
 		d, found := reflectOwnDesc(cur, keyVal)
 		if !found {
 			parent := object.ProtoOf(cur)

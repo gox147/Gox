@@ -396,6 +396,19 @@ func (vm *VM) proxyForwardSet(target object.Value, key string, val, receiver obj
 	ownFound := false
 	cur := target
 	for depth := 0; depth < 4096; depth++ {
+		// TypedArray 的 [[Set]] 对规范数值索引键先于 OrdinarySet 裁决:
+		// 无效索引直接返回 true (不建属性、不查原型链上的同名 setter);
+		// immutable buffer 直接返回 false。
+		if ta, isTA := cur.(*object.TypedArray); isTA {
+			if f, canon := object.CanonicalNumericIndexString(key); canon {
+				if ta.Buffer != nil && ta.Buffer.Immutable {
+					return nil
+				}
+				if !ta.IsValidIntegerIndex(f) {
+					return nil
+				}
+			}
+		}
 		if store, ok := cur.(object.OwnPropertyStore); ok {
 			if d, found := store.OwnDescriptor(key); found {
 				ownDesc, ownFound = d, true
@@ -722,4 +735,41 @@ func (vm *VM) proxyConstruct(proxy *object.Proxy, args []object.Value, newTarget
 		return nil, typeErrorThrow("proxy [[Construct]] must return an object")
 	}
 	return res, nil
+}
+
+// findTypedArrayInProtoChain 返回 obj 原型链上的首个 TypedArray (不含 obj 自身)。
+// 普通接收者 (Object/Array/String 包装等) 赋值时, 规范 OrdinarySet 会沿原型链
+// 走到 TypedArray 的 [[Set]] (Integer-Indexed exotic)。
+func findTypedArrayInProtoChain(obj object.Value) *object.TypedArray {
+	cur := object.ProtoOf(obj)
+	for i := 0; cur != nil && i < 64; i++ {
+		if ta, ok := cur.(*object.TypedArray); ok {
+			return ta
+		}
+		cur = object.ProtoOf(cur)
+	}
+	return nil
+}
+
+// typedArrayProtoSet 处理赋值落到原型链上 TypedArray 的规范数值索引键的情形:
+//   - immutable buffer → false (不建属性; 严格模式由调用方抛 TypeError);
+//   - 无效索引 → true, 不建属性、不转换值;
+//   - 有效索引 → handled=false, 交回既有路径在 receiver 上建数据属性 (不转换值)。
+func typedArrayProtoSet(receiver object.Value, ta *object.TypedArray, name string, val object.Value) (handled bool, ok bool) {
+	f, canon := object.CanonicalNumericIndexString(name)
+	if !canon {
+		return false, false
+	}
+	if st, isStore := receiver.(object.OwnPropertyStore); isStore {
+		if _, own := st.OwnDescriptor(name); own {
+			return false, false
+		}
+	}
+	if ta.Buffer != nil && ta.Buffer.Immutable {
+		return true, false
+	}
+	if !ta.IsValidIntegerIndex(f) {
+		return true, true
+	}
+	return false, false
 }

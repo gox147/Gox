@@ -966,6 +966,20 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 		if sym, ok := index.(*object.Symbol); ok {
 			return vm.setSymbolPropertyStrict(o, sym, val)
 		}
+		// 原型链上有 TypedArray (Object.setPrototypeOf([], ta)) 且自身无该属性:
+		// OrdinarySet 落到 TA 的 [[Set]] (规范数值索引: immutable→false /
+		// 无效索引→不建属性直接成功)。
+		if o.GetProto() != object.ArrayProto {
+			if ta := findTypedArrayInProtoChain(o); ta != nil {
+				if handled, okSet := typedArrayProtoSet(o, ta, toJSString(index), val); handled {
+					if !okSet && vm.currentFrameIsStrict() {
+						return vm.throwNamedOrHandled("TypeError",
+							"Cannot assign to read only property '%s' of object", toJSString(index))
+					}
+					return nil
+				}
+			}
+		}
 		// 已通过 Object.defineProperty 定义过描述符的数组, 索引写走
 		// SetProperty 的描述符语义 (访问器调 setter / 不可写静默失败)。
 		// PropDescs 为空时走下方快速路径, 行为与此前完全一致。
@@ -1077,6 +1091,15 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 		// 静默忽略, [[Set]] 恒 true); 此前 int(n.Value) 截断, x[1.5]=v 会
 		// 错写元素 1、x[-0]=v 错写元素 0。
 		if n, ok := index.(*object.Number); ok {
+			// ES2026 immutable buffer: Number 键都是规范数值索引字符串,
+			// [[Set]] 在值转换之前直接返回 false (严格模式抛 TypeError)。
+			if o.Buffer != nil && o.Buffer.Immutable {
+				if vm.currentFrameIsStrict() {
+					return vm.throwNamedOrHandled("TypeError",
+						"Cannot assign to read only property '%s' of object", toJSString(index))
+				}
+				return nil
+			}
 			if errV := o.SetElementValidated(n.Value, val); errV != nil {
 				return vm.throwValue(errV)
 			}
@@ -1108,6 +1131,16 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 			o.SetSymbolProperty(sym, val)
 			return nil
 		}
+		// 原型链上有 TypedArray 时同样按 [[Set]] 处理 (规范数值索引)。
+		if ta := findTypedArrayInProtoChain(o); ta != nil {
+			if handled, okSet := typedArrayProtoSet(o, ta, toJSString(index), val); handled {
+				if !okSet && vm.currentFrameIsStrict() {
+					return vm.throwNamedOrHandled("TypeError",
+						"Cannot assign to read only property '%s' of object", toJSString(index))
+				}
+				return nil
+			}
+		}
 		// String 包装的 length/索引只读 (PrimitiveObject.SetProperty 内部拦截)
 		o.SetProperty(toJSString(index), val)
 	case *object.Object:
@@ -1129,11 +1162,15 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 		// 原型链上有 Proxy: [[Set]] 经其 set trap 分发 (receiver 保持 obj;
 		// set/trap-is-null-receiver、set/trap-is-missing-receiver-multiple-
 		// calls 族)。
-		name := ""
-		if s, isStr := index.(*object.String); isStr {
-			name = s.Value
-		} else {
-			name = toJSString(index)
+		name := toJSString(index)
+		if ta := findTypedArrayInProtoChain(o); ta != nil {
+			if handled, okSet := typedArrayProtoSet(o, ta, name, val); handled {
+				if !okSet && vm.currentFrameIsStrict() {
+					return vm.throwNamedOrHandled("TypeError",
+						"Cannot assign to read only property '%s' of object", name)
+				}
+				return nil
+			}
 		}
 		okSet, err := vm.setPropProtoAware(o, name, val)
 		if err != nil {

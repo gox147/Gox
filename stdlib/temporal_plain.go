@@ -141,6 +141,9 @@ func setupTemporalPlainDateTime(temporal *object.Object, reg *object.RealmRegist
 			}
 			dt.Time = pt.ISOTime()
 		}
+		if !object.ISODateTimeInRange(dt) {
+			return tgRange("PlainDateTime is outside of supported range")
+		}
 		return object.NewTemporalPlainDateTime(dt, t.CalendarID())
 	})
 
@@ -158,6 +161,9 @@ func setupTemporalPlainDateTime(temporal *object.Object, reg *object.RealmRegist
 		}
 		dt := t.ISODateTime()
 		dt.Date = pd.ISODate()
+		if !object.ISODateTimeInRange(dt) {
+			return tgRange("PlainDateTime is outside of supported range")
+		}
 		return object.NewTemporalPlainDateTime(dt, t.CalendarID())
 	})
 
@@ -189,7 +195,7 @@ func setupTemporalPlainDateTime(temporal *object.Object, reg *object.RealmRegist
 			overflow = overflowTmp
 		}
 		res, ok := object.AddDateTime(t.ISODateTime(), d, overflow)
-		if !ok {
+		if !ok || !object.ISODateTimeInRange(res) {
 			return tgRange("Result is outside of supported range")
 		}
 		return object.NewTemporalPlainDateTime(res, t.CalendarID())
@@ -222,7 +228,7 @@ func setupTemporalPlainDateTime(temporal *object.Object, reg *object.RealmRegist
 			overflow = overflowTmp
 		}
 		res, ok := object.AddDateTime(t.ISODateTime(), d.Negated(), overflow)
-		if !ok {
+		if !ok || !object.ISODateTimeInRange(res) {
 			return tgRange("Result is outside of supported range")
 		}
 		return object.NewTemporalPlainDateTime(res, t.CalendarID())
@@ -426,6 +432,9 @@ func setupTemporalPlainDateTime(temporal *object.Object, reg *object.RealmRegist
 		if !object.IsValidISOTime(time) {
 			return tgRange("Invalid ISO time")
 		}
+		if !object.ISODateTimeInRange(object.ISODateTime{Date: date, Time: time}) {
+			return tgRange("PlainDateTime is outside of supported range")
+		}
 		cal := ""
 		if len(args) > 9 {
 			cid, cerr := ctorCalendarID(args[9])
@@ -457,7 +466,13 @@ func setupTemporalPlainDateTime(temporal *object.Object, reg *object.RealmRegist
 			if _, oe := readOverflowOption(argAt(args, 1)); oe != nil {
 				return oe
 			}
-			return object.NewTemporalPlainDateTime(object.ISODateTime{Date: v.ISODate()}, object.DefaultCalendarID)
+			dt := object.ISODateTime{Date: v.ISODate()}
+			// PlainDate 下界 -271821-04-19 的 00:00 不是合法 PlainDateTime
+			// (下界含 00:00:00.000000001)，转换必须 RangeError。
+			if !object.ISODateTimeInRange(dt) {
+				return tgRange("PlainDateTime is outside of supported range")
+			}
+			return object.NewTemporalPlainDateTime(dt, object.DefaultCalendarID)
 		case *object.TemporalZonedDateTime:
 			if _, oe := readOverflowOption(argAt(args, 1)); oe != nil {
 				return oe
@@ -496,6 +511,9 @@ func setupTemporalPlainDateTime(temporal *object.Object, reg *object.RealmRegist
 			dt, ferr := raw.regulate(fromOverflow)
 			if ferr != nil {
 				return ferr
+			}
+			if !object.ISODateTimeInRange(dt) {
+				return tgRange("PlainDateTime is outside of supported range")
 			}
 			return object.NewTemporalPlainDateTime(dt, object.DefaultCalendarID)
 		}

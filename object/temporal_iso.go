@@ -436,10 +436,16 @@ func AddDateDuration(d ISODate, years, months, weeks, days int32, overflow strin
 	out := ISODate{Year: int32(y), Month: int32(m), Day: int32(day)}
 	// 周与日直接折算成天数加在 epoch 天上，天然处理月末/跨年
 	ed := out.EpochDays() + int64(weeks)*7 + int64(days)
-	if !IsValidEpochDays(ed) {
+	res := ISODateFromEpochDays(ed)
+	// 可表示区间是 ISO 日期的 (ISODateInRange)，**不是** Instant 的
+	// ±10^8 epoch 天: 下界 -271821-04-19 比 epoch 下界 (-271821-04-20)
+	// 还早两天。此前用 IsValidEpochDays 卡会误伤 PlainDate 的下界加减
+	// (PlainDate/prototype/add|subtract limits 族: 结果正好落在
+	// -271821-04-19 却被判越界)。
+	if !ISODateInRange(res) {
 		return ISODate{}, false
 	}
-	return ISODateFromEpochDays(ed), true
+	return res, true
 }
 
 // DiffISODate 计算 from 到 to 的日期差 (按最大单位 largestUnit 截断)。

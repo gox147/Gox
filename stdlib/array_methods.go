@@ -784,39 +784,27 @@ func setupArrayProto() *object.Object {
 		return object.NewBoolean(true)
 	}))
 
-	// flatMap(callback, thisArg): 先 map 再 flat(1)
+	// flatMap(mappingFn, thisArg): 规范 sec-array.prototype.flatmap。
+	//   1. O = ToObject(this); 2. sourceLen = LengthOfArrayLike(O)
+	//   3. IsCallable(mappingFn) 否则 TypeError
+	//   4. A = ArraySpeciesCreate(O, 0)
+	//   5. FlattenIntoArray(A, O, sourceLen, 0, 1, mappingFn, thisArg)
+	// 此前直接 append 进新 Array: 绕过 @@species (create-species*-custom-ctor
+	// 族)、把 Proxy/类数组包装当普通值、且不按 FlattenIntoArray 读嵌套数组
+	// 的 length/索引 (proxy-access-count 族)。
 	p.SetBuiltinProperty("flatMap", object.NewBuiltinMethod("flatMap", func(this object.Value, args ...object.Value) object.Value {
 		l, callback, thisArg, errVal := arrayCallbackArgs("flatMap", this, args)
 		if errVal != nil {
 			return errVal
 		}
-		var result []object.Value
-		for i := int64(0); i < l.n; i++ {
-			if !l.has(i) {
-				continue
-			}
-			elem := l.get(i)
-			if l.err != nil {
-				return l.err
-			}
-			mapped := object.CallFunction(callback, thisArg,
-				elem,
-				object.NewInt(i),
-				l.obj,
-			)
-			if thrown := callbackThrown(); thrown != nil {
-				return thrown
-			}
-			if mapped == nil {
-				mapped = object.UndefinedSingleton
-			}
-			if mappedArr, ok := mapped.(*object.Array); ok {
-				result = append(result, mappedArr.Elements...)
-			} else {
-				result = append(result, mapped)
-			}
+		a, spErr := arraySpeciesCreate(l, 0)
+		if spErr != nil {
+			return spErr
 		}
-		return object.NewArray(result)
+		if _, nerr := flattenIntoArrayGo(a, l, l.n, 0, 1, callback, thisArg); nerr != nil {
+			return nerr
+		}
+		return a
 	}))
 
 	// ===== 迭代器方法 (ES6): 返回真正的迭代器对象 =====
@@ -1359,37 +1347,49 @@ func setupArrayProto() *object.Object {
 		return object.NewNumber(-1)
 	}))
 
-	// flat(depth): 扁平化数组。depth 默认 1，Infinity 表示完全展开
+	// flat([depth]): 规范 sec-array.prototype.flat。
+	//   1. O = ToObject(this); 2. sourceLen = LengthOfArrayLike(O)
+	//   3. depthNum = 1; depth 不为 undefined 时 ToIntegerOrInfinity(depth)
+	//   5. depthNum < 0 → 0
+	//   6. A = ArraySpeciesCreate(O, 0)
+	//   7. FlattenIntoArray(A, O, sourceLen, 0, depthNum)
+	// 此前忽略 species (non-object-ctor-throws 族)、depth 显式 undefined 当作
+	// NaN→0 (non-numeric-depth-should-not-throw)、Symbol/空原型对象不抛错
+	// (symbol-object-create-null-depth-throws)。CreateDataPropertyOrThrow 失败
+	// 需 TypeError (target-array-non-extensible 族)。
 	p.SetBuiltinProperty("flat", object.NewBuiltinMethod("flat", func(this object.Value, args ...object.Value) object.Value {
 		l, errVal := asArrayLike("flat", this)
 		if errVal != nil {
 			return errVal
 		}
-		depth := 1
-		if len(args) > 0 {
-			d := toFloat(args[0])
-			switch {
-			case math.IsInf(d, 1):
-				depth = flatInfiniteDepth
-			case math.IsNaN(d):
+		depth := int64(1)
+		if len(args) > 0 && !isUndefinedValue(args[0]) {
+			switch args[0].(type) {
+			case *object.Symbol:
+				return object.NewTypeError("Cannot convert a Symbol value to a number")
+			case *object.BigInt:
+				return object.NewTypeError("Cannot convert a BigInt value to a number")
+			}
+			d, derr := toIntegerOrInfinity(args[0])
+			if derr != nil {
+				return derr
+			}
+			if thrown := callbackThrown(); thrown != nil {
+				return thrown
+			}
+			depth = d
+			if depth < 0 {
 				depth = 0
-			default:
-				depth = int(toInt(args[0]))
-				if depth < 0 {
-					depth = 0
-				}
 			}
 		}
-		elements := make([]object.Value, 0, l.n)
-		for i := int64(0); i < l.n; i++ {
-			if l.has(i) {
-				elements = append(elements, l.get(i))
-			}
-			if l.err != nil {
-				return l.err
-			}
+		a, spErr := arraySpeciesCreate(l, 0)
+		if spErr != nil {
+			return spErr
 		}
-		return object.NewArray(flatArray(elements, depth))
+		if _, nerr := flattenIntoArrayGo(a, l, l.n, 0, depth, nil, nil); nerr != nil {
+			return nerr
+		}
+		return a
 	}))
 
 	// 按规范标注各方法的 length（形参个数）。propertyHelper 的 length.js
@@ -1947,6 +1947,72 @@ func nextFlatDepth(depth int) int {
 		return depth
 	}
 	return depth - 1
+}
+
+// flattenIntoArrayGo 实现规范 FlattenIntoArray(target, source, sourceLen,
+// start, depth[, mapperFunction, thisArg]) (sec-flattenintoarray):
+//   - 逐索引 HasProperty → Get (Proxy / 访问器 / 类数组都按规范可见)；
+//   - mapperFunction 存在时对每个存在元素调用 (仅本层, 递归不带 mapper)；
+//   - depth > 0 且元素是数组 (IsArray, 穿透 Proxy) 时读其 length 递归展开；
+//   - 否则 CreateDataPropertyOrThrow(target, ToString(targetIndex), element),
+//     失败 (不可扩展 / 不可配置 / 不可写) 必须抛 TypeError。
+//
+// 返回 (新的 targetIndex, 错误值)。
+func flattenIntoArrayGo(target object.Value, source *arrayLike, sourceLen, start, depth int64, mapper, thisArg object.Value) (int64, object.Value) {
+	targetIndex := start
+	for si := int64(0); si < sourceLen; si++ {
+		if source.err != nil {
+			return 0, source.err
+		}
+		if !source.has(si) {
+			if source.err != nil {
+				return 0, source.err
+			}
+			continue
+		}
+		elem := source.get(si)
+		if source.err != nil {
+			return 0, source.err
+		}
+		if mapper != nil {
+			mapped := object.CallFunction(mapper, thisArg, elem, object.NewInt(si), source.obj)
+			if thrown := callbackThrown(); thrown != nil {
+				return 0, thrown
+			}
+			if mapped == nil {
+				mapped = object.UndefinedSingleton
+			}
+			elem = mapped
+		}
+		shouldFlatten := false
+		if depth > 0 {
+			isArr, aerr := isArrayValueOrThrow(elem)
+			if aerr != nil {
+				return 0, aerr
+			}
+			shouldFlatten = isArr
+		}
+		if shouldFlatten {
+			sub, serr := asArrayLike("flat", elem)
+			if serr != nil {
+				return 0, serr
+			}
+			next, nerr := flattenIntoArrayGo(target, sub, sub.n, targetIndex, depth-1, nil, nil)
+			if nerr != nil {
+				return 0, nerr
+			}
+			targetIndex = next
+			continue
+		}
+		if targetIndex >= 9007199254740991 {
+			return 0, object.NewTypeError("FlattenIntoArray: target index exceeds 2^53 - 1")
+		}
+		if derr := setIndexValueOrErr(target, targetIndex, elem); derr != nil {
+			return 0, derr
+		}
+		targetIndex++
+	}
+	return targetIndex, nil
 }
 
 // defaultSortLess 实现 Array.prototype.sort 的默认比较 (规范 SortCompare):

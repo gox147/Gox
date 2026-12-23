@@ -3547,6 +3547,22 @@ func setPrototypeViaInternal(target, proto object.Value) (bool, object.Value) {
 		t.FuncPrototype = proto
 		return true, nil
 	}
+	// 其余对象类型 (包装对象 / TypedArray / 内建实例等): OrdinarySetPrototypeOf
+	// —— 可扩展即可改, 需环检测; 写入槽位由 object.SetInstanceProto 统一负责。
+	// 此前这些类型一律落到末尾返回 false, 导致 Object.setPrototypeOf(new String(""), ta)
+	// 等报 "[[SetPrototypeOf]] returned false"。
+	if isNullValue(proto) {
+		proto = object.NullSingleton
+	}
+	if !object.IsExtensible(target) {
+		return false, nil
+	}
+	if protoChainContains(proto, target) {
+		return false, nil
+	}
+	if object.SetInstanceProto(target, proto) {
+		return true, nil
+	}
 	return false, nil
 }
 

@@ -107,6 +107,9 @@ func setupTemporalPlainDate(temporal *object.Object, reg *object.RealmRegistry) 
 		if merr != nil {
 			return merr
 		}
+		if !object.ISODateInRange(d) {
+			return tgRange("PlainDate is outside of supported range")
+		}
 		return object.NewTemporalPlainDate(d, t.CalendarID())
 	})
 
@@ -186,7 +189,11 @@ func setupTemporalPlainDate(temporal *object.Object, reg *object.RealmRegistry) 
 			}
 			time = pt.ISOTime()
 		}
-		return object.NewTemporalPlainDateTime(object.ISODateTime{Date: t.ISODate(), Time: time}, t.CalendarID())
+		dt := object.ISODateTime{Date: t.ISODate(), Time: time}
+		if !object.ISODateTimeInRange(dt) {
+			return tgRange("PlainDateTime is outside of supported range")
+		}
+		return object.NewTemporalPlainDateTime(dt, t.CalendarID())
 	})
 
 	tgMethod(proto, "toPlainYearMonth", func(this object.Value, args ...object.Value) object.Value {
@@ -195,7 +202,8 @@ func setupTemporalPlainDate(temporal *object.Object, reg *object.RealmRegistry) 
 			return tgTypeBadThis("PlainDate")
 		}
 		d := t.ISODate()
-		return object.NewTemporalPlainYearMonth(d.Year, d.Month, d.Day, t.CalendarID())
+		// referenceISODay 固定 1 (不是原日期的 day): toPlainYearMonth 丢日。
+		return object.NewTemporalPlainYearMonth(d.Year, d.Month, 1, t.CalendarID())
 	})
 
 	tgMethod(proto, "toPlainMonthDay", func(this object.Value, args ...object.Value) object.Value {
@@ -298,6 +306,9 @@ func setupTemporalPlainDate(temporal *object.Object, reg *object.RealmRegistry) 
 		if !object.IsValidISODate(d) {
 			return tgRange("Invalid ISO date")
 		}
+		if !object.ISODateInRange(d) {
+			return tgRange("PlainDate is outside of supported range")
+		}
 		cal := ""
 		if len(args) > 3 {
 			cid, cerr := ctorCalendarID(args[3])
@@ -372,6 +383,9 @@ func setupTemporalPlainDate(temporal *object.Object, reg *object.RealmRegistry) 
 			d, ferr := raw.regulate(fromOverflow)
 			if ferr != nil {
 				return ferr
+			}
+			if !object.ISODateInRange(d) {
+				return tgRange("PlainDate is outside of supported range")
 			}
 			return object.NewTemporalPlainDate(d, object.DefaultCalendarID)
 		}

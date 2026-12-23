@@ -283,10 +283,10 @@ func toBigIntE(v Value) (Value, Value) {
 	case *BigInt:
 		return t, nil
 	case *Number:
-		if math.IsNaN(t.Value) || math.IsInf(t.Value, 0) || t.Value != math.Trunc(t.Value) {
-			return nil, NewRangeError("Cannot convert %v to a BigInt", t.Value)
-		}
-		return bigIntFromFloat(t.Value), nil
+		// 规范 ToBigInt(Number) 一律抛 TypeError (BigInt Conversions 表);
+		// 此前按"整数就收"实现, 导致 BigInt 视图 `ta[0] = 1` 不抛错
+		// (TypedArrayConstructors/internals/Set/BigInt/number-tobigint)。
+		return nil, NewTypeError("Cannot convert a Number value to a BigInt")
 	case *Boolean:
 		if t.Value {
 			return NewBigInt(big.NewInt(1)), nil
@@ -451,7 +451,7 @@ func (t *TypedArray) SetOwnE(name string, val Value) (bool, Value) {
 	if t.PropDescs != nil {
 		if d, ok := t.PropDescs[name]; ok && !d.Deleted {
 			if acc, isAcc := d.Value.(*Accessor); isAcc {
-				if acc.Setter == nil {
+				if acc.Setter == nil || !IsCallable(acc.Setter) {
 					return false, nil
 				}
 				CallFunction(acc.Setter, t, val)
@@ -503,6 +503,14 @@ func (t *TypedArray) DeleteOwn(name string) bool {
 	}
 	if t.PropDescs != nil {
 		if d, ok := t.PropDescs[name]; ok && !d.Deleted {
+			// OrdinaryDelete: 不可配置自有没有 delete 成功, [[Delete]] 返回
+			// false 且属性保留 (internals/Delete key-is-not-*-index 的 strict/
+			// non-strict 两态; 也是 propertyHelper.isConfigurable 删属性再查
+			// 的落点 —— DefineOwnProperty key-is-symbol / non-extensible-
+			// redefine-key 族由此通过)。
+			if !d.Configurable {
+				return false
+			}
 			d.Deleted = true
 			t.PropDescs[name] = d
 			if t.Props != nil {
@@ -829,14 +837,26 @@ func clampInt(v float64, bits int, signed bool) int64 {
 
 func clampInt8(v float64, signed, clamped bool) byte {
 	if clamped {
-		// Uint8ClampedArray: NaN→0, 四舍五入到 [0,255]
+		// Uint8ClampedArray: ToUint8Clamp —— NaN→0, 区间 [0,255],
+		// 半值取偶 (round half to even: 0.5→0, 1.5→2, 2.5→2)。
 		if math.IsNaN(v) || v <= 0 {
 			return 0
 		}
 		if v >= 255 {
 			return 255
 		}
-		return byte(math.Round(v))
+		f := math.Floor(v)
+		frac := v - f
+		if frac > 0.5 {
+			return byte(f + 1)
+		}
+		if frac < 0.5 {
+			return byte(f)
+		}
+		if int64(f)%2 != 0 {
+			return byte(f + 1)
+		}
+		return byte(f)
 	}
 	return byte(clampInt(v, 8, signed))
 }
@@ -867,7 +887,7 @@ func (t *TypedArray) GetProperty(name string) (Value, bool) {
 	if t.PropDescs != nil {
 		if d, ok := t.PropDescs[name]; ok && !d.Deleted {
 			if acc, isAcc := d.Value.(*Accessor); isAcc {
-				if acc.Getter == nil {
+				if acc.Getter == nil || !IsCallable(acc.Getter) {
 					return UndefinedSingleton, true
 				}
 				r := CallFunction(acc.Getter, t)
@@ -1012,6 +1032,11 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 		})
 	case "set":
 		return iterMethod("set", func(ta *TypedArray, sargs []Value) Value {
+			// 规范 sec-%typedarray%.prototype.set 步骤 5: immutable buffer
+			// 在 ToIntegerOrInfinity(offset) / 读取 source 之前抛 TypeError。
+			if ta.Buffer != nil && ta.Buffer.Immutable {
+				return NewTypeError("TypedArray.prototype.set: buffer is immutable")
+			}
 			if len(sargs) == 0 {
 				return UndefinedSingleton
 			}
@@ -1349,6 +1374,11 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 		})
 	case "fill":
 		return iterMethod("fill", func(ta *TypedArray, sargs []Value) Value {
+			// ValidateTypedArray(..., ~write~): immutable buffer 在任何参数
+			// 转换之前就抛 TypeError (fill/immutable-buffer 要求 valueOf 不被调用)。
+			if ta.Buffer != nil && ta.Buffer.Immutable {
+				return NewTypeError("TypedArray.prototype.fill: buffer is immutable")
+			}
 			// 规范 sec-%typedarray%.prototype.fill:
 			//  1. len = O.[[ArrayLength]];
 			//  2. value = BigInt 元素 ? ToBigInt(value) : ToNumber(value)  <-- 先转换一次
@@ -1387,6 +1417,10 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 		})
 	case "copyWithin":
 		return iterMethod("copyWithin", func(ta *TypedArray, sargs []Value) Value {
+			// ValidateTypedArray(..., ~write~) 先于参数强制转换。
+			if ta.Buffer != nil && ta.Buffer.Immutable {
+				return NewTypeError("TypedArray.prototype.copyWithin: buffer is immutable")
+			}
 			n := ta.arrLength()
 			rel := func(v float64) int {
 				i := int(v)
@@ -1425,6 +1459,12 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 			if count <= 0 {
 				return ta
 			}
+			// 规范 22.2.3.5 step 11.c: 参数强制转换期间 buffer 可能已被分离,
+			// count > 0 时必须在拷贝前抛 TypeError
+			// (copyWithin/coerced-values-end-detached-prototype)。
+			if ta.Buffer == nil || ta.Buffer.Detach {
+				return NewTypeError("TypedArray.prototype.copyWithin: buffer is detached")
+			}
 			tmp := make([]Value, count)
 			for i := 0; i < count; i++ {
 				tmp[i] = ta.getElement(from + i)
@@ -1436,6 +1476,10 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 		})
 	case "reverse":
 		return iterMethod("reverse", func(ta *TypedArray, sargs []Value) Value {
+			// ValidateTypedArray(..., ~write~): immutable buffer 抛 TypeError。
+			if ta.Buffer != nil && ta.Buffer.Immutable {
+				return NewTypeError("TypedArray.prototype.reverse: buffer is immutable")
+			}
 			n := ta.arrLength()
 			for i := 0; i < n/2; i++ {
 				a, b := ta.getElement(i), ta.getElement(n-1-i)
@@ -1446,6 +1490,11 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 		})
 	case "sort":
 		return iterMethod("sort", func(ta *TypedArray, sargs []Value) Value {
+			// ValidateTypedArray(..., ~write~): immutable buffer 抛 TypeError,
+			// 且在读取元素/调用 comparator 之前 (sort/immutable-buffer)。
+			if ta.Buffer != nil && ta.Buffer.Immutable {
+				return NewTypeError("TypedArray.prototype.sort: buffer is immutable")
+			}
 			n := ta.arrLength()
 			els := make([]Value, n)
 			for i := 0; i < n; i++ {
@@ -2051,7 +2100,11 @@ func NewTypedArrayView(kind TAKind, buf *ArrayBuffer, byteOffset, length int) *T
 func subarrayArgs(ta *TypedArray, beginIndex, newLength int, endProvided bool) []Value {
 	buf := Value(ta.Buffer)
 	off := NewInt(int64(ta.ByteOffset + beginIndex*ta.Kind.ElemSize))
-	if !endProvided {
+	// 规范 %TypedArray%.prototype.subarray: 仅当 buffer 为 resizable 且 end
+	// 省略时才省略 newLength (length-tracking 视图); 固定长度 buffer 一律
+	// 传三参 (speciesctor-get-species-custom-ctor-invocation 断言)。
+	resizable := ta.Buffer != nil && ta.Buffer.MaxByteLength >= 0
+	if resizable && !endProvided {
 		return []Value{buf, off}
 	}
 	return []Value{buf, off, NewInt(int64(newLength))}
@@ -2130,7 +2183,7 @@ func (t *TypedArray) SpeciesConstructT(args []Value, def func() Value) (Value, b
 		if desc, found := LookupSymbolPropertyDescriptorChain(ctor, sym); found {
 			species = desc.Value
 			if acc, isAcc := species.(*Accessor); isAcc {
-				if acc.Getter == nil {
+				if acc.Getter == nil || !IsCallable(acc.Getter) {
 					species = UndefinedSingleton
 				} else {
 					species = CallFunction(acc.Getter, ctor)
@@ -2157,8 +2210,15 @@ func (t *TypedArray) SpeciesConstructT(args []Value, def func() Value) (Value, b
 	// map/filter/slice 都经此路径 (subarray 走双参数形态, 不适用该检查)。
 	// 漏判会让 speciesctor-get-species-custom-ctor-length-throws 静默通过。
 	if len(args) == 1 {
-		if reqN, ok := args[0].(*Number); ok {
-			if out, isTA := res.(*TypedArray); isTA && out.arrLength() < int(reqN.Value) {
+		if out, isTA := res.(*TypedArray); isTA {
+			// TypedArraySpeciesCreate 的 accessMode=write 形态 (map/filter/
+			// slice): ValidateTypedArray(..., write) 要求结果底层 buffer 非
+			// immutable (ES2026 immutable ArrayBuffer; subarray 走双参数
+			// 读取形态, 不在此列)。
+			if out.Buffer != nil && out.Buffer.Immutable {
+				return NewTypeError("TypedArrayCreate: species constructor returned a typed array backed by an immutable buffer"), false
+			}
+			if reqN, ok := args[0].(*Number); ok && out.arrLength() < int(reqN.Value) {
 				return NewTypeError("TypedArrayCreate: species constructor returned a typed array with insufficient length"), false
 			}
 		}
@@ -2172,7 +2232,7 @@ func (t *TypedArray) getSpecValue(name string) Value {
 	if t.PropDescs != nil {
 		if d, ok := t.PropDescs[name]; ok {
 			if acc, isAcc := d.Value.(*Accessor); isAcc {
-				if acc.Getter == nil {
+				if acc.Getter == nil || !IsCallable(acc.Getter) {
 					return UndefinedSingleton
 				}
 				r := CallFunction(acc.Getter, t)
@@ -2193,7 +2253,7 @@ func (t *TypedArray) getSpecValue(name string) Value {
 	if t.Props != nil {
 		if v, ok := t.Props[name]; ok {
 			if acc, isAcc := v.(*Accessor); isAcc {
-				if acc.Getter == nil {
+				if acc.Getter == nil || !IsCallable(acc.Getter) {
 					return UndefinedSingleton
 				}
 				r := CallFunction(acc.Getter, t)
@@ -2210,7 +2270,7 @@ func (t *TypedArray) getSpecValue(name string) Value {
 	for cur := t.GetProto(); cur != nil; {
 		if v, found := cur.GetProperty(name); found {
 			if acc, isAcc := v.(*Accessor); isAcc {
-				if acc.Getter == nil {
+				if acc.Getter == nil || !IsCallable(acc.Getter) {
 					return UndefinedSingleton
 				}
 				r := CallFunction(acc.Getter, t)
@@ -2583,18 +2643,37 @@ func (t *TypedArray) GetSymbolPropertyDescriptor(sym *Symbol) (PropertyDescripto
 }
 
 func (t *TypedArray) SetSymbolProperty(sym *Symbol, val Value) {
+	t.SetSymbolPropertyResult(sym, val)
+}
+
+// SetSymbolPropertyResult 返回 [[Set]] 是否成功 (规范 OrdinarySet): 既有
+// 不可写数据属性 → false; 访问器无 setter → false; 不可扩展时新建 → false
+// (internals/Set key-is-symbol 族要求 Reflect.set 返回 false, 此前恒 true)。
+func (t *TypedArray) SetSymbolPropertyResult(sym *Symbol, val Value) bool {
 	if t.SymbolProperties == nil {
 		t.SymbolProperties = make(map[uint64]PropertyDescriptor)
 	}
 	if d, exists := t.SymbolProperties[sym.ID]; exists {
+		if acc, isAcc := d.Value.(*Accessor); isAcc {
+			if acc.Setter == nil || !IsCallable(acc.Setter) {
+				return false
+			}
+			CallFunction(acc.Setter, t, val)
+			return true
+		}
 		if d.Writable {
 			d.Value = val
 			t.SymbolProperties[sym.ID] = d
+			return true
 		}
-		return
+		return false
+	}
+	if !t.IsExtensible() {
+		return false
 	}
 	t.symbolKeyOrder = append(t.symbolKeyOrder, sym)
 	t.SymbolProperties[sym.ID] = DataProperty(val)
+	return true
 }
 
 // DeleteSymbolProperty 实现 [[Delete]] 的 Symbol 键分支 (Reflect.deleteProperty
@@ -2603,8 +2682,12 @@ func (t *TypedArray) DeleteSymbolProperty(sym *Symbol) bool {
 	if t.SymbolProperties == nil {
 		return true
 	}
-	if _, exists := t.SymbolProperties[sym.ID]; !exists {
+	d, exists := t.SymbolProperties[sym.ID]
+	if !exists {
 		return true
+	}
+	if !d.Configurable {
+		return false
 	}
 	delete(t.SymbolProperties, sym.ID)
 	for i, s := range t.symbolKeyOrder {
@@ -2743,7 +2826,8 @@ func (t *TypedArray) OwnDescriptor(name string) (PropertyDescriptor, bool) {
 		if v == nil {
 			v = UndefinedSingleton
 		}
-		return PropertyDescriptor{Value: v, Writable: true, Enumerable: true, Configurable: true}, true
+		mutable := t.Buffer == nil || !t.Buffer.Immutable
+		return PropertyDescriptor{Value: v, Writable: mutable, Enumerable: true, Configurable: mutable}, true
 	}
 	if t.PropDescs != nil {
 		if d, ok := t.PropDescs[name]; ok {
@@ -2845,6 +2929,26 @@ func (t *TypedArray) DefineOwnIndexedE(f float64, d TypedArrayDesc) (bool, Value
 	if d.IsAccessor {
 		return false, nil
 	}
+	// ES2026 immutable buffer: 规范 [[DefineOwnProperty]] 步骤 2.b.ii ——
+	// 已有描述符是 {value, writable:false, enumerable:true, configurable:false},
+	// 走 ValidateAndApplyPropertyDescriptor(O, P, false, Desc, current): 任何
+	// 改写 (值不 SameValue / writable:true / enumerable:false / configurable:true)
+	// 都返回 false, 且不做值转换、不抛异常。
+	if t.Buffer != nil && t.Buffer.Immutable {
+		if d.HasWritable && d.Writable {
+			return false, nil
+		}
+		if d.HasEnumerable && !d.Enumerable {
+			return false, nil
+		}
+		if d.HasConfigurable && d.Configurable {
+			return false, nil
+		}
+		if d.HasValue && d.Value != nil && !taSameValue(t.getElement(int(f)), d.Value) {
+			return false, nil
+		}
+		return true, nil
+	}
 	if d.HasWritable && !d.Writable {
 		return false, nil
 	}
@@ -2870,3 +2974,25 @@ func (t *TypedArray) DefineOwnIndexedE(f float64, d TypedArrayDesc) (bool, Value
 func (t *TypedArray) IsExtensible() bool { return !t.NonExtensible }
 
 func (t *TypedArray) PreventExtensions() { t.NonExtensible = true }
+
+// taSameValue 判定 SameValue (Number 区分 ±0/NaN 相等; BigInt 按数值比较)。
+func taSameValue(a, b Value) bool {
+	if an, ok := a.(*Number); ok {
+		bn, ok2 := b.(*Number)
+		if !ok2 {
+			return false
+		}
+		if an.Value != bn.Value {
+			return false
+		}
+		if an.Value == 0 {
+			return (1/an.Value < 0) == (1/bn.Value < 0)
+		}
+		return true
+	}
+	if ab, ok := a.(*BigInt); ok {
+		bb, ok2 := b.(*BigInt)
+		return ok2 && ab.Value.Cmp(bb.Value) == 0
+	}
+	return a == b
+}

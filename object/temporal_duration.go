@@ -457,10 +457,13 @@ func AddTimeDuration(date ISODate, time ISOTime, delta *big.Int) (ISODate, ISOTi
 		Millisecond: int32(msec), Microsecond: int32(usec), Nanosecond: int32(nsec),
 	}
 	newDays := date.EpochDays() + dayDelta
-	if !IsValidEpochDays(newDays) {
+	// 同 AddDateDuration: 边界用 ISO 日期区间 (下界 -271821-04-19 比
+	// Instant/epoch 下界宽两天)，否则 PlainDateTime 边界加减误判越界。
+	res := ISODateFromEpochDays(newDays)
+	if !ISODateInRange(res) {
 		return ISODate{}, ISOTime{}, false
 	}
-	return ISODateFromEpochDays(newDays), newTime, true
+	return res, newTime, true
 }
 
 // ===== 相对某起点的完整运算 =====

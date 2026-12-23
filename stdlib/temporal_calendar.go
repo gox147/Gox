@@ -842,6 +842,9 @@ func setupTemporalPlainYearMonth(temporal *object.Object, reg *object.RealmRegis
 		m := int64(t.Month()) + months
 		y := int64(t.Year()) + floorDiv64(m-1, 12)
 		mm := ((m-1)%12+12)%12 + 1
+		if !object.ISOYearMonthInRange(int32(y), int32(mm)) {
+			return tgRange("Result is outside of supported range")
+		}
 		out := object.NewTemporalPlainYearMonth(int32(y), int32(mm), t.RefDay(), t.CalendarID())
 		if overflow == "reject" && t.RefDay() > object.DaysInMonth(int32(y), int32(mm)) {
 			return tgRange("Result day is out of range for the resulting month")
@@ -920,6 +923,9 @@ func setupTemporalPlainYearMonth(temporal *object.Object, reg *object.RealmRegis
 		if !object.IsValidISODate(d) {
 			return tgRange("Invalid day for this year-month")
 		}
+		if !object.ISODateInRange(d) {
+			return tgRange("PlainDate is outside of supported range")
+		}
 		return object.NewTemporalPlainDate(d, t.CalendarID())
 	})
 
@@ -960,6 +966,9 @@ func setupTemporalPlainYearMonth(temporal *object.Object, reg *object.RealmRegis
 		if mi < 1 || mi > 12 {
 			return tgRange("month must be between 1 and 12")
 		}
+		if !object.ISOYearMonthInRange(yi, mi) {
+			return tgRange("PlainYearMonth is outside of supported range")
+		}
 		cal := object.DefaultCalendarID
 		if len(args) > 2 {
 			cid, cerr := ctorCalendarID(args[2])
@@ -968,7 +977,20 @@ func setupTemporalPlainYearMonth(temporal *object.Object, reg *object.RealmRegis
 			}
 			cal = cid
 		}
-		return object.NewTemporalPlainYearMonth(yi, mi, 1, cal)
+		// 第 4 个参数是 referenceISODay (缺省 1): 必须与 (year, month) 构成
+		// 合法 ISO 日期 —— 04 月取 18 合法, 取 31 不合法。
+		refDay := int32(1)
+		if len(args) > 3 && args[3] != object.UndefinedSingleton {
+			f, _ := argFloat(args, 3)
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return tgRange("Invalid referenceISODay")
+			}
+			refDay = int32(math.Trunc(f))
+		}
+		if !object.IsValidISODate(object.ISODate{Year: yi, Month: mi, Day: refDay}) {
+			return tgRange("Invalid referenceISODate")
+		}
+		return object.NewTemporalPlainYearMonth(yi, mi, refDay, cal)
 	})
 	ctor.SetProperty("name", object.NewString("PlainYearMonth"))
 	tgMarkCtorNew(ctor)
@@ -1028,6 +1050,9 @@ func setupTemporalPlainYearMonth(temporal *object.Object, reg *object.RealmRegis
 			y, m, err := raw.regulateYM(ymOverflow)
 			if err != nil {
 				return err
+			}
+			if !object.ISOYearMonthInRange(y, m) {
+				return tgRange("PlainYearMonth is outside of supported range")
 			}
 			return object.NewTemporalPlainYearMonth(y, m, 1, object.DefaultCalendarID)
 		}
@@ -1302,6 +1327,9 @@ func setupTemporalPlainMonthDay(temporal *object.Object, reg *object.RealmRegist
 		if !object.IsValidISODate(d) {
 			return tgRange("Invalid date for the given year")
 		}
+		if !object.ISODateInRange(d) {
+			return tgRange("PlainDate is outside of supported range")
+		}
 		return object.NewTemporalPlainDate(d, t.CalendarID())
 	})
 
@@ -1360,7 +1388,21 @@ func setupTemporalPlainMonthDay(temporal *object.Object, reg *object.RealmRegist
 			}
 			cal = cid
 		}
-		return object.NewTemporalPlainMonthDay(mi, di, 1972, cal)
+		// 第 4 个参数是 referenceISOYear (缺省 1972): (refYear, month, day)
+		// 必须构成合法 ISO 日期且落在可表示区间内。
+		refYear := int32(1972)
+		if len(args) > 3 && args[3] != object.UndefinedSingleton {
+			f, _ := argFloat(args, 3)
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return tgRange("Invalid referenceISOYear")
+			}
+			refYear = int32(math.Trunc(f))
+		}
+		refDate := object.ISODate{Year: refYear, Month: mi, Day: di}
+		if !object.IsValidISODate(refDate) || !object.ISODateInRange(refDate) {
+			return tgRange("Invalid referenceISODate")
+		}
+		return object.NewTemporalPlainMonthDay(mi, di, refYear, cal)
 	})
 	ctor.SetProperty("name", object.NewString("PlainMonthDay"))
 	tgMarkCtorNew(ctor)
