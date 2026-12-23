@@ -1577,6 +1577,11 @@ func (c *Compiler) compileCallExpression(node *ast.CallExpression) error {
 			}
 			c.emitter.EmitNoOperand(bytecode.OP_NEW_TARGET_MARK)
 			c.emitter.EmitNoOperand(bytecode.OP_CALL_METHOD_SPREAD)
+			// 派生类字段在 super() 返回、this 绑定成立后初始化 (见
+			// compiler.derivedCtorFields)。结果仍在栈顶, 字段序列不动它。
+			if err := c.emitDerivedFieldInitsAfterSuper(); err != nil {
+				return err
+			}
 			return nil
 		}
 		// LOAD_GLOBAL SuperClass → OP_THIS → 参数 → OP_CALL_METHOD
@@ -1591,6 +1596,9 @@ func (c *Compiler) compileCallExpression(node *ast.CallExpression) error {
 		}
 		c.emitter.EmitNoOperand(bytecode.OP_NEW_TARGET_MARK)
 		c.emitter.Emit(bytecode.OP_CALL_METHOD, uint16(len(node.Arguments)))
+		if err := c.emitDerivedFieldInitsAfterSuper(); err != nil {
+			return err
+		}
 		return nil
 	}
 
@@ -2545,4 +2553,16 @@ func (c *Compiler) compileNewExpression(node *ast.NewExpression) error {
 	}
 	c.emitter.Emit(bytecode.OP_NEW, uint16(len(node.Arguments)))
 	return nil
+}
+
+// emitDerivedFieldInitsAfterSuper 在 super(...) 调用指令之后就地发射当前
+// 派生构造器的实例字段初始化序列。规范 InitializeInstanceElements 发生在
+// super() 返回 (绑定 this) 之后；字段落点必须是 super() 产出的对象, 而
+// 构造器入口那个占位 this 在 return override / 内建基类下会被丢弃。
+// 非派生构造器 (derivedCtorFields == nil) 时为 no-op。
+func (c *Compiler) emitDerivedFieldInitsAfterSuper() error {
+	if c.derivedCtorFields == nil {
+		return nil
+	}
+	return c.emitInstanceFieldInits(c.derivedCtorFields)
 }

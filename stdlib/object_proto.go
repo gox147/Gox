@@ -584,6 +584,21 @@ func builtinTagFor(v object.Value) string {
 	case *object.TemporalCalendar:
 		return "Temporal.Calendar"
 	}
+	// %Boolean.prototype% / %Number.prototype% / %String.prototype% 规范上就是
+	// 带 [[BooleanData]] / [[NumberData]] / [[StringData]] 内部槽的包装对象,
+	// 但实现里它们是普通 Object。删掉原型上的同名方法后 (如
+	// `delete Number.prototype.toString; Number.prototype.toString()`) 调用会
+	// 回落到 Object.prototype.toString, 必须按内部槽给出对应标签, 否则返回
+	// "[object Object]" (S15.7.3.1_A2_T1/A2_T2、S15.7.4_A1)。
+	if p := object.GetBooleanProto(); p != nil && v == p {
+		return "Boolean"
+	}
+	if p := object.GetNumberProto(); p != nil && v == p {
+		return "Number"
+	}
+	if p := object.GetStringProto(); p != nil && v == p {
+		return "String"
+	}
 	return "Object"
 }
 

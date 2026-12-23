@@ -175,8 +175,10 @@ func setupArrayProto() *object.Object {
 		if errVal != nil {
 			return errVal
 		}
+		// 规范 Array.prototype.join: separator === undefined 才用 ",";
+		// 其余一律 ToString (null → "null"), 包括对象走 ToPrimitive(String)。
 		sep := ","
-		if len(args) > 0 && !isUndefinedValue(args[0]) && !isNullValue(args[0]) {
+		if len(args) > 0 && !isUndefinedValue(args[0]) {
 			sep = toStr(args[0])
 		}
 		parts := make([]string, 0, l.n)
@@ -397,6 +399,13 @@ func setupArrayProto() *object.Object {
 			target = args[0]
 		}
 		n := int(l.n)
+		// 规范 Array.prototype.indexOf: len = LengthOfArrayLike(O) 之后
+		// 若 len = 0 直接返回 -1, **先于** fromIndex 的 ToIntegerOrInfinity
+		// (length-zero-returns-minus-one: 逆序会让 fromIndex 的副作用/抛错
+		// 先发生)。
+		if n == 0 {
+			return object.NewNumber(-1)
+		}
 		fromIdx := 0
 		if len(args) > 1 {
 			// fromIndex 先 ToIntegerOrInfinity: 对象经 ToPrimitive(number)
@@ -428,10 +437,12 @@ func setupArrayProto() *object.Object {
 		if errVal != nil {
 			return errVal
 		}
-		if len(args) < 1 {
-			return object.NewBoolean(false)
+		// 缺省 searchElement 即 undefined (规范 Includes 的 searchElement
+		// 参数缺省为 undefined), 故 [undefined].includes() === true。
+		var target object.Value = object.UndefinedSingleton
+		if len(args) > 0 {
+			target = args[0]
 		}
-		target := args[0]
 		n := int(l.n)
 		fromIdx := 0
 		if len(args) > 1 {
@@ -1096,23 +1107,30 @@ func setupArrayProto() *object.Object {
 				return v
 			}
 		}
-		l, errVal := asArrayLike("toString", this)
+		// 规范 Array.prototype.toString (23.1.3.30):
+		//   1. array = ? ToObject(this)
+		//   2. func = ? Get(array, "join")
+		//   3. func 不可调用 → 退到 %Object.prototype.toString%.call(array)
+		//   4. 否则 Return ? Call(func, array)
+		// 此前不看 join、恒按数组遍历拼串: 对 true/Date/Proxy/Map 等非数组
+		// 接收者返回的是 "" 而不是 "[object Tag]", 且 join 被覆盖/删除时
+		// 行为也不对 (toString/call-with-boolean、non-callable-join-string-tag 族)。
+		o, errVal := thisToObject(this)
 		if errVal != nil {
 			return errVal
 		}
-		parts := make([]string, 0, l.n)
-		for i := int64(0); i < l.n; i++ {
-			e := l.get(i)
-			if l.err != nil {
-				return l.err
-			}
-			if e == nil || isUndefinedValue(e) || isNullValue(e) {
-				parts = append(parts, "")
-			} else {
-				parts = append(parts, toStr(e))
-			}
+		fn, found, gerr := getPropWithReceiver(o, "join", o)
+		if gerr != nil {
+			return gerr
 		}
-		return object.NewString(strings.Join(parts, ","))
+		if !found || fn == nil || !object.IsCallable(fn) {
+			s, e := objectPrototypeStringOf(o)
+			if e != nil {
+				return e
+			}
+			return object.NewString(s)
+		}
+		return object.CallFunction(fn, o, args...)
 	}))
 
 	// toLocaleString(): 规范 23.1.3.32 —— 逐元素
@@ -1316,6 +1334,10 @@ func setupArrayProto() *object.Object {
 			target = args[0]
 		}
 		n := int(l.n)
+		// 同 indexOf: len = 0 先返回 -1, 早于 fromIndex 的 ToIntegerOrInfinity。
+		if n == 0 {
+			return object.NewNumber(-1)
+		}
 		fromIdx := n - 1
 		if len(args) > 1 {
 			// 同 indexOf: fromIndex 走 ToIntegerOrInfinity (对象先 ToPrimitive)。

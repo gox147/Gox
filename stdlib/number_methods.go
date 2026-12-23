@@ -76,6 +76,20 @@ func setupNumberProto() *object.Object {
 		if errv != nil {
 			return errv
 		}
+		// 规范步骤顺序 (sec-number.prototype.tofixed):
+		//   1. thisNumberValue
+		//   2. f = ToIntegerOrInfinity(fractionDigits)  ← 对象/符号/BigInt 参数
+		//      的 abrupt 完成必须先于 NaN/Inf 早退;
+		//   3. f 非有限或 <0 / >100 → RangeError (NaN.toFixed(Infinity) 也要抛);
+		//   5. x 非有限 → "NaN"/"±Infinity";
+		//   6. |x| ≥ 1e21 → Number::toString(x)。
+		f, errv := toIntE(argOrUndefined(args, 0))
+		if errv != nil {
+			return errv
+		}
+		if f < 0 || f > 100 {
+			return object.NewRangeError("toFixed() digits argument must be between 0 and 100")
+		}
 		if isNaN(num.Value) {
 			return object.NewString("NaN")
 		}
@@ -85,14 +99,10 @@ func setupNumberProto() *object.Object {
 			}
 			return object.NewString("-Infinity")
 		}
-		digits := 0
-		if len(args) > 0 {
-			digits = int(toInt(args[0]))
+		if math.Abs(num.Value) >= 1e21 {
+			return object.NewString(num.Inspect())
 		}
-		if digits < 0 || digits > 100 {
-			return object.NewRangeError("toFixed() digits argument must be between 0 and 100")
-		}
-		return object.NewString(strconv.FormatFloat(num.Value, 'f', int(digits), 64))
+		return object.NewString(formatToFixed(num.Value, int(f)))
 	}))
 
 	// toPrecision(precision): 返回指定精度的字符串表示
@@ -101,6 +111,18 @@ func setupNumberProto() *object.Object {
 		if errv != nil {
 			return errv
 		}
+		// 规范步骤 (sec-number.prototype.toprecision):
+		//   2. precision undefined → ToString(x)
+		//   3. p = ToIntegerOrInfinity(precision)  ← 先于非有限判断
+		//   4. x 非有限 → Number::toString(x)      ← 先于范围检查 (NaN.toPrecision(Infinity) 不抛)
+		//   5. p < 1 或 p > 100 → RangeError
+		if len(args) == 0 || isUndefinedValue(args[0]) {
+			return object.NewString(num.Inspect())
+		}
+		precision, errv := toIntE(args[0])
+		if errv != nil {
+			return errv
+		}
 		if isNaN(num.Value) {
 			return object.NewString("NaN")
 		}
@@ -110,22 +132,10 @@ func setupNumberProto() *object.Object {
 			}
 			return object.NewString("-Infinity")
 		}
-		if len(args) == 0 {
-			return object.NewString(num.Inspect())
-		}
-		precision, errv := toIntE(args[0])
-			if errv != nil {
-				return errv
-			}
 		if precision < 1 || precision > 100 {
 			return object.NewRangeError("toPrecision() precision argument must be between 1 and 100")
 		}
-		if num.Value == 0 {
-			// 规范 Number.prototype.toPrecision: ±0 → "0" (T6 回归修复:
-			// NewNumber -0 修复后 FormatFloat 会输出 "-0")
-			return object.NewString("0")
-		}
-		return object.NewString(strconv.FormatFloat(num.Value, 'g', int(precision), 64))
+		return object.NewString(formatToPrecision(num.Value, int(precision)))
 	}))
 
 	// toString(radix): 将数字转换为指定进制的字符串
@@ -134,9 +144,16 @@ func setupNumberProto() *object.Object {
 		if errv != nil {
 			return errv
 		}
-		radix := 10
-		if len(args) > 0 {
-			radix = int(toInt(args[0]))
+		radix := int64(10)
+		if len(args) > 0 && !isUndefinedValue(args[0]) {
+			// 规范 21.1.3.5: radix = ToIntegerOrInfinity(radix) —— 对象
+			// valueOf 抛错须传播, 且转换先于范围检查 (0..toString(poisoned)
+			// 抛 Test262Error 而非把 0 当 radix 报 RangeError)。
+			var errv object.Value
+			radix, errv = toIntE(args[0])
+			if errv != nil {
+				return errv
+			}
 		}
 		if radix < 2 || radix > 36 {
 			return object.NewRangeError("toString() radix must be between 2 and 36")
@@ -153,7 +170,7 @@ func setupNumberProto() *object.Object {
 			}
 			return object.NewString("-Infinity")
 		}
-		return object.NewString(formatFloatRadix(num.Value, radix))
+		return object.NewString(formatFloatRadix(num.Value, int(radix)))
 	}))
 
 	// toLocaleString(): 本运行时无 Intl, 规范 21.1.3.4 的回退即
@@ -203,7 +220,9 @@ func setupNumberProto() *object.Object {
 			if digits < 0 || digits > 100 {
 				return object.NewRangeError("toExponential() fractionDigits argument must be between 0 and 100")
 			}
-			return object.NewString(normalizeExponent(strconv.FormatFloat(num.Value, 'e', int(digits), 64)))
+			// 用精确十进制舍入 (半值向上) 格式化: (25).toExponential(0) 规范
+			// 要 "3e+1", strconv 的 half-even 会给 "2e+01"。
+			return object.NewString(formatToExponential(num.Value, int(digits)))
 		}
 		return object.NewString(normalizeExponent(strconv.FormatFloat(num.Value, 'e', -1, 64)))
 	}))

@@ -985,6 +985,20 @@ runLoop:
 
 		case bytecode.OP_RETURN:
 			val := vm.stack.Pop()
+			if frame.IsSuperCtorCall && frame.SuperCaller != nil && frame.SuperSecondCall {
+				// 重复 super(): 父构造体已正常执行完 (Construct 完成), 此刻
+				// BindThisValue 发现 this 已初始化 → ReferenceError, 且不回填
+				// this (派生构造器帧的 this 保持第一次的结果)。
+				base := frame.StackBase
+				vm.popFrame()
+				if vm.stack.Len() > base {
+					vm.stack.Truncate(base)
+				}
+				if err := vm.throwNamedError("ReferenceError", "Super constructor may only be called once"); err != nil {
+					return err
+				}
+				continue
+			}
 			if frame.IsSuperCtorCall && frame.SuperCaller != nil {
 				// super() 的父构造器返回: [[Construct]] 返回对象则采用之，
 				// 否则（undefined/原始值）采用父构造器帧的 this。
@@ -1003,6 +1017,17 @@ runLoop:
 			}
 			vm.stack.Push(val)
 		case bytecode.OP_RETURN_VOID:
+			if frame.IsSuperCtorCall && frame.SuperCaller != nil && frame.SuperSecondCall {
+				base := frame.StackBase
+				vm.popFrame()
+				if vm.stack.Len() > base {
+					vm.stack.Truncate(base)
+				}
+				if err := vm.throwNamedError("ReferenceError", "Super constructor may only be called once"); err != nil {
+					return err
+				}
+				continue
+			}
 			if frame.IsSuperCtorCall && frame.SuperCaller != nil && frame.This != nil {
 				frame.SuperCaller.This = frame.This
 			}

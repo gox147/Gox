@@ -761,58 +761,29 @@ func (c *Compiler) compileClassConstructor(fields []*ast.ClassField, ctor *ast.C
 		c.emitter.EmitNoOperand(bytecode.OP_CALL_METHOD_SPREAD)
 		// super() 的返回值 (父构造结果) 丢弃: 隐式构造体里没有表达式语句层。
 		c.emitter.EmitNoOperand(bytecode.OP_POP)
+		// 隐式派生构造器没有构造体可挂 super() 调用点, 字段在这里就地初始化
+		// (super() 返回后 this 已绑定; 与显式构造器的 super() 调用点后发射等价)。
+		if err := c.emitInstanceFieldInits(fields); err != nil {
+			return nil, err
+		}
 	}
 
-	// 实例字段赋值: this.field = value / this[expr] = value
-	for _, field := range fields {
-		c.emitter.EmitNoOperand(bytecode.OP_THIS)
-		if field.IsPrivate {
-			// 私有字段: this[#name] = value —— 键是混编码字符串常量
-			// (\x00<prefix>:<name>), 外部任何常规访问都摸不到。
-			if field.Value != nil {
-				if err := c.compileFieldInitValue(field.Value); err != nil {
-					return nil, err
-				}
-			} else {
-				c.emitter.EmitNoOperand(bytecode.OP_UNDEFINED)
-			}
-			if err := c.emitPrivateKey(field.Name); err != nil {
-				return nil, err
-			}
-			// [this, val, key] → PrivateFieldAdd (弹三者; 已有同键/不可扩展抛 TypeError)
-			c.emitter.EmitNoOperand(bytecode.OP_DEFINE_PRIVATE_FIELD)
-			continue
+	// 实例字段初始化:
+	//   - 基类 (无 extends): 构造器入口即初始化 (规范: 无 super 时字段在
+	//     进入构造体前依次定义)。
+	//   - 派生类: 必须等 super() 返回、this 绑定成立之后才能初始化 ——
+	//     字段定义的目标对象是 super() 产出的对象, 不是构造器入口那个占位
+	//     this。super() 返回对象 (return override / 内建基类) 时两回事,
+	//     故把字段发射移到 super() 调用点之后 (见 compileCallExpression)。
+	//     重复 super() 由 VM 抛 ReferenceError, 字段也只初始化一次。
+	if superName == "" {
+		if err := c.emitInstanceFieldInits(fields); err != nil {
+			return nil, err
 		}
-		if field.ComputedKey != nil {
-			// 动态键字段: SET_INDEX 弹 [obj, key, val] 三元组, 需先 DUP this
-			// 让写入消耗副本、原 this 留在栈底 (constructor 栈约定)。
-			// [this] → DUP → [this, this] → val → key → SWAP → [this, this, key, val]
-			// → SET_INDEX(弹3压1) → [this, val] → POP → [this]
-			c.emitter.EmitNoOperand(bytecode.OP_DUP)
-			if field.Value != nil {
-				if err := c.compileFieldInitValue(field.Value); err != nil {
-					return nil, err
-				}
-			} else {
-				c.emitter.EmitNoOperand(bytecode.OP_UNDEFINED)
-			}
-			if err := c.compileExpression(field.ComputedKey); err != nil {
-				return nil, err
-			}
-			c.emitter.EmitNoOperand(bytecode.OP_SWAP)
-			c.emitter.EmitNoOperand(bytecode.OP_SET_INDEX)
-			c.emitter.EmitNoOperand(bytecode.OP_POP)
-			continue
-		}
-		if field.Value != nil {
-			if err := c.compileFieldInitValue(field.Value); err != nil {
-				return nil, err
-			}
-		} else {
-			c.emitter.EmitNoOperand(bytecode.OP_UNDEFINED)
-		}
-		keyIdx := c.constants.AddConstant(object.NewString(field.Name))
-		c.emitter.Emit(bytecode.OP_SET_PROP, keyIdx)
+	} else {
+		prevDerivedFields := c.derivedCtorFields
+		c.derivedCtorFields = fields
+		defer func() { c.derivedCtorFields = prevDerivedFields }()
 	}
 
 	// constructor 体
@@ -954,6 +925,63 @@ func (c *Compiler) compileClassMethodToObject(m *ast.ClassMethod, className, sup
 		c.emitter.Emit(bytecode.OP_SET_SETTER_NE, keyIdx)
 	} else {
 		c.emitter.Emit(bytecode.OP_SET_METHOD, keyIdx)
+	}
+	return nil
+}
+
+// emitInstanceFieldInits 发射实例字段初始化序列 (this.field = value /
+// this[#x] = value / computed key), 栈上不留值 (每个字段自取 OP_THIS、
+// 自弹操作数)。基类构造器入口与派生类 super() 返回后共用此序列。
+func (c *Compiler) emitInstanceFieldInits(fields []*ast.ClassField) error {
+	for _, field := range fields {
+		c.emitter.EmitNoOperand(bytecode.OP_THIS)
+		if field.IsPrivate {
+			// 私有字段: this[#name] = value —— 键是混编码字符串常量
+			// (\x00<prefix>:<name>), 外部任何常规访问都摸不到。
+			if field.Value != nil {
+				if err := c.compileFieldInitValue(field.Value); err != nil {
+					return err
+				}
+			} else {
+				c.emitter.EmitNoOperand(bytecode.OP_UNDEFINED)
+			}
+			if err := c.emitPrivateKey(field.Name); err != nil {
+				return err
+			}
+			// [this, val, key] → PrivateFieldAdd (弹三者; 已有同键/不可扩展抛 TypeError)
+			c.emitter.EmitNoOperand(bytecode.OP_DEFINE_PRIVATE_FIELD)
+			continue
+		}
+		if field.ComputedKey != nil {
+			// 动态键字段: SET_INDEX 弹 [obj, key, val] 三元组, 需先 DUP this
+			// 让写入消耗副本、原 this 留在栈底 (constructor 栈约定)。
+			// [this] → DUP → [this, this] → val → key → SWAP → [this, this, key, val]
+			// → SET_INDEX(弹3压1) → [this, val] → POP → [this]
+			c.emitter.EmitNoOperand(bytecode.OP_DUP)
+			if field.Value != nil {
+				if err := c.compileFieldInitValue(field.Value); err != nil {
+					return err
+				}
+			} else {
+				c.emitter.EmitNoOperand(bytecode.OP_UNDEFINED)
+			}
+			if err := c.compileExpression(field.ComputedKey); err != nil {
+				return err
+			}
+			c.emitter.EmitNoOperand(bytecode.OP_SWAP)
+			c.emitter.EmitNoOperand(bytecode.OP_SET_INDEX)
+			c.emitter.EmitNoOperand(bytecode.OP_POP)
+			continue
+		}
+		if field.Value != nil {
+			if err := c.compileFieldInitValue(field.Value); err != nil {
+				return err
+			}
+		} else {
+			c.emitter.EmitNoOperand(bytecode.OP_UNDEFINED)
+		}
+		keyIdx := c.constants.AddConstant(object.NewString(field.Name))
+		c.emitter.Emit(bytecode.OP_SET_PROP, keyIdx)
 	}
 	return nil
 }

@@ -99,6 +99,13 @@ type Compiler struct {
 	// 仅在编译 class 方法时非空。
 	currentSuperClass string
 
+	// derivedCtorFields 非 nil 时, 本单元正在编译一个派生类 (extends)
+	// 构造器的函数体: 实例字段不能像基类那样在入口初始化 (此时 this 还是
+	// 未绑定占位), 必须在 super() 返回后就地发射。compileCallExpression 的
+	// super() 分支读它, 在调用指令之后插入字段初始化序列。
+	// 嵌套类构造器在自己的编译入口保存/恢复 (defer), 不会串。
+	derivedCtorFields []*ast.ClassField
+
 	// superHome 是「SuperProperty (super.x / super[x] / super.m()) 的 home
 	// 语境」——规范 MakeSuperPropertyReference 里 base = home.[[GetPrototypeOf]]()。
 	// 与 currentSuperClass 的分工: 后者只决定父类构造器名 (super() 调用与

@@ -159,13 +159,24 @@ func (it *JSIterator) Inspect() string {
 func (it *JSIterator) IsTruthy() bool { return true }
 
 // Next 执行一次迭代，内部使用 (供 runtime 直接驱动)。
+//
+// 走完即锁死 (exhausted): 规范里 Array/Map/Set 迭代器在返回 done 的那一刻
+// 清空 [[IteratedObject]] / [[Map]] / [[Set]] 内部槽, 此后再 next() 恒为
+// done —— 即使源数组/集合随后又长了新元素 (Array|Map|SetIteratorPrototype
+// /next/iteration-mutable 族)。此前只按 index < len 判定, 源复活就"复活"
+// 迭代器, 违反规范且是 7 条同类用例的同一根因。
+// 不走 ReturnHook (helper 迭代器): 它们的完成态由 genState completed 维护,
+// exhausted 另有转发语义 (return() 不再转发底层), 不在此处连带置位。
 func (it *JSIterator) Next() (Value, bool) {
-	if it.closed || it.NextFn == nil {
+	if it.closed || it.NextFn == nil || it.exhausted {
 		return UndefinedSingleton, true
 	}
 	v, done := it.NextFn()
 	if v == nil {
 		v = UndefinedSingleton
+	}
+	if done && it.ReturnHook == nil {
+		it.exhausted = true
 	}
 	return v, done
 }

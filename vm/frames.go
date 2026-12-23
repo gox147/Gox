@@ -208,15 +208,29 @@ func (vm *VM) globalThisValue() object.Value {
 	return v
 }
 
-// normalizedThis 实现 sloppy 模式的 this 归一: 非箭头函数被以 undefined/null
-// (含"无接收者的裸调用"——等价于 undefined 接收者) 调用时, this 替换为
-// globalThis; 有真实接收者 (对象 / 构造实例 / 基类 this) 原样返回。
-//
-// Gox 目前没有 strict 模式, 一律按 sloppy 处理 (不引入 strict 分支)。
-
+// normalizedThis 实现 sloppy 模式的 this 归一 (sec-ordinarycallbindthis):
+//   - undefined/null (含"无接收者的裸调用"——等价于 undefined 接收者) 替换为
+//     globalThis;
+//   - 原始值 (Number/String/Boolean/Symbol/BigInt) 必须 ToObject 装箱成对应
+//     包装对象 (规范 OrdinaryCallBindThis: thisValue = ToObject(thisArgument)),
+//     否则 sloppy 函数里 `this.x = 1` 会写丢、`this === 1` 判真 ——
+//     Function/prototype/call|apply 的 S15.3.4.*_A5_T* 整族即此;
+//   - 已有对象 (含包装对象 / 构造实例 / 基类 this) 原样返回。
 func (vm *VM) normalizedThis(t object.Value) object.Value {
 	if t == nil || t == object.UndefinedSingleton || t == object.NullSingleton {
 		return vm.globalThisValue()
+	}
+	switch p := t.(type) {
+	case *object.Boolean:
+		return object.NewPrimitiveObject(p, object.GetBooleanProto())
+	case *object.Number:
+		return object.NewPrimitiveObject(p, object.GetNumberProto())
+	case *object.String:
+		return object.NewPrimitiveObject(p, object.GetStringProto())
+	case *object.Symbol:
+		return object.NewPrimitiveObject(p, object.GetSymbolProto())
+	case *object.BigInt:
+		return object.NewPrimitiveObject(p, object.GetBigIntProto())
 	}
 	return t
 }

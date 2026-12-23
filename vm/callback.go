@@ -437,8 +437,28 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 		return vm.throwNamedError("TypeError", "%s is not a function", describeCallee(fn))
 	}
 	// super() 调用成功返回且未抛错 → 派生构造器的 this 已初始化。
+	// 第二次 super(): 规范里 Construct 先照常执行 (父构造体跑一遍), 随后的
+	// BindThisValue 才因 this 已初始化抛 ReferenceError —— 两种父构造器
+	// 的"Construct 完成时刻"不同, 分别处理:
+	//   - JS 父构造器 (Closure): 此处帧只是装配好, 构造体还没跑 ⇒ 打标
+	//     SuperSecondCall, 等父帧 OP_RETURN 时再抛 (见 vm/exec.go)。
+	//   - 内建父构造器 (BuiltinFunction): 同步返回即为 Construct 完成点 ⇒
+	//     在这里直接抛。
 	if superCall && superCallerFrame != nil {
-		superCallerFrame.SuperCalled = true
+		if _, isClosure := fn.(*object.Closure); isClosure {
+			if superCallerFrame.SuperCalled {
+				if cf := vm.currentFrame(); cf != nil {
+					cf.SuperSecondCall = true
+				}
+			} else {
+				superCallerFrame.SuperCalled = true
+			}
+		} else {
+			if superCallerFrame.SuperCalled {
+				return vm.throwNamedError("ReferenceError", "Super constructor may only be called once")
+			}
+			superCallerFrame.SuperCalled = true
+		}
 	}
 	return nil
 }

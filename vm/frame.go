@@ -78,6 +78,10 @@ type Frame struct {
 	// 引用落在同一对象上（Base 返回替代对象时派生实例即该对象）。
 	IsSuperCtorCall bool
 	SuperCaller     *Frame
+	// SuperSecondCall 标记本帧是一次"重复 super()"调用的父构造器帧: 构造体
+	// 照常执行, 但返回时不能回填 this, 而是抛 ReferenceError (BindThisValue
+	// 发现派生构造器的 this 已初始化)。
+	SuperSecondCall bool
 	Constants       *bytecode.ConstantPool
 	ModifiedSlots   map[int]bool      // 修改过的 slot (用于 popFrame 传播)
 	CreatedClosures []*object.Closure // 本帧创建的闭包 (用于 STORE 传播)
