@@ -7,6 +7,19 @@ import (
 	"github.com/14752222/Gox/object"
 )
 
+// inBuiltinRealm 在内建函数/方法体执行期间把当前内建 realm 设为该内建所属
+// realm，返回后恢复。新抛出的 NewTypeError 等据此绑定正确 realm 的错误原型。
+// 两侧 realm 相同时（主路径皆 nil）零切换开销。
+func (vm *VM) inBuiltinRealm(realm *object.RealmRegistry, call func() object.Value) object.Value {
+	if realm == vm.builtinRealm {
+		return call()
+	}
+	prev := vm.builtinRealm
+	vm.builtinRealm = realm
+	defer func() { vm.builtinRealm = prev }()
+	return call()
+}
+
 // constructValue 实现 new fn(...args) 的核心语义 (供 object.ConstructFunction 桥):
 // 内建构造器直接调用; 闭包先以 fn.prototype 为原型建 this, 返回对象则用之。
 func (vm *VM) constructValue(fn object.Value, args []object.Value) (object.Value, error) {
@@ -22,7 +35,7 @@ func (vm *VM) constructValue(fn object.Value, args []object.Value) (object.Value
 		} else {
 			object.SetPendingConstructTarget(nil)
 		}
-		r := b.Fn(args...)
+		r := vm.inBuiltinRealm(b.Realm, func() object.Value { return b.Fn(args...) })
 		if b.RequiresNew {
 			object.LeaveConstructCall()
 		}
@@ -159,7 +172,7 @@ func (vm *VM) callFunction(fn object.Value, this object.Value, args []object.Val
 	}
 	switch callee := fn.(type) {
 	case *object.BuiltinFunction:
-		result := callee.Fn(args...)
+		result := vm.inBuiltinRealm(callee.Realm, func() object.Value { return callee.Fn(args...) })
 		if result == nil {
 			return object.UndefinedSingleton, nil
 		}
@@ -177,7 +190,7 @@ func (vm *VM) callFunction(fn object.Value, this object.Value, args []object.Val
 		return result, nil
 
 	case *object.BuiltinMethod:
-		result := callee.Fn(this, args...)
+		result := vm.inBuiltinRealm(callee.Realm, func() object.Value { return callee.Fn(this, args...) })
 		if result == nil {
 			return object.UndefinedSingleton, nil
 		}

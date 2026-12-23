@@ -75,6 +75,26 @@ type RealmRegistry struct {
 	// 内建函数（10.2.4.1）。Function.prototype.caller/arguments 的访问器
 	// get/set 均为它；非严格 arguments 对象的 callee 也是该 realm 的它。
 	ThrowTypeError Value
+
+	// NativeErrorProtos 是本 realm 的原生错误原型（"TypeError" →
+	// %TypeError.prototype% 等）。内建函数跨 realm 被调用时抛出的
+	// NewTypeError/NewRangeError 须挂到**该内建函数所属 realm** 的错误原型，
+	// 使 assert.throws(other.TypeError, ...) 的 .constructor 身份比较成立。
+	NativeErrorProtos map[string]Value
+}
+
+func (r *RealmRegistry) SetNativeErrorProto(name string, proto Value) {
+	if r.NativeErrorProtos == nil {
+		r.NativeErrorProtos = map[string]Value{}
+	}
+	r.NativeErrorProtos[name] = proto
+}
+
+func (r *RealmRegistry) GetNativeErrorProto(name string) Value {
+	if r == nil {
+		return nil
+	}
+	return r.NativeErrorProtos[name]
 }
 
 // SetStdlibErrorProto / SetPromiseCtor / SetPromiseProtoThen —— stdlib 侧槽位。
@@ -283,6 +303,22 @@ func GetThrowTypeErrorForRealm(r *RealmRegistry) Value {
 		return r.ThrowTypeError
 	}
 	return GetThrowTypeError()
+}
+
+// builtinRealmResolver 返回"当前正在执行的内建函数"所属的 realm；nil 表示
+// 主 realm 或当前执行的是 JS 代码。vm 包在 init 注册解析器桥（与 realmResolver
+// 同款模式）：内建函数体经 NewTypeError 等抛错时据此把错误原型绑到自身 realm。
+var builtinRealmResolver func() *RealmRegistry
+
+// SetBuiltinRealmResolver 注册内建函数 realm 解析器。仅 vm 包 init 调用一次。
+func SetBuiltinRealmResolver(f func() *RealmRegistry) { builtinRealmResolver = f }
+
+// CurrentBuiltinRealm 返回当前执行中的内建函数所属 realm（无则 nil）。
+func CurrentBuiltinRealm() *RealmRegistry {
+	if builtinRealmResolver == nil {
+		return nil
+	}
+	return builtinRealmResolver()
 }
 
 // RealmOfEnvironment 沿对象环境链查找所属 realm 注册表 (无则 nil)。

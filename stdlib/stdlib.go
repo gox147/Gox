@@ -17,6 +17,8 @@
 package stdlib
 
 import (
+	"reflect"
+
 	"github.com/14752222/Gox/object"
 	"github.com/14752222/Gox/runtime"
 )
@@ -237,6 +239,11 @@ func setupGlobals(reg *object.RealmRegistry) *runtime.Environment {
 	// values / entries 方法对象。见 wellknown_symbols.go 的说明。
 	setupWellKnownSymbolMembers(env, reg)
 
+	// ===== 内建函数/方法标记所属 realm =====
+	// 仅独立 realm (Worker / $262.createRealm) 需要：让跨 realm 调用的
+	// 内建函数抛出的 TypeError 等归属自身 realm。
+	tagBuiltinRealms(env, reg)
+
 	// ===== 内建函数/方法统一设置规范 length 值 =====
 	// 必须放在最后: 所有内建此刻均已注册, 限定名 (如 "Array.prototype.map")
 	// 才能全部解析成功。
@@ -343,5 +350,85 @@ func linkProtoTo(p object.Value, target object.Value) {
 	}
 	if o.Proto == nil || o.Proto == object.NullSingleton {
 		o.Proto = target
+	}
+}
+
+// tagBuiltinRealms 给独立 realm 的全部内建函数/方法打上所属 realm 标签。
+//
+// 规范里内建函数的 [[Realm]] 是它被创建的 realm：跨 realm 调用
+// (otherRegExpGetter.call(RegExp.prototype)) 时，函数体里抛出的 TypeError
+// 必须是 other.TypeError 的实例 (assert.throws 检查 thrown.constructor)。
+// 此前 BuiltinFunction.Realm 只给 Array 构造器写入，BuiltinMethod 甚至没有
+// 该字段，导致 RegExp/String/Function 等跨 realm 用例全数报 "different error
+// constructor with the same name"。
+//
+// 只在建域期 (reg != nil) 跑一次；主 realm 零行为变化。遍历跳过惰性全局，
+// 避免把惰性物化提前触发。
+func tagBuiltinRealms(env *runtime.Environment, reg *object.RealmRegistry) {
+	if reg == nil || env == nil {
+		return
+	}
+	seen := map[uintptr]bool{}
+	var visit func(object.Value, int)
+	visit = func(v object.Value, depth int) {
+		if v == nil || depth > 12 {
+			return
+		}
+		rv := reflect.ValueOf(v)
+		if rv.Kind() != reflect.Pointer {
+			return
+		}
+		ptr := rv.Pointer()
+		if seen[ptr] {
+			return
+		}
+		seen[ptr] = true
+		switch x := v.(type) {
+		case *object.BuiltinFunction:
+			if x.Realm == nil {
+				x.Realm = reg
+			}
+			for _, d := range x.PropDescs {
+				visit(d.Value, depth+1)
+			}
+			for _, pv := range x.Properties {
+				visit(pv, depth+1)
+			}
+			visit(x.FuncPrototype, depth+1)
+			return
+		case *object.BuiltinMethod:
+			if x.Realm == nil {
+				x.Realm = reg
+			}
+			for _, d := range x.PropDescs {
+				visit(d.Value, depth+1)
+			}
+			visit(x.FuncPrototype, depth+1)
+			return
+		case *object.Accessor:
+			visit(x.Getter, depth+1)
+			visit(x.Setter, depth+1)
+			return
+		case *object.Array:
+			for _, ev := range x.Elements {
+				visit(ev, depth+1)
+			}
+		}
+		if st, ok := v.(object.OwnPropertyStore); ok {
+			for _, k := range st.OwnKeys() {
+				if d, found := st.OwnDescriptor(k); found {
+					visit(d.Value, depth+1)
+				}
+			}
+		}
+	}
+	for _, name := range env.BindingNames() {
+		if env.IsLazyName(name) {
+			continue
+		}
+		v, ok := env.Get(name)
+		if ok {
+			visit(v, 0)
+		}
 	}
 }

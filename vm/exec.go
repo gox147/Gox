@@ -120,6 +120,11 @@ func (vm *VM) execute() error {
 // 用于主程序执行 (startFrameIdx=0) 和回调子帧执行。
 
 func (vm *VM) runFrom(startFrameIdx int) error {
+	// 进入 JS 代码帧时清空内建函数 realm (内建回调 JS 闭包时会递归进入
+	// runFrom)：用户回调里抛出的错误应归属回调自身 realm，而非宿主内建。
+	savedBuiltinRealm := vm.builtinRealm
+	vm.builtinRealm = nil
+	defer func() { vm.builtinRealm = savedBuiltinRealm }()
 	savedBoundary := vm.throwBoundary
 	vm.throwBoundary = startFrameIdx
 	defer func() { vm.throwBoundary = savedBoundary }()
@@ -861,7 +866,7 @@ runLoop:
 			case *object.BuiltinFunction:
 				builtinArgs := make([]object.Value, numArgs)
 				copy(builtinArgs, args)
-				result := callee.Fn(builtinArgs...)
+				result := vm.inBuiltinRealm(callee.Realm, func() object.Value { return callee.Fn(builtinArgs...) })
 				if result == nil {
 					result = object.UndefinedSingleton
 				}
@@ -892,7 +897,9 @@ runLoop:
 				// 归一会让 ToObject 成功, 于是该抛的 TypeError 不抛。
 				builtinArgs := make([]object.Value, numArgs)
 				copy(builtinArgs, args)
-				result := callee.Fn(object.UndefinedSingleton, builtinArgs...)
+				result := vm.inBuiltinRealm(callee.Realm, func() object.Value {
+					return callee.Fn(object.UndefinedSingleton, builtinArgs...)
+				})
 				if result == nil {
 					result = object.UndefinedSingleton
 				}
@@ -1101,7 +1108,7 @@ runLoop:
 			}
 			switch callee := fn.(type) {
 			case *object.BuiltinFunction:
-				result := callee.Fn(args...)
+				result := vm.inBuiltinRealm(callee.Realm, func() object.Value { return callee.Fn(args...) })
 				if result == nil {
 					result = object.UndefinedSingleton
 				}
@@ -1121,7 +1128,9 @@ runLoop:
 			case *object.BuiltinMethod:
 				// 同 OP_CALL: 内建方法的 spread 裸调用 (看板 rYFTlt)。
 				// this 同为 undefined (内建函数按 strict 语义, 不做 sloppy 归一)。
-				result := callee.Fn(object.UndefinedSingleton, args...)
+				result := vm.inBuiltinRealm(callee.Realm, func() object.Value {
+					return callee.Fn(object.UndefinedSingleton, args...)
+				})
 				if result == nil {
 					result = object.UndefinedSingleton
 				}
@@ -1456,7 +1465,7 @@ runLoop:
 				} else {
 					object.SetPendingConstructTarget(nil)
 				}
-				result := builtin.Fn(args...)
+				result := vm.inBuiltinRealm(builtin.Realm, func() object.Value { return builtin.Fn(args...) })
 				if builtin.RequiresNew {
 					object.LeaveConstructCall()
 				}
@@ -2201,7 +2210,7 @@ runLoop:
 			// 调用 tag 函数
 			switch callee := fn.(type) {
 			case *object.BuiltinFunction:
-				result := callee.Fn(args...)
+				result := vm.inBuiltinRealm(callee.Realm, func() object.Value { return callee.Fn(args...) })
 				if result == nil {
 					result = object.UndefinedSingleton
 				}

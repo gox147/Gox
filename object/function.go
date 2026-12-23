@@ -954,6 +954,10 @@ type BuiltinMethod struct {
 	// FuncPrototype 是函数对象自身的 [[Prototype]]。nil 时回退到全局
 	// %Function.prototype%。
 	FuncPrototype Value
+	// Realm 是该内建方法所属的独立 realm 注册表 (nil 表示主 realm)。
+	// 与 BuiltinFunction.Realm 同义：跨 realm 调用时抛出的 TypeError 等
+	// 须归属本方法所属 realm。
+	Realm *RealmRegistry
 }
 
 func (b *BuiltinMethod) Type() ObjectType { return BUILTIN_OBJ }
@@ -1005,11 +1009,11 @@ func NewBuiltinMethod(name string, fn func(this Value, args ...Value) Value) *Bu
 
 // ConstructProtoFromNewTarget 实现规范 GetPrototypeFromConstructor
 // (sec-getprototypefromconstructor) 的对象分配路径:
-//   1. 读 newTarget.prototype (可能触发 getter, 异常经回调桥返回);
-//   2. 是对象 → 用它;
-//   3. 否则按 GetFunctionRealm(newTarget): 闭包经其 Env 取该 realm 的
-//      Object 构造器并读其 prototype; Proxy 解引用到 target 再判定;
-//   4. 都拿不到时回落 defaultProto (调用方所在 realm 的缺省原型)。
+//  1. 读 newTarget.prototype (可能触发 getter, 异常经回调桥返回);
+//  2. 是对象 → 用它;
+//  3. 否则按 GetFunctionRealm(newTarget): 闭包经其 Env 取该 realm 的
+//     Object 构造器并读其 prototype; Proxy 解引用到 target 再判定;
+//  4. 都拿不到时回落 defaultProto (调用方所在 realm 的缺省原型)。
 //
 // 返回 (proto, errVal): errVal 非 nil 时必须立即抛出, 不得继续构造。
 // 此前闭包构造路径直接 `newObj.Proto = fn.prototype` —— prototype 非对象

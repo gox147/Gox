@@ -516,6 +516,13 @@ func NewErrorWithName(name, msg string) *Error {
 	if msg != "" {
 		e.DefineOwn("message", BuiltinProperty(NewString(msg)))
 	}
+	// 跨 realm 调用内建函数时，规范抛出的 TypeError/RangeError 等属于当前
+	// 执行上下文（即被调用内建函数所属 realm），而非主 realm。
+	if r := CurrentBuiltinRealm(); r != nil {
+		if p := r.GetNativeErrorProto(name); p != nil {
+			e.Proto = p
+		}
+	}
 	return e
 }
 

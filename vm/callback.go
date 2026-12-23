@@ -131,6 +131,16 @@ func init() {
 		}
 		return cur.realm
 	})
+	// 内建函数 realm 解析器: 内建函数体经 NewTypeError 等抛错时按被调用函数
+	// 所属 realm 绑定错误原型 (跨 realm 内建调用须抛调用方/被调方 realm 的
+	// TypeError，见 assert.throws(other.TypeError, ...))。
+	object.SetBuiltinRealmResolver(func() *object.RealmRegistry {
+		cur := state.current()
+		if cur == nil {
+			return nil
+		}
+		return cur.builtinRealm
+	})
 	// 注册 generator return 完成回调: object.GeneratorReturn → vm.genReturn
 	object.SetGeneratorReturn(func(gen *object.Generator, returnVal object.Value) (object.Value, bool) {
 		cur := state.current()
@@ -211,7 +221,7 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 			object.EnterConstructCall()
 			object.SetPendingConstructTarget(superNewTarget)
 		}
-		result := callee.Fn(args...)
+		result := vm.inBuiltinRealm(callee.Realm, func() object.Value { return callee.Fn(args...) })
 		if superCall {
 			object.LeaveConstructCall()
 			object.SetPendingConstructTarget(nil)
@@ -376,7 +386,7 @@ func (vm *VM) invokeWithThis(fn, thisVal object.Value, args []object.Value) erro
 		}
 	case *object.BuiltinMethod:
 		// 内建方法: this 作为第一个参数传递
-		result := callee.Fn(thisVal, args...)
+		result := vm.inBuiltinRealm(callee.Realm, func() object.Value { return callee.Fn(thisVal, args...) })
 		if result == nil {
 			result = object.UndefinedSingleton
 		}

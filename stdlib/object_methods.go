@@ -2868,6 +2868,9 @@ func setupErrorTypes(env *runtime.Environment, reg *object.RealmRegistry) {
 
 	attachPrototype(env, "Error", errorProto)
 	setRealmStdlibErrorProto(reg, errorProto)
+	if reg != nil {
+		reg.SetNativeErrorProto("Error", errorProto)
+	}
 
 	for _, n := range nativeNames {
 		np := object.NewObject()
@@ -2878,6 +2881,9 @@ func setupErrorTypes(env *runtime.Environment, reg *object.RealmRegistry) {
 			np.SetBuiltinProperty("toString", tv)
 		}
 		nativeProtos[n] = np
+		if reg != nil {
+			reg.SetNativeErrorProto(n, np)
+		}
 		attachPrototype(env, n, np)
 		// 规范 19.5.6.2: NativeError 构造器自身的 [[Prototype]] 是 %Error%
 		// (不是 %Function.prototype%)。此前回落默认 Function.prototype,

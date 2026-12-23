@@ -73,6 +73,11 @@ type VM struct {
 	// object 包的 proto 读取入口经解析器桥按当前 VM 解析。
 	realm *object.RealmRegistry
 
+	// builtinRealm 是当前正在执行的内建函数/方法所属 realm (nil 表示主 realm
+	// 或正在执行 JS 代码)。仅在内建函数体执行期间置位，进入 JS 回调时由
+	// runFrom 清空并恢复，避免用户回调里抛出的错误被错绑到宿主 realm。
+	builtinRealm *object.RealmRegistry
+
 	// try-catch-finally 支持。
 	// 「进入 finally 后待重抛的异常」不是 VM 全局状态: 它挂在 tryStack 的条目上
 	// (tryEntry.inFinally / pendingVal), 这样控制转移离开 finally 时不会残留。
