@@ -204,26 +204,73 @@ func (b *ArrayBuffer) Transfer(newLenArg Value, fixed, immutable bool) (*ArrayBu
 	return nb, nil
 }
 
-// elementEquals 判定 searchElement 与视图元素 e 是否 SameValueZero。
-//
-// 与数值比较的关键差异 (BigInt 视图专属): 元素是 BigInt 时, 只有当
-// searchElement 也是 BigInt 且值相等才返回 true —— 不能把两者都转 float
-// 比较 (会丢失 >2^53 的精度, 且 1n 与 1 不该相等)。
-func (t *TypedArray) elementEquals(search Value, e Value) bool {
-	if t.Kind.BigInt {
-		sb, ok := search.(*BigInt)
-		if !ok {
-			return false
-		}
-		eb, ok := e.(*BigInt)
-		if !ok {
-			return false
-		}
-		return sb.Value.Cmp(eb.Value) == 0
+// strictEquals 实现 Strict Equality Comparison (7.2.15) 中
+// %TypedArray%.prototype.indexOf / lastIndexOf 需要的元素比较语义:
+// 仅同类型原始值相等 (Number 的 NaN 永不相等; -0 === +0);
+// 字符串/布尔/null/undefined 等非数值类型不参与 ToNumber 强转。
+func strictEquals(a, b Value) bool {
+	if a == nil {
+		a = UndefinedSingleton
 	}
-	a := toNumberValue(search)
-	b := toNumberValue(e)
-	return a == b || (math.IsNaN(a) && math.IsNaN(b))
+	if b == nil {
+		b = UndefinedSingleton
+	}
+	switch x := a.(type) {
+	case *Number:
+		y, ok := b.(*Number)
+		if !ok {
+			return false
+		}
+		if math.IsNaN(x.Value) || math.IsNaN(y.Value) {
+			return false
+		}
+		return x.Value == y.Value
+	case *BigInt:
+		y, ok := b.(*BigInt)
+		if !ok {
+			return false
+		}
+		return x.Value.Cmp(y.Value) == 0
+	case *String:
+		y, ok := b.(*String)
+		return ok && x.Value == y.Value
+	case *Boolean:
+		y, ok := b.(*Boolean)
+		return ok && x.Value == y.Value
+	case *Symbol:
+		y, ok := b.(*Symbol)
+		return ok && x == y
+	}
+	// undefined/null/对象: 引用相等 (原始单例比较即引用)。
+	return a == b
+}
+
+// sameValueZero 实现 SameValueZero (7.2.11) 语义 (%TypedArray%.prototype.includes):
+// 与 strictEquals 的唯一差异是 Number 的 NaN 被视为与 NaN 相等。
+func taSameValueZero(a, b Value) bool {
+	if a == nil {
+		a = UndefinedSingleton
+	}
+	if b == nil {
+		b = UndefinedSingleton
+	}
+	if x, ok := a.(*Number); ok {
+		y, ok := b.(*Number)
+		if !ok {
+			return false
+		}
+		if math.IsNaN(x.Value) && math.IsNaN(y.Value) {
+			return true
+		}
+		return x.Value == y.Value
+	}
+	return strictEquals(a, b)
+}
+
+// elementEquals 判定 searchElement 与视图元素 e 是否 SameValueZero
+// (保留旧签名; 新代码直接调用 sameValueZero / strictEquals)。
+func (t *TypedArray) elementEquals(search Value, e Value) bool {
+	return taSameValueZero(search, e)
 }
 
 func clampByteIndex(v float64, n int) int {
@@ -979,7 +1026,15 @@ func (t *TypedArray) lookupPrototypeChain(name string) (Value, bool) {
 // kind: 0 = values / [@@iterator], 1 = keys, 2 = entries。
 func (t *TypedArray) newTypedArrayIterator(kind int) *JSIterator {
 	i := 0
-	return &JSIterator{Name: "Array", NextFn: func() (Value, bool) {
+	it := &JSIterator{Name: "Array"}
+	it.NextFn = func() (Value, bool) {
+		// ArrayIterator.prototype.next 对 TypedArray 目标每次步进都重新
+		// witness: 定长视图缩容后越界 (含 offset 越界) → TypeError; length
+		// tracking 视图缩容只表现为长度变小。
+		if t.OutOfBounds() {
+			it.PendingErr = NewTypeError("TypedArray iterator is out of bounds")
+			return UndefinedSingleton, true
+		}
 		if i >= t.arrLength() {
 			return UndefinedSingleton, true
 		}
@@ -993,7 +1048,8 @@ func (t *TypedArray) newTypedArrayIterator(kind int) *JSIterator {
 		default:
 			return t.getElement(idx), false
 		}
-	}}
+	}
+	return it
 }
 
 // callMethod 分派 TypedArray 的内建方法。
@@ -1013,10 +1069,29 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 			return fn(ta, margs)
 		}), true
 	}
+	// rawIterMethod 仅做接收者内部槽检查, 不做入口 IsTypedArrayOutOfBounds:
+	// 用于 set/subarray —— 这两个方法规范上先做参数强转与 buffer 分离/OOB
+	// 检查, 而不是在读取 [[ArrayLength]] 之前就抛 TypeError。
+	rawIterMethod := func(mName string, fn func(ta *TypedArray, args []Value) Value) (Value, bool) {
+		return NewBuiltinMethod(mName, func(this Value, margs ...Value) Value {
+			ta, ok := this.(*TypedArray)
+			if !ok {
+				return NewTypeError("TypedArray.prototype.%s: receiver must be a TypedArray", mName)
+			}
+			return fn(ta, margs)
+		}), true
+	}
 	switch name {
 	case NewSymbol("Symbol.iterator").Inspect():
-		return NewBuiltin("[Symbol.iterator]", func(args ...Value) Value {
-			return t.newTypedArrayIterator(0)
+		return NewBuiltinMethod("[Symbol.iterator]", func(this Value, args ...Value) Value {
+			ta, ok := this.(*TypedArray)
+			if !ok {
+				return NewTypeError("TypedArray.prototype[Symbol.iterator]: receiver must be a TypedArray")
+			}
+			if ta.OutOfBounds() {
+				return NewTypeError("TypedArray.prototype[Symbol.iterator]: typed array is out of bounds")
+			}
+			return ta.newTypedArrayIterator(0)
 		}), true
 	case "values":
 		return iterMethod("values", func(ta *TypedArray, args []Value) Value {
@@ -1031,18 +1106,13 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 			return ta.newTypedArrayIterator(2)
 		})
 	case "set":
-		return iterMethod("set", func(ta *TypedArray, sargs []Value) Value {
+		return rawIterMethod("set", func(ta *TypedArray, sargs []Value) Value {
 			// 规范 sec-%typedarray%.prototype.set 步骤 5: immutable buffer
 			// 在 ToIntegerOrInfinity(offset) / 读取 source 之前抛 TypeError。
 			if ta.Buffer != nil && ta.Buffer.Immutable {
 				return NewTypeError("TypedArray.prototype.set: buffer is immutable")
 			}
-			if len(sargs) == 0 {
-				return UndefinedSingleton
-			}
-			// 规范 sec-%typedarray%.prototype.set:
-			//   1. offset = ToIntegerOrInfinity(offset) —— NaN 视作 0;
-			//   2. src = ToObject(source) (sourceArg 为 undefined/null 抛 TypeError)。
+			// 1. offset = ToIntegerOrInfinity(offset) (缺省/undefined → 0)。
 			offset := 0
 			if len(sargs) > 1 {
 				f, err := toF64E(sargs[1])
@@ -1051,145 +1121,177 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 				}
 				offset = toIntegerOrInfinity(f)
 			}
-			// 元素类型 (Integer-Indexed) 的捕获发生在 ToIntegerOrInfinity 之前,
-			// 之后 buffer 分离/缩容会让 SetElement 直接抛 TypeError —— 此处先
-			// 记录源/目标是否可用。
 			if offset < 0 {
 				return NewRangeError("TypedArray.prototype.set: offset is negative")
 			}
-			srcArg := sargs[0]
-			if srcArg == nil || srcArg == UndefinedSingleton || srcArg == NullSingleton {
+			// 2. 参数强转之后再检查目标 buffer 分离 / 越界 ——
+			// offset 的 valueOf 里 detach 时必须抛 TypeError 且 valueOf 只调一次。
+			if ta.Buffer == nil || ta.Buffer.Detach {
+				return NewTypeError("TypedArray.prototype.set: target buffer is detached")
+			}
+			if ta.OutOfBounds() {
+				return NewTypeError("TypedArray.prototype.set: target typed array is out of bounds")
+			}
+			targetLength := ta.arrLength()
+
+			var srcArg Value = UndefinedSingleton
+			if len(sargs) > 0 && sargs[0] != nil {
+				srcArg = sargs[0]
+			}
+			if srcArg == UndefinedSingleton || srcArg == NullSingleton {
 				return NewTypeError("TypedArray.prototype.set: source is null or undefined")
 			}
-			src, ok := srcArg.(*TypedArray)
-			if ok {
-				if src.OutOfBounds() || ta.OutOfBounds() {
-					return NewTypeError("TypedArray.prototype.set: typed array is detached or out of bounds")
+
+			// 3. 源为 TypedArray: SetTypedArrayFromTypedArray。
+			if src, ok := srcArg.(*TypedArray); ok {
+				if src.OutOfBounds() {
+					return NewTypeError("TypedArray.prototype.set: source typed array is detached or out of bounds")
 				}
-				// 跨 BigInt/非 BigInt 视图互拷是 TypeError (规范 SetTypedArrayFromTypedArray)。
+				// 跨 BigInt/非 BigInt 视图互拷是 TypeError。
 				if src.Kind.BigInt != ta.Kind.BigInt {
 					return NewTypeError("TypedArray.prototype.set: cannot mix BigInt and non-BigInt views")
 				}
-				srcLen := src.arrLength()
-				if offset+srcLen > ta.arrLength() {
+				srcLength := src.arrLength()
+				if offset > targetLength-srcLength {
 					return NewRangeError("TypedArray.prototype.set: source is too large")
 				}
-				// 同 buffer 重叠拷贝: 规范先把源元素读进临时列表再写 ——
-				// 直接逐点拷贝会把已覆盖的源元素再写回去 (set/typedarray-arg-
-				// set-values-same-buffer-same-type 的 [1,1,1,4])。
-				tmp := make([]Value, srcLen)
-				for i := 0; i < srcLen; i++ {
+				// 同 buffer 重叠拷贝: 规范先把源元素读进临时列表再写。
+				tmp := make([]Value, srcLength)
+				for i := 0; i < srcLength; i++ {
 					tmp[i] = src.getElement(i)
 				}
-				for i := 0; i < srcLen; i++ {
+				for i := 0; i < srcLength; i++ {
 					if err := ta.setElementE(offset+i, tmp[i]); err != nil {
 						return err
 					}
 				}
 				return UndefinedSingleton
 			}
-			if next, ok := Iterate(srcArg); ok {
-				i := offset
-				for {
-					v, done := next()
-					if done {
-						break
-					}
-					if ta.OutOfBounds() || i >= ta.arrLength() {
-						return NewRangeError("TypedArray.prototype.set: source is too large")
-					}
-					if err := ta.setElementE(i, v); err != nil {
-						return err
-					}
-					i++
-				}
-				return UndefinedSingleton
-			}
-			// array-like / Proxy 源: 读 length 再逐索引取 (规范
-			// TypedArraySetFromArrayLike 语义; 中途 resize 由 setElement
-			// 边界检查自然覆盖)。
-			lv, ok := srcArg.GetProperty("length")
-			if !ok || lv == nil {
-				return NewTypeError("TypedArray.prototype.set: invalid source")
+
+			// 4. array-like 源: ToObject + LengthOfArrayLike + 逐索引 Get。
+			// 注意不得按通用 Iterable 读取: 字符串按 UTF-16 索引字符取,
+			// 数字/布尔/Symbol/BigInt 原始值包装后 length 为 undefined → 0。
+			lv, gerr := getObjPropWithErr(srcArg, "length")
+			if gerr != nil {
+				return gerr
 			}
 			nf, lerr := toF64E(lv)
 			if lerr != nil {
 				return lerr
 			}
-			n := toIntegerOrInfinity(nf)
-			if ta.OutOfBounds() || n < 0 || offset+n > ta.arrLength() {
+			n := lengthOfArrayLikeFromFloat(nf)
+			if n > int64(targetLength-offset) {
 				return NewRangeError("TypedArray.prototype.set: source is too large")
 			}
-			for i := 0; i < n; i++ {
-				v, _ := srcArg.GetProperty(fmt.Sprintf("%d", i))
-				if v == nil {
-					v = UndefinedSingleton
+			for k := int64(0); k < n; k++ {
+				var v Value
+				if str, ok := srcArg.(*String); ok {
+					if ch, ok2 := CharAtUTF16(str.Value, int(k)); ok2 {
+						v = NewString(ch)
+					} else {
+						v = UndefinedSingleton
+					}
+				} else {
+					var perr Value
+					v, perr = getObjPropWithErr(srcArg, strconv.FormatInt(k, 10))
+					if perr != nil {
+						return perr
+					}
 				}
-				if err := ta.setElementE(offset+i, v); err != nil {
+				if err := ta.setElementE(offset+int(k), v); err != nil {
 					return err
 				}
 			}
 			return UndefinedSingleton
 		})
 	case "subarray":
-		return iterMethod("subarray", func(ta *TypedArray, sargs []Value) Value {
-			// 规范 sec-%typedarray%.prototype.subarray:
-			//   1. O = this; buffer = O.[[ViewedArrayBuffer]];
-			//   2. srcLength = O.[[ArrayLength]];
-			//   3. relativeBegin = ToIntegerOrInfinity(begin); beginIndex = clamp;
-			//   4. relativeEnd = ToIntegerOrInfinity(end); endIndex = clamp;
-			//   5. newLength = endIndex - beginIndex;
-			//   6. ctor = SpeciesConstructor(O, %TypedArray%);
-			//   7. return TypedArraySpeciesCreate(O, « 𝔽(beginIndex), 𝔽(newLength) »).
-			// 注意 subarray 的 species 参数是 (beginIndex, newLength), 与
-			// slice/map 的 (length) 不同 —— 自定义构造器据此建子视图。
+		return rawIterMethod("subarray", func(ta *TypedArray, sargs []Value) Value {
+			// 规范 ES2024 sec-%typedarray%.prototype.subarray:
+			//  - 入口不做 ValidateTypedArray: 先 MakeTypedArrayWithBufferWitnessRecord
+			//    取 srcLength (若入口已越界则为 0), 然后再做参数 ToIntegerOrInfinity;
+			//  - begin/end 的夹取与 newLength 都以初始 srcLength 计算;
+			//  - 末尾 View 构造 (默认路径) 按源视图当时是否 length-tracking
+			//    (O.[[ArrayLength]] is auto) 决定是否只传 buffer/byteOffset。
+			srcLength := 0
+			if !ta.OutOfBounds() {
+				srcLength = ta.arrLength()
+			}
 			beginF, err := toF64E(argOr(sargs, 0))
 			if err != nil {
 				return err
 			}
+			endProvided := len(sargs) > 1 && !isUndef(sargs[1])
 			endF := math.Inf(1)
-			if len(sargs) > 1 && !isUndef(sargs[1]) {
+			if endProvided {
 				e, err := toF64E(sargs[1])
 				if err != nil {
 					return err
 				}
 				endF = e
 			}
-			// detached / 越界 buffer: 规范在读完 ArrayLength 后若 buffer 不可用
-			// 则由 TypedArrayCreate 抛 TypeError。此处 ToInteger 已产生全部可观测
-			// 副作用, 再判定。
-			if ta.OutOfBounds() {
-				return NewTypeError("TypedArray.prototype.subarray: typed array is detached or out of bounds")
-			}
-			srcLength := ta.arrLength()
 			beginIndex := relIndexOrInf(beginF, srcLength)
 			endIndex := relIndexOrInf(endF, srcLength)
 			newLength := endIndex - beginIndex
 			if newLength < 0 {
 				newLength = 0
 			}
-			return ta.SpeciesConstruct(subarrayArgs(ta, beginIndex, newLength, len(sargs) > 1 && !isUndef(sargs[1])), func() Value {
-				// 默认路径: 与源共享同一 buffer 的新视图。
-				// end 省略时是 length-tracking 视图 (Length=-1)。
-				length := newLength
-				if len(sargs) <= 1 || isUndef(sargs[1]) {
-					length = -1
+			// 规范步骤 15: 仅当 O.[[ArrayLength]] is auto (length-tracking 视图)
+			// 且 end 未提供时, 新视图也是 length-tracking。
+			// 注意: 本引擎对固定 buffer 的 new TA(buffer) 也用 Length=-1 表示
+			// (arrLength 按剩余字节算, 行为等价); 规范的 [[ArrayLength]] is auto
+			// 仅对应 resizable buffer, 故须同时判 MaxByteLength>=0。
+			tracking := ta.Length < 0 && ta.Buffer != nil && ta.Buffer.MaxByteLength >= 0 && !endProvided
+			beginByteOffset := ta.ByteOffset + beginIndex*ta.Kind.ElemSize
+			var args []Value
+			if tracking {
+				args = []Value{ta.Buffer, NewInt(int64(beginByteOffset))}
+			} else {
+				args = []Value{ta.Buffer, NewInt(int64(beginByteOffset)), NewInt(int64(newLength))}
+			}
+			v, threw := ta.SpeciesConstructT(args, func() Value {
+				// 默认构造路径等价 new TypedArray(buffer, byteOffset[, length]):
+				// detached → TypeError; 字节范围超出 buffer (resizable 缩容后)
+				// → RangeError (构造器的范围校验语义, 而非 Validate 的 TypeError)。
+				if ta.Buffer == nil || ta.Buffer.Detach {
+					return NewTypeError("TypedArray.prototype.subarray: buffer is detached")
+				}
+				bufLen := len(ta.Buffer.Data)
+				if beginByteOffset < 0 || beginByteOffset > bufLen {
+					return NewRangeError("TypedArray.prototype.subarray: invalid begin offset")
+				}
+				if tracking {
+					return &TypedArray{
+						Kind:       ta.Kind,
+						Buffer:     ta.Buffer,
+						ByteOffset: beginByteOffset,
+						Length:     -1,
+					}
+				}
+				if newLength > (bufLen-beginByteOffset)/ta.Kind.ElemSize {
+					return NewRangeError("TypedArray.prototype.subarray: invalid length")
 				}
 				return &TypedArray{
 					Kind:       ta.Kind,
 					Buffer:     ta.Buffer,
-					ByteOffset: ta.ByteOffset + beginIndex*ta.Kind.ElemSize,
-					Length:     length,
+					ByteOffset: beginByteOffset,
+					Length:     newLength,
 				}
 			})
+			if threw {
+				return v
+			}
+			return v
 		})
 	case "slice":
 		return iterMethod("slice", func(ta *TypedArray, sargs []Value) Value {
-			// 规范 sec-%typedarray%.prototype.slice:
-			//   1. srcLength = ValidateTypedArray(O) (分离 → TypeError);
-			//   2. relativeStart/End = ToIntegerOrInfinity(...); 夹取;
-			//   3. count = max(final - k, 0);
-			//   4. A = TypedArraySpeciesCreate(O, « 𝔽(count) »)。
+			// 规范 ES2024 sec-%typedarray%.prototype.slice:
+			//   1. ValidateTypedArray (iterMethod 入口已完成) → srcArrayLength 捕获;
+			//   2. relativeStart/End = ToIntegerOrInfinity(...); 以初始长度夹取;
+			//   3. count = max(final - start, 0);
+			//   4. A = TypedArraySpeciesCreate(O, « 𝔽(count) »);
+			//   5. count > 0: 重新 witness —— detached/OOB → TypeError,
+			//      endIndex = min(endIndex, 当前 TypedArrayLength), 再拷贝。
+			srcLength := ta.arrLength()
 			startF, err := toF64E(argOr(sargs, 0))
 			if err != nil {
 				return err
@@ -1202,11 +1304,6 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 				}
 				endF = e
 			}
-			if ta.OutOfBounds() {
-				return NewTypeError("TypedArray.prototype.slice: typed array is detached or out of bounds")
-			}
-			// ToIntegerOrInfinity 的副作用须在边界判定前后一致产生 —— 上面已完成。
-			srcLength := ta.arrLength()
 			start := relIndexOrInf(startF, srcLength)
 			end := relIndexOrInf(endF, srcLength)
 			n := end - start
@@ -1223,8 +1320,27 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 			if !ok {
 				return NewTypeError("TypedArray.prototype.slice: species constructor did not return a TypedArray")
 			}
-			for i := 0; i < n; i++ {
-				out.setElement(i, ta.getElement(start+i))
+			if n > 0 {
+				if ta.Buffer == nil || ta.Buffer.Detach {
+					return NewTypeError("TypedArray.prototype.slice: buffer is detached")
+				}
+				if ta.OutOfBounds() {
+					return NewTypeError("TypedArray.prototype.slice: typed array is out of bounds")
+				}
+				curLen := ta.arrLength()
+				endCopy := end
+				if endCopy > curLen {
+					endCopy = curLen
+				}
+				copyN := endCopy - start
+				if copyN < 0 {
+					copyN = 0
+				}
+				for i := 0; i < copyN; i++ {
+					if err := out.setElementE(i, ta.getElement(start+i)); err != nil {
+						return err
+					}
+				}
 			}
 			return out
 		})
@@ -1265,7 +1381,7 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 				if i >= ta.arrLength() {
 					continue
 				}
-				if ta.elementEquals(arg, ta.getElement(i)) {
+				if strictEquals(arg, ta.getElement(i)) {
 					return NewInt(int64(i))
 				}
 			}
@@ -1279,7 +1395,9 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 				return NewInt(-1)
 			}
 			from := n - 1
-			if len(sargs) > 1 && !isUndef(sargs[1]) {
+			// 显式传入 undefined 也要走 ToIntegerOrInfinity → 0
+			// (只有缺参才用默认 len-1; lastIndexOf/tointeger-fromindex)。
+			if len(sargs) > 1 {
 				fv, err := toF64E(sargs[1])
 				if err != nil {
 					return err
@@ -1302,7 +1420,7 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 				if i >= ta.arrLength() {
 					continue
 				}
-				if ta.elementEquals(arg, ta.getElement(i)) {
+				if strictEquals(arg, ta.getElement(i)) {
 					return NewInt(int64(i))
 				}
 			}
@@ -1320,7 +1438,10 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 				return err
 			}
 			for i := from; i < n; i++ {
-				if ta.elementEquals(arg, ta.getElement(i)) {
+				// Get(O, ToString(i)) 对越界/分离索引返回 undefined,
+				// 故 SameValueZero(undefined, undefined) 为真
+				// (BigInt 视图同语义: 不能再限定 search 必须是 BigInt)。
+				if taSameValueZero(arg, ta.getElement(i)) {
 					return TrueSingleton
 				}
 			}
@@ -1363,7 +1484,7 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 			if err != nil {
 				return err
 			}
-			i := int(f)
+			i := toIntegerOrInfinity(f)
 			if i < 0 {
 				i += n
 			}
@@ -1379,12 +1500,13 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 			if ta.Buffer != nil && ta.Buffer.Immutable {
 				return NewTypeError("TypedArray.prototype.fill: buffer is immutable")
 			}
-			// 规范 sec-%typedarray%.prototype.fill:
-			//  1. len = O.[[ArrayLength]];
-			//  2. value = BigInt 元素 ? ToBigInt(value) : ToNumber(value)  <-- 先转换一次
-			//  3. relativeStart/End = ToIntegerOrInfinity(...); 夹取;
-			//  4. IsDetachedBuffer → TypeError;
-			//  5. 循环逐点写 (用已转换的值, 不再重复转换)。
+			// 规范 ES2024 sec-%typedarray%.prototype.fill:
+			//  1. len = TypedArrayLength(taRecord) (参数转换前捕获);
+			//  2. value = BigInt ? ToBigInt : ToNumber (先转换一次);
+			//  3. start/end = ToIntegerOrInfinity, 缺省用 len 夹取;
+			//  4. detached / 重新 witness OOB → TypeError;
+			//  5. 逐点写 (越界索引静默跳过, 如 length-tracking 缩容后)。
+			len0 := ta.arrLength()
 			var v Value = UndefinedSingleton
 			if len(sargs) > 0 {
 				v = sargs[0]
@@ -1403,15 +1525,17 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 				}
 				cv = NewNumber(nf)
 			}
-			start, end, err := ta.rangeArgs(sargs[1:])
+			start, end, err := ta.rangeArgsWithLen(sargs[1:], len0)
 			if err != nil {
 				return err
 			}
-			if ta.Buffer == nil || ta.Buffer.Detach {
-				return NewTypeError("TypedArray.prototype.fill: buffer is detached")
+			if ta.Buffer == nil || ta.Buffer.Detach || ta.OutOfBounds() {
+				return NewTypeError("TypedArray.prototype.fill: buffer is detached or out of bounds")
 			}
 			for i := start; i < end; i++ {
-				ta.setElementE(i, cv)
+				if werr := ta.setElementE(i, cv); werr != nil {
+					return werr
+				}
 			}
 			return ta
 		})
@@ -1423,16 +1547,7 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 			}
 			n := ta.arrLength()
 			rel := func(v float64) int {
-				i := int(v)
-				if i < 0 {
-					i += n
-					if i < 0 {
-						i = 0
-					}
-				} else if i > n {
-					i = n
-				}
-				return i
+				return relIndexOrInf(v, n)
 			}
 			tf, err := toF64E(argOr(sargs, 0))
 			if err != nil {
@@ -1459,18 +1574,40 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 			if count <= 0 {
 				return ta
 			}
-			// 规范 22.2.3.5 step 11.c: 参数强制转换期间 buffer 可能已被分离,
-			// count > 0 时必须在拷贝前抛 TypeError
-			// (copyWithin/coerced-values-end-detached-prototype)。
+			// count > 0: detached 或重新 witness 后 OOB → TypeError
+			// (copyWithin/coerced-values-end-detached-prototype、
+			// coerced-target-start-end-shrink)。
 			if ta.Buffer == nil || ta.Buffer.Detach {
 				return NewTypeError("TypedArray.prototype.copyWithin: buffer is detached")
 			}
-			tmp := make([]Value, count)
-			for i := 0; i < count; i++ {
-				tmp[i] = ta.getElement(from + i)
+			if ta.OutOfBounds() {
+				return NewTypeError("TypedArray.prototype.copyWithin: typed array is out of bounds")
 			}
-			for i := 0; i < count; i++ {
-				ta.setElement(target+i, tmp[i])
+			// 按规范逐字节拷贝并保留 bit-level 编码; 每步用当前
+			// TypedArrayLength 判断源/目标字节是否仍在界内 —— resizable 缩容后
+			// 越界那一侧的字节直接跳过 (另外一侧保留旧值)。
+			buf := ta.Buffer
+			elemSize := ta.Kind.ElemSize
+			fromByte := from * elemSize
+			toByte := target * elemSize
+			countBytes := count * elemSize
+			dir := 1
+			if fromByte < toByte && toByte < fromByte+countBytes {
+				fromByte += countBytes - 1
+				toByte += countBytes - 1
+				dir = -1
+			}
+			for countBytes > 0 {
+				if buf.Detach || ta.OutOfBounds() {
+					return NewTypeError("TypedArray.prototype.copyWithin: buffer is detached or out of bounds")
+				}
+				lenBytes := ta.arrLength() * elemSize
+				if fromByte < lenBytes && toByte < lenBytes {
+					buf.Data[ta.ByteOffset+toByte] = buf.Data[ta.ByteOffset+fromByte]
+				}
+				fromByte += dir
+				toByte += dir
+				countBytes--
 			}
 			return ta
 		})
@@ -1515,11 +1652,18 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 						return false
 					}
 					r := CallFunction(cmpFn, UndefinedSingleton, a, b)
-					if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+					if ev := TakeThrownValue(); ev != UndefinedSingleton {
 						cbErr = ev
 						return false
 					}
-					return toF64Value(r) < 0
+					// 规范 SortCompare: comparefn 返回值立即 ToNumber (对象需
+					// 走 @@toPrimitive/valueOf); 抛错则中止排序。
+					f, cerr := toNumberFull(r)
+					if cerr != nil {
+						cbErr = cerr
+						return false
+					}
+					return f < 0
 				}
 				sort.SliceStable(els, func(i, j int) bool { return cmp(els[i], els[j]) })
 				if cbErr != nil {
@@ -1569,7 +1713,9 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 				if err != nil {
 					return err
 				}
-				out.setElement(i, v)
+				if serr := out.setElementE(i, v); serr != nil {
+					return serr
+				}
 			}
 			return out
 		})
@@ -1599,7 +1745,9 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 				return NewTypeError("TypedArray.prototype.filter: species constructor did not return a TypedArray")
 			}
 			for i, v := range kept {
-				out.setElement(i, v)
+				if serr := out.setElementE(i, v); serr != nil {
+					return serr
+				}
 			}
 			return out
 		})
@@ -1744,18 +1892,35 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 				els[i] = ta.getElement(i)
 			}
 			var cmp func(a, b Value) bool
+			var cbErr Value
 			if len(sargs) > 0 && !isUndef(sargs[0]) {
 				if !IsCallable(sargs[0]) {
 					return NewTypeError("TypedArray.prototype.toSorted: comparefn must be a function")
 				}
 				cmpFn := sargs[0]
 				cmp = func(a, b Value) bool {
-					return toF64Value(CallFunction(cmpFn, UndefinedSingleton, a, b)) < 0
+					if cbErr != nil {
+						return false
+					}
+					r := CallFunction(cmpFn, UndefinedSingleton, a, b)
+					if ev := TakeThrownValue(); ev != UndefinedSingleton {
+						cbErr = ev
+						return false
+					}
+					f, cerr := toNumberFull(r)
+					if cerr != nil {
+						cbErr = cerr
+						return false
+					}
+					return f < 0
 				}
 			} else {
 				cmp = func(a, b Value) bool { return typedArrayElemLess(a, b) }
 			}
 			sort.SliceStable(els, func(i, j int) bool { return cmp(els[i], els[j]) })
+			if cbErr != nil {
+				return cbErr
+			}
 			out := NewTypedArray(ta.Kind, n)
 			for i := 0; i < n; i++ {
 				out.setElement(i, els[i])
@@ -1800,7 +1965,12 @@ func (t *TypedArray) callMethod(name string) (Value, bool) {
 			}
 			out := NewTypedArray(ta.Kind, l)
 			for k := 0; k < l; k++ {
-				out.setElement(k, ta.getElement(k))
+				// 复制阶段 Get(O, k) 在缩容/分离后为 undefined: 对 BigInt 视图
+				// Set(out, k, undefined) 的 ToBigInt 抛 TypeError (必须传播, 不能
+				// 像 setElement 那样静默丢弃)。
+				if err := out.setElementE(k, ta.getElement(k)); err != nil {
+					return err
+				}
 			}
 			out.setElement(actual, val)
 			return out
@@ -1879,39 +2049,60 @@ func argOr(args []Value, i int) Value {
 	return UndefinedSingleton
 }
 
+// getObjPropWithErr 以普通 [[Get]] 语义读取属性并把用户 getter/Proxy trap
+// 抛出的异常从回调桥转出来 (第二返回值非 nil 表示应原样传播的异常值)。
+// 缺失属性返回 undefined。
+func getObjPropWithErr(obj Value, name string) (Value, Value) {
+	if obj == nil {
+		return UndefinedSingleton, nil
+	}
+	g, ok := obj.(interface {
+		GetProperty(string) (Value, bool)
+	})
+	if !ok {
+		return UndefinedSingleton, nil
+	}
+	v, found := g.GetProperty(name)
+	if ev := TakeThrownValue(); ev != UndefinedSingleton {
+		return nil, ev
+	}
+	if !found || v == nil {
+		return UndefinedSingleton, nil
+	}
+	return v, nil
+}
+
+const maxSafeArrayLength = int64(9007199254740991)
+
+// lengthOfArrayLikeFromFloat 把 ToNumber 后的 length 值按 ToLength 语义
+// 归一到 [0, 2^53-1]。
+func lengthOfArrayLikeFromFloat(f float64) int64 {
+	if math.IsNaN(f) || f <= 0 {
+		return 0
+	}
+	if math.IsInf(f, 1) || f >= float64(maxSafeArrayLength) {
+		return maxSafeArrayLength
+	}
+	return int64(math.Trunc(f))
+}
+
 // rangeArgs 解析 slice/subarray/fill 的 (start, end)。
 // err 非 nil 表示参数 ToNumber 过程中用户回调抛错, 调用方直接透传。
-func (t *TypedArray) rangeArgs(args []Value) (int, int, Value) {
-	clamp := func(v float64, n int) int {
-		if math.IsNaN(v) {
-			return 0
-		}
-		i := int(v)
-		if i < 0 {
-			i += n
-		}
-		if i < 0 {
-			return 0
-		}
-		if i > n {
-			return n
-		}
-		return i
-	}
-	start, end := 0, t.arrLength()
+func (t *TypedArray) rangeArgsWithLen(args []Value, n int) (int, int, Value) {
+	start, end := 0, n
 	if len(args) > 0 && !isUndef(args[0]) {
 		f, err := toF64E(args[0])
 		if err != nil {
 			return 0, 0, err
 		}
-		start = clamp(f, t.arrLength())
+		start = relIndexOrInf(f, n)
 	}
 	if len(args) > 1 && !isUndef(args[1]) {
 		f, err := toF64E(args[1])
 		if err != nil {
 			return 0, 0, err
 		}
-		end = clamp(f, t.arrLength())
+		end = relIndexOrInf(f, n)
 	}
 	if end < start {
 		end = start
@@ -1924,6 +2115,17 @@ func (t *TypedArray) rangeArgs(args []Value) (int, int, Value) {
 // BigInt 元素必须用 BigInt 语义比较: 转 float64 会丢 >2^53 的精度, 且
 // BigInt 与 Number 在 Go 侧不可直接比 —— 故按类型分派。
 func typedArrayElemLess(a, b Value) bool {
+	// NaN 按规范视为比任何值都大: 两个 NaN 相等 (返回 false), NaN 排在末尾。
+	aNaN, bNaN := false, false
+	if an, ok := a.(*Number); ok && math.IsNaN(an.Value) {
+		aNaN = true
+	}
+	if bn, ok := b.(*Number); ok && math.IsNaN(bn.Value) {
+		bNaN = true
+	}
+	if aNaN || bNaN {
+		return !aNaN && bNaN
+	}
 	ab, aBig := a.(*BigInt)
 	bb, bBig := b.(*BigInt)
 	if aBig && bBig {
@@ -2094,22 +2296,6 @@ func NewTypedArrayView(kind TAKind, buf *ArrayBuffer, byteOffset, length int) *T
 // Object.defineProperty(sample, "constructor", {get(){...}}) 定义的自有
 // 访问器从不被调用 (test262 speciesctor-get-ctor 断言 calls===1 直接暴露);
 // @@species 也绕过了 Get, 读不到继承来的访问器。此处统一走 Get(O, key)。
-// subarrayArgs 组装 subarray 传给 species 构造器的参数 (规范 22.2.3.27):
-//   - end 省略且来源是 length-tracking: « buffer, 𝔽(beginByteOffset) »;
-//   - 否则 « buffer, 𝔽(beginByteOffset), 𝔽(newLength) »。
-func subarrayArgs(ta *TypedArray, beginIndex, newLength int, endProvided bool) []Value {
-	buf := Value(ta.Buffer)
-	off := NewInt(int64(ta.ByteOffset + beginIndex*ta.Kind.ElemSize))
-	// 规范 %TypedArray%.prototype.subarray: 仅当 buffer 为 resizable 且 end
-	// 省略时才省略 newLength (length-tracking 视图); 固定长度 buffer 一律
-	// 传三参 (speciesctor-get-species-custom-ctor-invocation 断言)。
-	resizable := ta.Buffer != nil && ta.Buffer.MaxByteLength >= 0
-	if resizable && !endProvided {
-		return []Value{buf, off}
-	}
-	return []Value{buf, off, NewInt(int64(newLength))}
-}
-
 // relIndexOrInf 实现 subarray/slice 的相对索引换算:
 // NaN→0, +Inf→len, -Inf→0, 其余向零截断后按负数从末尾回绕, 并夹到 [0, len]。
 func relIndexOrInf(f float64, n int) int {
@@ -2164,18 +2350,31 @@ func (t *TypedArray) SpeciesConstruct(args []Value, def func() Value) Value {
 // 构造器返回任意对象, subarray/slice 的
 // speciesctor-get-species-custom-ctor-returns-another-instance 依赖这一点)。
 func (t *TypedArray) SpeciesConstructT(args []Value, def func() Value) (Value, bool) {
-	ctor := t.getSpecValue("constructor")
+	returnDef := func() (Value, bool) {
+		r := def()
+		if r == nil {
+			r = UndefinedSingleton
+		}
+		if _, isErr := r.(*Error); isErr {
+			return r, true
+		}
+		return r, false
+	}
+	ctor, threw := t.getSpecValueE("constructor")
+	if threw {
+		return ctor, true
+	}
 	if ctor == nil || ctor == UndefinedSingleton {
-		return def(), false
+		return returnDef()
 	}
 	// 规范 7.3.20 步骤 3: Type(C) is not Object → TypeError。
 	// 函数 (Closure/BuiltinFunction) 也是对象, 必须放行 —— 派生类构造器
 	// 正是 Closure, 漏判会让 `class MyU8 extends Uint8Array` 实例的
 	// super() 派生物种解析直接抛 TypeError。
 	if !IsObjectValue(ctor) {
-		return NewTypeError("TypedArray species constructor: constructor is not an object"), false
+		return NewTypeError("TypedArray species constructor: constructor is not an object"), true
 	}
-	var species Value
+	species := Value(UndefinedSingleton)
 	if sym := GetGlobalSymbol("Symbol.species"); sym != nil {
 		// 沿原型链查 @@species (Get(C, @@species)): 派生类构造器自身无该
 		// 访问器时, 继承自基类构造器 (Uint8Array) 的 get 访问器应被调用,
@@ -2187,99 +2386,119 @@ func (t *TypedArray) SpeciesConstructT(args []Value, def func() Value) (Value, b
 					species = UndefinedSingleton
 				} else {
 					species = CallFunction(acc.Getter, ctor)
-					if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+					if ev := TakeThrownValue(); ev != UndefinedSingleton {
 						return ev, true
+					}
+					if species == nil {
+						species = UndefinedSingleton
 					}
 				}
 			}
 		}
 	}
 	if species == nil || species == UndefinedSingleton || species == NullSingleton {
-		return def(), false
+		return returnDef()
 	}
 	if !IsConstructor(species) {
-		return NewTypeError("TypedArray species constructor is not a constructor"), false
+		return NewTypeError("TypedArray species constructor is not a constructor"), true
 	}
 	// new S(...args): 走构造路径 (speciesctor 的 this 语义与 [[Construct]] 一致)。
 	res := ConstructFunction(species, args...)
-	if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
+	if ev := TakeThrownValue(); ev != UndefinedSingleton {
 		return ev, true
+	}
+	// TypedArrayCreate (22.2.4.6) 步骤 2: ValidateTypedArray(newTypedArray)
+	// 要求 species 构造器返回带 [[TypedArrayName]] 内部槽且不越界的视图
+	// (subarray/speciesctor-get-species-custom-ctor-throws 的 function(){} 必须抛)。
+	out, isTA := res.(*TypedArray)
+	if !isTA {
+		return NewTypeError("TypedArrayCreate: species constructor did not return a TypedArray"), true
+	}
+	if out.OutOfBounds() {
+		return NewTypeError("TypedArrayCreate: species constructor returned an out of bounds typed array"), true
 	}
 	// TypedArrayCreate 步骤 3 (规范 22.2.4.6): 单 Number 参数形态下,
 	// 若新建视图是 TypedArray 且其 [[ArrayLength]] < 请求长度, 抛 TypeError。
 	// map/filter/slice 都经此路径 (subarray 走双参数形态, 不适用该检查)。
 	// 漏判会让 speciesctor-get-species-custom-ctor-length-throws 静默通过。
 	if len(args) == 1 {
-		if out, isTA := res.(*TypedArray); isTA {
-			// TypedArraySpeciesCreate 的 accessMode=write 形态 (map/filter/
-			// slice): ValidateTypedArray(..., write) 要求结果底层 buffer 非
-			// immutable (ES2026 immutable ArrayBuffer; subarray 走双参数
-			// 读取形态, 不在此列)。
-			if out.Buffer != nil && out.Buffer.Immutable {
-				return NewTypeError("TypedArrayCreate: species constructor returned a typed array backed by an immutable buffer"), false
-			}
-			if reqN, ok := args[0].(*Number); ok && out.arrLength() < int(reqN.Value) {
-				return NewTypeError("TypedArrayCreate: species constructor returned a typed array with insufficient length"), false
-			}
+		// TypedArraySpeciesCreate 的 accessMode=write 形态 (map/filter/
+		// slice): ValidateTypedArray(..., write) 要求结果底层 buffer 非
+		// immutable (ES2026 immutable ArrayBuffer; subarray 走双参数
+		// 读取形态, 不在此列)。
+		if out.Buffer != nil && out.Buffer.Immutable {
+			return NewTypeError("TypedArrayCreate: species constructor returned a typed array backed by an immutable buffer"), true
+		}
+		if reqN, ok := args[0].(*Number); ok && out.arrLength() < int(reqN.Value) {
+			return NewTypeError("TypedArrayCreate: species constructor returned a typed array with insufficient length"), true
 		}
 	}
 	return res, false
 }
 
-// getSpecValue 以规范 Get 语义读取 TypedArray 实例的属性: 先自有属性
-// (访问器需调用 getter), 再沿原型链查。无此属性返回 nil。
-func (t *TypedArray) getSpecValue(name string) Value {
+// getSpecValueE 以规范 Get 语义读取 TypedArray 实例的属性: 先自有属性
+// (访问器需调用 getter), 再沿原型链查。第二个返回值 ok=true 表示 getter/
+// Proxy 抛出异常, 此时第一个返回值为应原样传播的异常值 (不得当普通值继续
+// 做 SpeciesConstructor 解析 —— map/speciesctor-get-ctor-abrupt 族)。
+func (t *TypedArray) getSpecValueE(name string) (Value, bool) {
+	callGetter := func(acc *Accessor) (Value, bool) {
+		if acc.Getter == nil || !IsCallable(acc.Getter) {
+			return UndefinedSingleton, false
+		}
+		r := CallFunction(acc.Getter, t)
+		if ev := TakeThrownValue(); ev != UndefinedSingleton {
+			return ev, true
+		}
+		if r == nil {
+			r = UndefinedSingleton
+		}
+		return r, false
+	}
 	if t.PropDescs != nil {
-		if d, ok := t.PropDescs[name]; ok {
+		if d, ok := t.PropDescs[name]; ok && !d.Deleted {
 			if acc, isAcc := d.Value.(*Accessor); isAcc {
-				if acc.Getter == nil || !IsCallable(acc.Getter) {
-					return UndefinedSingleton
-				}
-				r := CallFunction(acc.Getter, t)
-				if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
-					return ev
-				}
-				if r == nil {
-					return UndefinedSingleton
-				}
-				return r
+				return callGetter(acc)
 			}
 			if d.Value == nil {
-				return UndefinedSingleton
+				return UndefinedSingleton, false
 			}
-			return d.Value
+			return d.Value, false
 		}
 	}
 	if t.Props != nil {
 		if v, ok := t.Props[name]; ok {
 			if acc, isAcc := v.(*Accessor); isAcc {
-				if acc.Getter == nil || !IsCallable(acc.Getter) {
-					return UndefinedSingleton
-				}
-				r := CallFunction(acc.Getter, t)
-				if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
-					return ev
-				}
-				return r
+				return callGetter(acc)
 			}
-			return v
+			if v == nil {
+				return UndefinedSingleton, false
+			}
+			return v, false
 		}
 	}
 	// 原型链: 从 GetProto 起 (派生类实例为 ProtoOverride) 沿链查找,
-	// 访问器调用 getter。
+	// 访问器由 GetProperty 调用 (以 t 为 receiver) 并从这里检查抛错。
 	for cur := t.GetProto(); cur != nil; {
-		if v, found := cur.GetProperty(name); found {
+		var v Value
+		var found bool
+		if gr, ok := cur.(interface {
+			GetPropertyWithReceiver(string, Value) (Value, bool)
+		}); ok {
+			v, found = gr.GetPropertyWithReceiver(name, t)
+		} else {
+			v, found = cur.GetProperty(name)
+		}
+		if ev := TakeThrownValue(); ev != UndefinedSingleton {
+			return ev, true
+		}
+		if found {
 			if acc, isAcc := v.(*Accessor); isAcc {
-				if acc.Getter == nil || !IsCallable(acc.Getter) {
-					return UndefinedSingleton
-				}
-				r := CallFunction(acc.Getter, t)
-				if ev := TakeCallbackErrorValue(); ev != UndefinedSingleton {
-					return ev
-				}
-				return r
+				return callGetter(acc)
 			}
-			return v
+			if v == nil {
+				v = UndefinedSingleton
+			}
+			return v, false
 		}
 		gp, ok := cur.(interface{ GetProto() Value })
 		if !ok {
@@ -2287,7 +2506,7 @@ func (t *TypedArray) getSpecValue(name string) Value {
 		}
 		cur = gp.GetProto()
 	}
-	return nil
+	return nil, false
 }
 
 // GetElement / SetElement 导出的元素读写 (stdlib 构造器用)。
