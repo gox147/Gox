@@ -642,8 +642,9 @@ func TestStringUTF16Semantics(t *testing.T) {
 	// 按码元定位
 	assertNumber(t, evalJS(t, `"a😀b".indexOf("😀")`), 1)
 	assertNumber(t, evalJS(t, `"a😀b".lastIndexOf("😀")`), 1)
-	// split("") / Array.from 按码元拆分
-	assertNumber(t, evalJS(t, `Array.from("a😀").length`), 3)
+	// Array.from 走 String.prototype[@@iterator](按码点迭代): "a😀" 两个元素;
+	// split("") 按 UTF-16 码元拆分: 3 个元素。
+	assertNumber(t, evalJS(t, `Array.from("a😀").length`), 2)
 	assertNumber(t, evalJS(t, `"a😀".split("").length`), 3)
 	// slice / substring 按码元区间
 	assertString(t, evalJS(t, `"a😀b".slice(1, 3)`), "😀")

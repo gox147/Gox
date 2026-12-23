@@ -16,19 +16,28 @@ func setupMapSet(env *runtime.Environment, reg *object.RealmRegistry) {
 	setToStringTag(mapProto, "Map")
 
 	mapFn := object.NewBuiltin("Map", func(args ...object.Value) object.Value {
+		if !object.IsConstructCall() {
+			return object.NewTypeError("Constructor Map requires 'new'")
+		}
+		proto := object.GetMapProto()
+		if p, ev := errorNewTargetProto(object.PendingConstructTarget(), "Map", proto); ev != nil {
+			return ev
+		} else if p != nil {
+			proto = p
+		}
 		m := object.NewMap()
-		// 可选: 传入可迭代对象初始化
-		if len(args) > 0 {
-			if arr, ok := args[0].(*object.Array); ok {
-				for _, entry := range arr.Elements {
-					if entryArr, ok := entry.(*object.Array); ok && len(entryArr.Elements) >= 2 {
-						m.Set(entryArr.Elements[0], entryArr.Elements[1])
-					}
-				}
-			}
+		if proto != nil {
+			m.SetProto(proto)
+		}
+		if len(args) == 0 || args[0] == nil || isUndefinedValue(args[0]) || isNullValue(args[0]) {
+			return m
+		}
+		if ev := addEntriesFromIterable(m, args[0], "set", true); ev != nil {
+			return ev
 		}
 		return m
 	})
+	mapFn.RequiresNew = true
 	setCtorPrototype(mapFn, mapProto)
 	// Map.prototype.constructor 回引 (规范 23.1.3.2): 此前缺失,
 	// 沿链解析到 Object.prototype.constructor = Object,
@@ -47,16 +56,28 @@ func setupMapSet(env *runtime.Environment, reg *object.RealmRegistry) {
 	setToStringTag(setProto, "Set")
 
 	setFn := object.NewBuiltin("Set", func(args ...object.Value) object.Value {
+		if !object.IsConstructCall() {
+			return object.NewTypeError("Constructor Set requires 'new'")
+		}
+		proto := object.GetSetProto()
+		if p, ev := errorNewTargetProto(object.PendingConstructTarget(), "Set", proto); ev != nil {
+			return ev
+		} else if p != nil {
+			proto = p
+		}
 		s := object.NewSet()
-		if len(args) > 0 {
-			if arr, ok := args[0].(*object.Array); ok {
-				for _, elem := range arr.Elements {
-					s.Add(elem)
-				}
-			}
+		if proto != nil {
+			s.SetProto(proto)
+		}
+		if len(args) == 0 || args[0] == nil || isUndefinedValue(args[0]) || isNullValue(args[0]) {
+			return s
+		}
+		if ev := addEntriesFromIterable(s, args[0], "add", false); ev != nil {
+			return ev
 		}
 		return s
 	})
+	setFn.RequiresNew = true
 	setCtorPrototype(setFn, setProto)
 	// Set.prototype.constructor 回引 (规范 23.2.3.2, B8 rm4Zcc)。
 	setProto.SetBuiltinProperty("constructor", setFn)
@@ -75,20 +96,27 @@ func setupMapSet(env *runtime.Environment, reg *object.RealmRegistry) {
 	weakMapProto := setupWeakMapProto()
 	setToStringTag(weakMapProto, "WeakMap")
 	weakMapFn := object.NewBuiltin("WeakMap", func(args ...object.Value) object.Value {
+		if !object.IsConstructCall() {
+			return object.NewTypeError("Constructor WeakMap requires 'new'")
+		}
+		var proto object.Value = weakMapProto
+		if p, ev := errorNewTargetProto(object.PendingConstructTarget(), "WeakMap", proto); ev != nil {
+			return ev
+		} else if p != nil {
+			proto = p
+		}
 		m := object.NewMap()
 		m.Weak = true
-		m.SetProto(weakMapProto)
-		if len(args) > 0 {
-			if arr, ok := args[0].(*object.Array); ok {
-				for _, entry := range arr.Elements {
-					if entryArr, ok := entry.(*object.Array); ok && len(entryArr.Elements) >= 2 {
-						m.Set(entryArr.Elements[0], entryArr.Elements[1])
-					}
-				}
-			}
+		m.SetProto(proto)
+		if len(args) == 0 || args[0] == nil || isUndefinedValue(args[0]) || isNullValue(args[0]) {
+			return m
+		}
+		if ev := addEntriesFromIterable(m, args[0], "set", true); ev != nil {
+			return ev
 		}
 		return m
 	})
+	weakMapFn.RequiresNew = true
 	setCtorPrototype(weakMapFn, weakMapProto)
 	// WeakMap.prototype.constructor 回引 (规范 24.3.3.2, B8 rm4Zcc)。
 	weakMapProto.SetBuiltinProperty("constructor", weakMapFn)
@@ -99,22 +127,118 @@ func setupMapSet(env *runtime.Environment, reg *object.RealmRegistry) {
 	weakSetProto := setupWeakSetProto()
 	setToStringTag(weakSetProto, "WeakSet")
 	weakSetFn := object.NewBuiltin("WeakSet", func(args ...object.Value) object.Value {
+		if !object.IsConstructCall() {
+			return object.NewTypeError("Constructor WeakSet requires 'new'")
+		}
+		var proto object.Value = weakSetProto
+		if p, ev := errorNewTargetProto(object.PendingConstructTarget(), "WeakSet", proto); ev != nil {
+			return ev
+		} else if p != nil {
+			proto = p
+		}
 		s := object.NewSet()
 		s.Weak = true
-		s.SetProto(weakSetProto)
-		if len(args) > 0 {
-			if arr, ok := args[0].(*object.Array); ok {
-				for _, elem := range arr.Elements {
-					s.Add(elem)
-				}
-			}
+		s.SetProto(proto)
+		if len(args) == 0 || args[0] == nil || isUndefinedValue(args[0]) || isNullValue(args[0]) {
+			return s
+		}
+		if ev := addEntriesFromIterable(s, args[0], "add", false); ev != nil {
+			return ev
 		}
 		return s
 	})
+	weakSetFn.RequiresNew = true
 	setCtorPrototype(weakSetFn, weakSetProto)
 	// WeakSet.prototype.constructor 回引 (规范 24.4.3.2, B8 rm4Zcc)。
 	weakSetProto.SetBuiltinProperty("constructor", weakSetFn)
 	env.Declare("WeakSet", weakSetFn, false)
+}
+
+
+// closeIterWithErr 在迭代体发生突发错误时执行 IteratorClose(iteratorRecord, err)：
+// 原错误优先（throw completion 不被 return() 的错误掩盖），return 仍会被调用。
+func closeIterWithErr(rec *zipIterRec, errv object.Value) object.Value {
+	if rec == nil {
+		return errv
+	}
+	if v, _ := zipCloseOne(rec, errv, true); v != nil {
+		return v
+	}
+	return errv
+}
+
+// addEntriesFromIterable 实现 Map/Set/WeakMap/WeakSet 构造器的
+// AddEntriesFromIterable(receiver, iterable, adder)：
+//   1. 读 receiver[adderName] 并校验可调用（失败时尚未取迭代器，不关闭）;
+//   2. GetIterator(iterable) —— @@iterator 缺失/不可调用/返回非对象均抛
+//      TypeError;
+//   3. 逐个取迭代值：条目形态(键值 Map 类)要求值必须是对象，再按序读
+//      "0"/"1"; 调用 adder(key, value) / adder(value);
+//   4. 迭代体任一步突发（条目非对象、取值/adder 抛错）都走 IteratorClose。
+func addEntriesFromIterable(receiver, iterable object.Value, adderName string, mapEntry bool) object.Value {
+	adder, errv := errorGetProperty(receiver, adderName)
+	if errv != nil {
+		return errv
+	}
+	if !object.IsCallable(adder) {
+		return object.NewTypeError("Iterator: %s is not a function", adderName)
+	}
+	// GetMethod 的 GetV 对原始值先 ToObject (Number/String/Boolean 原型上
+	// 自定义的 @@iterator 对 new Map(5) 可见), 但迭代器调用仍以原始值为
+	// this —— spec AddEntriesFromIterable 的 GetIterator(iterable)。
+	lookup := iterable
+	if !object.IsObjectLike(lookup) {
+		lookup = toObjectValue(lookup)
+	}
+	method, merr := zipGetSymbolMethod(lookup, object.GetGlobalSymbol("Symbol.iterator"))
+	if merr != nil {
+		return merr
+	}
+	if method == nil {
+		return object.NewTypeError("Iterator: value is not iterable")
+	}
+	it := object.CallFunction(method, iterable)
+	if thr := callbackThrown(); thr != nil {
+		return thr
+	}
+	if it == nil || !object.IsObjectLike(it) {
+		return object.NewTypeError("Iterator: @@iterator must return an object")
+	}
+	rec, ierr := zipDirectRec(it)
+	if ierr != nil {
+		return ierr
+	}
+	for {
+		val, done, serr := zipStep(rec, true)
+		if serr != nil {
+			return serr
+		}
+		if done {
+			return nil
+		}
+		if !mapEntry {
+			object.CallFunction(adder, receiver, val)
+			if thr := callbackThrown(); thr != nil {
+				return closeIterWithErr(rec, thr)
+			}
+			continue
+		}
+		if !object.IsObjectLike(val) {
+			return closeIterWithErr(rec, object.NewTypeError("Iterator value is not an entry object"))
+		}
+		k, kerr := errorGetProperty(val, "0")
+		if kerr != nil {
+			return closeIterWithErr(rec, kerr)
+		}
+		v, verr := errorGetProperty(val, "1")
+		if verr != nil {
+			return closeIterWithErr(rec, verr)
+		}
+		object.CallFunction(adder, receiver, k, v)
+		if thr := callbackThrown(); thr != nil {
+			return closeIterWithErr(rec, thr)
+		}
+	}
 }
 
 // weakKeyOK 实现 CanBeHeldWeakly: 仅对象与 Symbol (非 undefined/null/

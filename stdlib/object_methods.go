@@ -2465,7 +2465,15 @@ func errorNewTargetProto(nt object.Value, ctorName string, defaultProto object.V
 			continue
 		}
 		if c, isClosure := cur.(*object.Closure); isClosure && c.Env != nil {
-			if cv, ok := c.Env.Get(ctorName); ok && cv != nil {
+			// 规范的 intrinsicDefaultProto 随构造器而异 (%MapPrototype% /
+			// %SetPrototype% / %WeakMapPrototype% / %WeakSetPrototype%)，
+			// 先按 ctorName 取该 realm 的同名构造器；取不到再回落 Object
+			// (闭包构造器的缺省原型是 %Object.prototype%)。
+			for _, name := range []string{ctorName, "Object"} {
+				cv, ok := c.Env.Get(name)
+				if !ok || cv == nil {
+					continue
+				}
 				p, found2 := cv.GetProperty("prototype")
 				if thr := callbackThrown(); thr != nil {
 					return nil, thr

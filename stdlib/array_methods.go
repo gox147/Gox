@@ -1547,6 +1547,21 @@ func setIndexValue(a object.Value, i int64, v object.Value) {
 // 属性无法被重新定义 ⇒ 失败 ⇒ OrThrow 抛 TypeError。新索引还要过
 // [[Extensible]]。这里按 *Array / *Object / 其它 三类分别落地。
 func setIndexValueOrErr(a object.Value, i int64, v object.Value) object.Value {
+	// Proxy: CreateDataProperty 走 [[DefineOwnProperty]] → defineProperty trap
+	// (trap 返回 falsy 视为定义失败 → OrThrow 抛 TypeError)。
+	if p, ok := a.(*object.Proxy); ok {
+		res, handled, errv := proxyTrapDispatch(p, "defineProperty", object.NewString(arrayIndexKey(i)), fromAsyncDataDesc(v))
+		if errv != nil {
+			return errv
+		}
+		if handled {
+			if !object.IsTruthyValue(res) {
+				return object.NewTypeError("Cannot define property %s", arrayIndexKey(i))
+			}
+			return nil
+		}
+		a = innermostTargetOf(p)
+	}
 	switch target := a.(type) {
 	case *object.Array:
 		key := arrayIndexKey(i)
@@ -1564,17 +1579,13 @@ func setIndexValueOrErr(a object.Value, i int64, v object.Value) object.Value {
 		return nil
 	case *object.Object:
 		key := arrayIndexKey(i)
-		// 已存在且不可配置的数据属性: 其值不同或不可写 ⇒ 无法按 CreateDataProperty
-		// 重定义。规范里 CreateDataPropertyOrThrow 只要求"定义成功", 因此
-		// 值相同且可写时仍应成功 (非扩展对象上的既有属性不受影响)。
+		// CreateDataProperty 的新描述符是 {w:true,e:true,c:true}: 既有属性
+		// 若 configurable=false, 无法把 [[Configurable]] 改成 true ⇒
+		// ValidateAndApplyPropertyDescriptor 直接拒绝 (即使值相同、可写),
+		// CreateDataPropertyOrThrow 抛 TypeError。
 		if d, ok := target.Properties[key]; ok {
 			if !d.Configurable {
-				if _, isAcc := d.Value.(*object.Accessor); isAcc {
-					return object.NewTypeError("Cannot redefine property: %s", key)
-				}
-				if !d.Writable || !strictEqualValues(d.Value, v) {
-					return object.NewTypeError("Cannot redefine property: %s", key)
-				}
+				return object.NewTypeError("Cannot redefine property: %s", key)
 			}
 		} else if !target.IsExtensible() {
 			return object.NewTypeError("Cannot add property %s, object is not extensible", key)
@@ -1619,6 +1630,15 @@ func arraySpeciesCreate(l *arrayLike, length int64) (object.Value, object.Value)
 	c, _ := l.obj.GetProperty("constructor")
 	if t := callbackThrown(); t != nil {
 		return nil, t
+	}
+	// 规范 ArraySpeciesCreate 第 6 步: IsConstructor(C) 为真时算
+	// GetFunctionRealm(C); 若与当前 realm 不同且 SameValue(C, 该 realm 的
+	// %Array%) 为真, 则 C 归为 undefined (回落到当前 realm 的 ArrayCreate)。
+	if isConstructorValue(c) {
+		if bf, ok := c.(*object.BuiltinFunction); ok && bf.Name == "Array" &&
+			bf.Realm != object.CurrentRealm() {
+			return mk(), nil
+		}
 	}
 	// 规范 ArraySpeciesCreate 6~9 步:
 	//   6. If IsConstructor(C) is true: (跨 realm 的 %Array% 视为 undefined)
@@ -2167,6 +2187,32 @@ func arrayCreateLengthGuard(n int64) object.Value {
 	return nil
 }
 
+// lengthOfArrayLike 实现 LengthOfArrayLike (7.3.21): Get(O, "length") 后
+// 转 ToLength; Get 的 getter/trap 异常与 ToNumber 的突发原样返回。
+func lengthOfArrayLike(v object.Value) (int64, object.Value) {
+	lv, errv := errorGetProperty(v, "length")
+	if errv != nil {
+		return 0, errv
+	}
+	if lv == nil || isUndefinedValue(lv) {
+		return 0, nil
+	}
+	if _, isSym := lv.(*object.Symbol); isSym {
+		return 0, object.NewTypeError("Cannot convert a Symbol value to a number")
+	}
+	if isObjectLike(lv) {
+		f, nerr := toNumberViaPrimitive(lv)
+		if nerr != nil {
+			return 0, nerr
+		}
+		if thrown := callbackThrown(); thrown != nil {
+			return 0, thrown
+		}
+		return toLength(object.NewNumber(f)), nil
+	}
+	return toLength(lv), nil
+}
+
 // arrayLike 是 Array.prototype 泛型算法的接收者视图。
 // 规范里这些方法先 ToObject(this)，再按 length/索引做属性读写，
 // 因此对 {length:2, 0:'a', 1:'b'} 这类类数组对象同样适用。
@@ -2690,100 +2736,194 @@ func setupArrayGlobal() *object.BuiltinFunction {
 		return object.NewBoolean(ok)
 	}))
 	// Array.from(arrayLike, mapFn, thisArg)
-	arr.SetProperty("from", object.NewBuiltin("from", func(args ...object.Value) object.Value {
-		if len(args) == 0 {
-			return object.NewArray([]object.Value{})
+	//
+	// 规范 23.1.2.1 (sec-array.from):
+	//   1. C = this; 校验 mapfn 可调用 (失败先于任何 Get)
+	//   2. usingIterator = GetMethod(items, @@iterator)
+	//   3. 迭代路径: IsConstructor(C) ? Construct(C) : ArrayCreate(0);
+	//      IteratorStepValue 循环; mapfn 异常→IteratorClose; 每个元素
+	//      CreateDataPropertyOrThrow(A, k, v) (异常→IteratorClose);
+	//      结束 Set(A, "length", k, true)
+	//   4. 类数组路径: ToObject(items) → LengthOfArrayLike →
+	//      IsConstructor(C) ? Construct(C, «len») : ArrayCreate(len);
+	//      Get 每项 → 可选 mapfn → CreateDataPropertyOrThrow;
+	//      最后 Set(A, "length", len, true)
+	//
+	// 旧实现先快照 Array/String/Set/Map 元素再 map, 既绕过 @@iterator
+	// (看不到迭代中修改/删除, 也吞掉 iterator 抛错), 又从未 Construct(C)
+	// 或对结果做 CreateDataPropertyOrThrow / Set length。
+	arr.SetProperty("from", object.NewBuiltinMethod("from", func(this object.Value, args ...object.Value) object.Value {
+		C := this
+		var items object.Value = object.UndefinedSingleton
+		if len(args) > 0 && args[0] != nil {
+			items = args[0]
 		}
-		var elements []object.Value
-		switch src := args[0].(type) {
-		case *object.Array:
-			elements = append([]object.Value(nil), src.Elements...)
-		case *object.String:
-			// 按 UTF-16 码元拆分。旧实现用 len(s.Value) (字节数) 分配切片、
-			// 却用 `for i, ch := range` (字节偏移) 赋值，遇到非 ASCII 字符
-			// 会在切片尾部留下 nil 空洞。
-			for _, ch := range object.SplitCharsUTF16(src.Value) {
-				elements = append(elements, object.NewString(ch))
+		var mapfn object.Value = object.UndefinedSingleton
+		var thisArg object.Value = object.UndefinedSingleton
+		mapping := false
+		if len(args) > 1 && !isUndefinedValue(args[1]) {
+			if !object.IsCallable(args[1]) {
+				return object.NewTypeError("%s is not a function", toStr(args[1]))
 			}
-		case *object.Set:
-			elements = append([]object.Value(nil), src.Values...)
-		case *object.Map:
-			for _, entry := range src.Entries {
-				elements = append(elements,
-					object.NewArray([]object.Value{entry.Key, entry.Value}))
-			}
-		default:
-			// array-like 或可迭代对象: 规范 Array.from 先看 @@iterator, 没有
-			// 再按 length + 索引属性逐项读。旧实现只认 Array/String/Set/Map,
-			// 于是 {length:n} 这类 array-like 被静默当成空数组 —— test262
-			// harness 的 makeArray 正是 `Array.from({length:n}, fn)`。
-			if next, ok := object.Iterate(args[0]); ok {
-				for i := 0; ; i++ {
-					v, done := next()
-					// next()/value getter 抛错 (iter-adv-err /
-					// iter-get-iter-val-err 族): IteratorClose 后如实上抛。
-					// 此前抛错被吞成 done=true, 用例按空数组通过或漏检。
-					if thrown := callbackThrown(); thrown != nil {
-						object.CloseIterator(args[0])
-						return thrown
-					}
-					if done {
-						break
-					}
-					elements = append(elements, v)
-					if i > 1<<24 {
-						break
-					}
+			mapfn = args[1]
+			mapping = true
+		}
+		if len(args) > 2 {
+			thisArg = args[2]
+		}
+		if isUndefinedValue(items) || isNullValue(items) {
+			return object.NewTypeError("Cannot convert undefined or null to object")
+		}
+		// 4. GetMethod(items, @@iterator): GetV 对原始值先 ToObject 再查
+		// (规范 7.3.2) —— 例如 Number.prototype[Symbol.iterator] 可被
+		// Array.from(5) 观察到; 之后 Call 仍以原始 items 为 this。
+		itemLookup := items
+		if !isObjectLike(itemLookup) {
+			itemLookup = toObjectValue(itemLookup)
+		}
+		usingIterator, ierr := zipGetSymbolMethod(itemLookup, object.GetGlobalSymbol("Symbol.iterator"))
+		if ierr != nil {
+			return ierr
+		}
+		if usingIterator != nil {
+			// 迭代路径。
+			var A object.Value
+			if isConstructorValue(C) {
+				A = object.ConstructFunction(C)
+				if thr := callbackThrown(); thr != nil {
+					return thr
 				}
-			} else if lv, ok := args[0].GetProperty("length"); ok && lv != nil {
-				lf, lerr := toNumberViaPrimitive(lv)
-				if lerr != nil {
-					return lerr
-				}
-				n := int(lf)
-				for i := 0; i < n; i++ {
-					v, _ := args[0].GetProperty(strconv.Itoa(i))
-					if v == nil {
-						v = object.UndefinedSingleton
-					}
-					elements = append(elements, v)
+				if A == nil || !isObjectLike(A) {
+					return object.NewTypeError("Array.from: constructor did not return an object")
 				}
 			} else {
-				return object.NewArray([]object.Value{})
+				A = object.NewArray(nil)
+			}
+			// GetIteratorFromMethod(items, usingIterator)。
+			it := object.CallFunction(usingIterator, items)
+			if thr := callbackThrown(); thr != nil {
+				return thr
+			}
+			if it == nil || !object.IsObjectLike(it) {
+				return object.NewTypeError("Iterator: @@iterator must return an object")
+			}
+			rec, rerr := zipDirectRec(it)
+			if rerr != nil {
+				return rerr
+			}
+			k := int64(0)
+			for {
+				if k >= 9007199254740991 {
+					return closeIterWithErr(rec, object.NewTypeError("Array.from: too many elements"))
+				}
+				v, done, serr := zipStep(rec, true)
+				if serr != nil {
+					return serr
+				}
+				if done {
+					if lerr := assignSetValue(A, object.NewString("length"), object.NewNumber(float64(k))); lerr != nil {
+						return lerr
+					}
+					return A
+				}
+				mapped := v
+				if mapping {
+					mapped = object.CallFunction(mapfn, thisArg, v, object.NewNumber(float64(k)))
+					if thr := callbackThrown(); thr != nil {
+						return closeIterWithErr(rec, thr)
+					}
+					if mapped == nil {
+						mapped = object.UndefinedSingleton
+					}
+				}
+				if derr := setIndexValueOrErr(A, k, mapped); derr != nil {
+					return closeIterWithErr(rec, derr)
+				}
+				k++
 			}
 		}
-
-		// 可选的 mapFn(value, index)
-		if len(args) > 1 {
-			fn := args[1]
-			if !object.IsCallable(fn) {
-				return object.NewTypeError("%s is not a function", toStr(fn))
-			}
-			var thisArg object.Value
-			if len(args) > 2 {
-				thisArg = args[2]
-			}
-			mapped := make([]object.Value, len(elements))
-			for i, e := range elements {
-				v := object.CallFunction(fn, thisArg, e, object.NewNumber(float64(i)))
-				if thrown := callbackThrown(); thrown != nil {
-					return thrown
-				}
-				if v == nil {
-					v = object.UndefinedSingleton
-				}
-				mapped[i] = v
-			}
-			elements = mapped
+		// 类数组路径。
+		arrayLike, terr := assignToObject(items)
+		if terr != nil {
+			return terr
 		}
-		return object.NewArray(elements)
+		n, lerr := lengthOfArrayLike(arrayLike)
+		if lerr != nil {
+			return lerr
+		}
+		var A object.Value
+		if isConstructorValue(C) {
+			A = object.ConstructFunction(C, object.NewNumber(float64(n)))
+			if thr := callbackThrown(); thr != nil {
+				return thr
+			}
+			if A == nil || !isObjectLike(A) {
+				return object.NewTypeError("Array.from: constructor did not return an object")
+			}
+		} else {
+			if g := arrayCreateLengthGuard(n); g != nil {
+				return g
+			}
+			A = object.NewArray(make([]object.Value, int(n)))
+		}
+		for k := int64(0); k < n; k++ {
+			kv, kerr := errorGetProperty(arrayLike, strconv.FormatInt(k, 10))
+			if kerr != nil {
+				return kerr
+			}
+			mapped := kv
+			if mapping {
+				mapped = object.CallFunction(mapfn, thisArg, kv, object.NewNumber(float64(k)))
+				if thr := callbackThrown(); thr != nil {
+					return thr
+				}
+				if mapped == nil {
+					mapped = object.UndefinedSingleton
+				}
+			}
+			if derr := setIndexValueOrErr(A, k, mapped); derr != nil {
+				return derr
+			}
+		}
+		if lerr := assignSetValue(A, object.NewString("length"), object.NewNumber(float64(n))); lerr != nil {
+			return lerr
+		}
+		return A
 	}))
 
 	// Array.of(...items)
-	arr.SetProperty("of", object.NewBuiltin("of", func(args ...object.Value) object.Value {
-		// 复制 args: 它是 VM 的参数切片，直接持有会与 VM 栈共享底层数组
-		items := append([]object.Value(nil), args...)
-		return object.NewArray(items)
+	//
+	// 规范 23.1.2.3 (sec-array.of): C = this;
+	//   IsConstructor(C) ? Construct(C, «len») : ArrayCreate(len);
+	//   每个元素 CreateDataPropertyOrThrow(A, ToString(k), item);
+	//   最后 Set(A, "length", len, true)。
+	arr.SetProperty("of", object.NewBuiltinMethod("of", func(this object.Value, args ...object.Value) object.Value {
+		C := this
+		n := len(args)
+		var A object.Value
+		if isConstructorValue(C) {
+			A = object.ConstructFunction(C, object.NewNumber(float64(n)))
+			if thr := callbackThrown(); thr != nil {
+				return thr
+			}
+			if A == nil || !isObjectLike(A) {
+				return object.NewTypeError("Array.of: constructor did not return an object")
+			}
+		} else {
+			if g := arrayCreateLengthGuard(int64(n)); g != nil {
+				return g
+			}
+			A = object.NewArray(make([]object.Value, n))
+		}
+		for k := 0; k < n; k++ {
+			if derr := setIndexValueOrErr(A, int64(k), args[k]); derr != nil {
+				return derr
+			}
+		}
+		if lerr := assignSetValue(A, object.NewString("length"), object.NewNumber(float64(n))); lerr != nil {
+			return lerr
+		}
+		return A
 	}))
 
 	// Array.fromAsync(asyncItems, mapFn, thisArg) (ES2023, sec-array.fromasync):

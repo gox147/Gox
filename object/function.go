@@ -544,6 +544,10 @@ type BuiltinFunction struct {
 	// Gox 此前把所有内建一律当可构造 (OP_NEW 直接调 Fn)，导致 Test262 的
 	// not-a-constructor 族整体失败。
 	NotConstructable bool
+	// Realm 是该内建函数所属的独立 realm 注册表 (nil 表示主 realm)。
+	// 目前仅 Array 构造器在建域期写入, 供 ArraySpeciesCreate 的跨 realm
+	// %Array% 判定 (GetFunctionRealm) 使用。
+	Realm *RealmRegistry
 	// RequiresNew 为 true 时该内建函数只能经 `new` 调用:
 	// 作为普通函数调用 (NewTarget 为 undefined) 须抛 TypeError。
 	// 规范里 Temporal 的构造器 (PlainDate/Duration/Instant/...) 属此类 ——
@@ -997,4 +1001,53 @@ func (b *BuiltinMethod) SetProperty(name string, val Value) {
 // NewBuiltinMethod 创建内建方法的便捷函数
 func NewBuiltinMethod(name string, fn func(this Value, args ...Value) Value) *BuiltinMethod {
 	return &BuiltinMethod{Name: name, Fn: fn}
+}
+
+// ConstructProtoFromNewTarget 实现规范 GetPrototypeFromConstructor
+// (sec-getprototypefromconstructor) 的对象分配路径:
+//   1. 读 newTarget.prototype (可能触发 getter, 异常经回调桥返回);
+//   2. 是对象 → 用它;
+//   3. 否则按 GetFunctionRealm(newTarget): 闭包经其 Env 取该 realm 的
+//      Object 构造器并读其 prototype; Proxy 解引用到 target 再判定;
+//   4. 都拿不到时回落 defaultProto (调用方所在 realm 的缺省原型)。
+//
+// 返回 (proto, errVal): errVal 非 nil 时必须立即抛出, 不得继续构造。
+// 此前闭包构造路径直接 `newObj.Proto = fn.prototype` —— prototype 非对象
+// (如设为 null) 时造出 null 原型对象, 且跨 realm newTarget 的缺省原型
+// 一律落到当前 realm 的 Object.prototype (realm 相关用例整族失败)。
+func ConstructProtoFromNewTarget(nt Value, defaultProto Value) (Value, Value) {
+	if nt == nil || nt == UndefinedSingleton || nt == NullSingleton {
+		return defaultProto, nil
+	}
+	pv, found := nt.GetProperty("prototype")
+	if ev := TakeThrownValue(); ev != UndefinedSingleton {
+		return nil, ev
+	}
+	if found && IsObjectLike(pv) {
+		return pv, nil
+	}
+	// GetFunctionRealm 回落: Proxy 逐层解引用到 target, 闭包查其词法环境。
+	cur := nt
+	for depth := 0; depth < 64 && cur != nil; depth++ {
+		if p, ok := cur.(*Proxy); ok {
+			if p.IsRevoked || p.Target == nil {
+				return nil, NewTypeError("Cannot get function realm of a revoked proxy")
+			}
+			cur = p.Target
+			continue
+		}
+		break
+	}
+	if c, ok := cur.(*Closure); ok && c.Env != nil {
+		if ov, ok := c.Env.Get("Object"); ok && ov != nil {
+			op, found2 := ov.GetProperty("prototype")
+			if ev := TakeThrownValue(); ev != UndefinedSingleton {
+				return nil, ev
+			}
+			if found2 && IsObjectLike(op) {
+				return op, nil
+			}
+		}
+	}
+	return defaultProto, nil
 }

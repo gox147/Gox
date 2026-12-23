@@ -1315,14 +1315,20 @@ runLoop:
 					}
 					continue
 				}
-				// 设置新对象的原型为构造函数的 prototype (支持 instanceof)
+				// 设置新对象的原型为构造函数的 prototype (支持 instanceof),
+				// 按 GetPrototypeFromConstructor: prototype 非对象时回落
+				// GetFunctionRealm(closure) 的 %Object.prototype%。
 				if !closure.IsArrow {
-					if cp, _ := closure.GetProperty("prototype"); cp != nil {
-						if protoObj, ok := cp.(*object.Object); ok {
-							newObj.Proto = protoObj
-						} else {
-							newObj.Proto = cp
+					if cp, cev := object.ConstructProtoFromNewTarget(closure, nil); cev != nil {
+						if err := vm.throwValue(cev); err != nil {
+							if err == errHandledThrow {
+								continue
+							}
+							return err
 						}
+						continue
+					} else if cp != nil && object.IsObjectLike(cp) {
+						newObj.Proto = cp
 					}
 				}
 				// 设置 this 为新对象

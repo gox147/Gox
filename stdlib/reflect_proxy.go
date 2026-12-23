@@ -682,14 +682,10 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			skipPreProto = true
 		}
 		if !skipPreProto {
-			if proto, found := newTarget.GetProperty("prototype"); found && proto != nil {
+			if proto, pev := object.ConstructProtoFromNewTarget(newTarget, object.GetObjectPrototype()); pev != nil {
+				return throwFromCtor(pev)
+			} else if proto != nil && object.IsObjectLike(proto) {
 				obj.Proto = proto
-			}
-			// GetPrototypeFromConstructor 的 Get(newTarget, "prototype") 若其
-			// getter 抛出 (get-prototype-from-constructor-throws 族), 须在调用
-			// 构造器前把该异常原样抛出 —— 否则会被构造器的其它错误掩盖。
-			if thrown := callbackThrown(); thrown != nil {
-				return throwFromCtor(thrown)
 			}
 		}
 

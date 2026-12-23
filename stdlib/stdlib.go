@@ -100,6 +100,11 @@ func setupGlobals(reg *object.RealmRegistry) *runtime.Environment {
 
 	// ===== Array =====
 	arrayObj := setupArrayGlobal()
+	// 标记构造器所属 realm (nil = 主 realm), 供 ArraySpeciesCreate 的
+	// GetFunctionRealm 跨 realm %Array% 判定。
+	if reg != nil {
+		arrayObj.Realm = reg
+	}
 	setCtorPrototype(arrayObj, arrayProto)
 	arrayProto.SetBuiltinProperty("constructor", arrayObj)
 	env.Declare("Array", arrayObj, false)

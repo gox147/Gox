@@ -124,6 +124,10 @@ func funcProtoLookup(_ Value, name string) (Value, bool) {
 				full = append(full, callArgs...)
 				return CallFunction(target, thisArg, full...)
 			})
+			// 规范 BoundFunctionCreate: 绑定函数的 [[Construct]] 仅在
+			// target 可构造时才存在 (Math.cos.bind(Math) 不可 new、也不是
+			// IsConstructor)。
+			bound.NotConstructable = !IsConstructor(target)
 			// 绑定函数的 length = 原函数 length - 前置参数个数 (下限 0)。
 			// 规范 20.2.3.2 步骤 5-7: 先 HasOwnProperty(Target, "length"),
 			// 只有自有 length 才参与计算; 非自有 (被 delete, 仅原型链上有)

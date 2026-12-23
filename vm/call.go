@@ -48,12 +48,15 @@ func (vm *VM) constructValue(fn object.Value, args []object.Value) (object.Value
 			return object.UndefinedSingleton, fmt.Errorf("TypeError: %s is not a constructor", describeCallee(fn))
 		}
 	}
-	var proto object.Value
-	if pv, ok := fn.GetProperty("prototype"); ok && pv != nil {
-		proto = pv
+	proto, pev := object.ConstructProtoFromNewTarget(fn, nil)
+	if pev != nil {
+		if e, ok := pev.(*object.Error); ok && e.Original != nil {
+			return nil, &ThrowError{Value: e.Original}
+		}
+		return nil, &ThrowError{Value: pev}
 	}
 	var newObj object.Value
-	if proto != nil {
+	if proto != nil && object.IsObjectLike(proto) {
 		newObj = object.NewObjectWithProto(proto)
 	} else {
 		newObj = object.NewPlainObject()
