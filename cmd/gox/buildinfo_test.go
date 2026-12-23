@@ -196,7 +196,10 @@ func TestPrintVersionCarriesIdentity(t *testing.T) {
 	dirty.Modified = true
 	buf.Reset()
 	printVersionTo(&buf, dirty)
-	if !strings.Contains(buf.String(), "(dirty)") {
+	// 工作树若只有未入库的跑批产物, dirtyLabel 会打成 "(dirty, 仅跑批产物)"
+	// (buildinfo.go dirtyLabel); 两者都算"标了 dirty", 断言不能只认精确
+	// 的 "(dirty)" —— 否则跑过一次基准后本用例必红。
+	if !strings.Contains(buf.String(), "(dirty") {
 		t.Fatalf("脏树必须标 dirty:\n%s", buf.String())
 	}
 }
