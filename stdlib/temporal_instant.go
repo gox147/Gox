@@ -20,6 +20,7 @@ var instantUnits = []string{"hour", "minute", "second", "millisecond", "microsec
 
 func setupTemporalInstant(env *object.Object, reg *object.RealmRegistry) {
 	proto := object.NewObject()
+	setNamespaceProto(proto, reg)
 	setRealmTemporalProto(reg, object.TEMPORAL_INSTANT_OBJ, proto)
 
 	// ===== getter =====
@@ -136,7 +137,7 @@ func setupTemporalInstant(env *object.Object, reg *object.RealmRegistry) {
 		if smallest == "" || smallest == "auto" {
 			return tgRange("smallestUnit cannot be auto")
 		}
-		if !validRoundingIncrement(smallest, inc) {
+		if !validSolarDayRoundingIncrement(smallest, inc) {
 			return tgRange("Invalid roundingIncrement for " + smallest)
 		}
 		return roundInstantTo(t.Nanos(), smallest, inc, mode)
@@ -185,13 +186,13 @@ func setupTemporalInstant(env *object.Object, reg *object.RealmRegistry) {
 		if len(args) > 0 {
 			opts = args[0]
 		}
-		st, perr := parseToStringSettings(opts, true)
+		st, perr := parseToStringSettings(opts, tsInstant)
 		if perr != nil {
 			return "", perr
 		}
 		tz := "UTC"
 		tzProvided := false
-		if tzv := optValue(opts, "timeZone"); tzv != nil {
+		if tzv := st.timeZone; tzv != nil {
 			id, tzErr := toTimeZoneIDE(tzv)
 			if tzErr != nil {
 				return "", tzErr
@@ -230,7 +231,13 @@ func setupTemporalInstant(env *object.Object, reg *object.RealmRegistry) {
 		if len(args) == 0 {
 			return tgType("Temporal.Instant requires an epochNanoseconds argument")
 		}
-		bn, ok := args[0].(*object.BigInt)
+		// ToBigInt(epochNanoseconds): BigInt 原值、String 十进制解析
+		// (非法语法 SyntaxError)、Boolean → 0n/1n、Number/Symbol → TypeError。
+		bv := toBigIntValue(args[0])
+		if err, isErr := bv.(*object.Error); isErr {
+			return err
+		}
+		bn, ok := bv.(*object.BigInt)
 		if !ok {
 			return tgType("Temporal.Instant: epochNanoseconds must be a BigInt")
 		}
@@ -249,36 +256,25 @@ func setupTemporalInstant(env *object.Object, reg *object.RealmRegistry) {
 		if len(args) == 0 {
 			return tgType("Temporal.Instant.from requires an argument")
 		}
-		if inst, ok := asInstant(args[0]); ok {
-			return inst
+		inst, err := toInstantValue(args[0])
+		if err != nil {
+			return err
 		}
-		s, ok := argString(args, 0)
-		if !ok {
-			return tgType("Temporal.Instant.from: argument must be a string or Instant")
-		}
-		f, ok := object.ParseTemporalInstantString(s)
-		if !ok {
-			return tgRange("Invalid Instant string: " + s)
-		}
-		// Instant 没有日历槽: 字符串里的 [u-ca=...] 注解一律被**忽略**
-		// (sec-temporal.instant.from: ParseTemporalInstantString 不读日历,
-		// 任何 cal-id 都不参与校验, 也不因未知日历报错)。旧实现拒绝非
-		// iso8601 的注解, 导致 argument-string-calendar-annotation 族失败。
-		dt := f.ISODateTime()
-		ns := dt.EpochNanos()
-		if f.OffsetSeconds != nil {
-			offset := int64(*f.OffsetSeconds) * object.NanosPerSecond
-			ns = new(big.Int).Sub(ns, big.NewInt(offset))
-		}
-		if !object.IsValidEpochNanos(ns) {
-			return tgRange("Instant is outside of supported range")
-		}
-		return object.NewTemporalInstant(ns)
+		// 规范: 即使入参已是 Instant 也返回新实例 (argument-instant.js)。
+		return object.NewTemporalInstant(inst.Nanos())
 	})
 
 	tgStatic(ctor, "fromEpochMilliseconds", func(args ...object.Value) object.Value {
-		ms, ok := argFloat(args, 0)
-		if !ok || math.IsNaN(ms) || math.IsInf(ms, 0) {
+		var arg object.Value = object.UndefinedSingleton
+		if len(args) > 0 {
+			arg = args[0]
+		}
+		// 规范: ? ToNumber(epochMilliseconds) —— BigInt/Symbol 抛 TypeError。
+		ms, err := toFloatE(arg)
+		if err != nil {
+			return err
+		}
+		if math.IsNaN(ms) || math.IsInf(ms, 0) || ms != math.Trunc(ms) {
 			return tgRange("Invalid epochMilliseconds")
 		}
 		if ms != float64(int64(ms)) {
@@ -292,10 +288,16 @@ func setupTemporalInstant(env *object.Object, reg *object.RealmRegistry) {
 	})
 
 	tgStatic(ctor, "fromEpochNanoseconds", func(args ...object.Value) object.Value {
-		if len(args) == 0 {
-			return tgType("fromEpochNanoseconds requires a BigInt")
+		var arg object.Value = object.UndefinedSingleton
+		if len(args) > 0 {
+			arg = args[0]
 		}
-		bn, ok := args[0].(*object.BigInt)
+		// 规范: ? ToBigInt(epochNanoseconds)。
+		bv := toBigIntValue(arg)
+		if err, isErr := bv.(*object.Error); isErr {
+			return err
+		}
+		bn, ok := bv.(*object.BigInt)
 		if !ok {
 			return tgType("fromEpochNanoseconds requires a BigInt")
 		}
@@ -361,7 +363,7 @@ func instantDiffFrom(this *object.TemporalInstant, args []object.Value, since bo
 		// Instant.until/since 的默认最大单位是秒，且不得小于 smallestUnit
 		largest = resolveAutoLargest(su, "second")
 	}
-	if !validRoundingIncrement(su, inc) {
+	if !validDifferenceRoundingIncrement(su, inc) {
 		return tgRange("Invalid roundingIncrement for " + su)
 	}
 	// unitRank 越大表示单位越小 (nanosecond 序号最大)，因此合法的区间是

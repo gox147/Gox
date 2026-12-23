@@ -275,7 +275,7 @@ func setupTemporalPlainDate(temporal *object.Object, reg *object.RealmRegistry) 
 		if len(args) > 0 {
 			opts = args[0]
 		}
-		st, perr := parseToStringSettings(opts, false)
+		st, perr := parseToStringSettings(opts, tsDate)
 		if perr != nil {
 			return "", perr
 		}
@@ -738,7 +738,7 @@ func setupTemporalPlainTime(temporal *object.Object, reg *object.RealmRegistry) 
 		if len(args) > 0 {
 			opts = args[0]
 		}
-		st, perr := parseToStringSettings(opts, true)
+		st, perr := parseToStringSettings(opts, tsTime)
 		if perr != nil {
 			return "", perr
 		}

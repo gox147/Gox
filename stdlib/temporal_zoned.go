@@ -421,7 +421,7 @@ func setupTemporalZonedDateTime(temporal *object.Object, reg *object.RealmRegist
 		if len(args) > 0 {
 			opts = args[0]
 		}
-		st, perr := parseToStringSettings(opts, true, true)
+		st, perr := parseToStringSettings(opts, tsZonedDateTime)
 		if perr != nil {
 			return "", perr
 		}

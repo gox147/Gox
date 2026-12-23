@@ -938,7 +938,7 @@ func setupTemporalPlainYearMonth(temporal *object.Object, reg *object.RealmRegis
 		if len(args) > 0 {
 			opts = args[0]
 		}
-		st, perr := parseToStringSettings(opts, false)
+		st, perr := parseToStringSettings(opts, tsDate)
 		if perr != nil {
 			return "", perr
 		}
@@ -1342,7 +1342,7 @@ func setupTemporalPlainMonthDay(temporal *object.Object, reg *object.RealmRegist
 		if len(args) > 0 {
 			opts = args[0]
 		}
-		st, perr := parseToStringSettings(opts, false)
+		st, perr := parseToStringSettings(opts, tsDate)
 		if perr != nil {
 			return "", perr
 		}

@@ -48,7 +48,12 @@ type TemporalFields struct {
 	// OffsetSeconds 为 nil 表示字符串中没有 UTC 偏移。
 	// Z 与 +00:00 解析结果一致 (均为 0)，但 IsZ 保留原始写法以便错误信息区分。
 	OffsetSeconds *int32
-	IsZ           bool
+	// OffsetNanoseconds 记录带亚秒精度的完整偏移纳秒数 (±24h 内，int64 足够)。
+	// OffsetSeconds 只保留整秒部分以兼容时区标识符等只要秒级的调用点；
+	// 换算到时刻 (Instant/ZonedDateTime 的 epoch) 时必须用本字段，否则
+	// "-23:59:59.999999999" 这类边界偏移会丢掉亚秒精度。
+	OffsetNanoseconds *int64
+	IsZ               bool
 	// OffsetSubMinute 记录偏移在源字符串中是否带秒级/亚分钟精度
 	// (如 "-07:00:00" 或 "+000000")；作为时区标识符使用时必须拒绝。
 	OffsetSubMinute bool
@@ -57,6 +62,18 @@ type TemporalFields struct {
 	TimeZoneAnnotation string
 	// Calendar 是 [u-ca=iso8601] 这类注解中的日历标识符。
 	Calendar string
+}
+
+// OffsetNanos 返回字符串中 UTC 偏移的纳秒值 (含亚秒精度)。
+// 第二个返回值表示字符串是否带偏移。
+func (f TemporalFields) OffsetNanos() (int64, bool) {
+	if f.OffsetNanoseconds != nil {
+		return *f.OffsetNanoseconds, true
+	}
+	if f.OffsetSeconds != nil {
+		return int64(*f.OffsetSeconds) * NanosPerSecond, true
+	}
+	return 0, false
 }
 
 // DateTime returns the combined ISO date-time record (UTC 语义，未应用偏移)。
@@ -121,7 +138,7 @@ func (p *isoScanner) digits(n int) (int32, bool) {
 // frac 读取 '.' 之后的 1-9 位小数，返回补齐到纳秒的值。
 // Temporal 允许任意截断的小数位数 (.5 == .500)，但上限 9 位。
 func (p *isoScanner) frac(maxDigits int) (int32, bool) {
-	if !p.take('.') {
+	if !p.take('.') && !p.take(',') {
 		return 0, true
 	}
 	if !p.isDigit() {
@@ -357,7 +374,9 @@ func (p *isoScanner) parseOffset(f *TemporalFields) bool {
 	if p.at('Z') || p.at('z') {
 		p.pos++
 		z := int32(0)
+		z64 := int64(0)
 		f.OffsetSeconds = &z
+		f.OffsetNanoseconds = &z64
 		f.IsZ = true
 		return true
 	}
@@ -425,13 +444,14 @@ func (p *isoScanner) parseOffset(f *TemporalFields) bool {
 		return false
 	}
 	total := h*3600 + m*60 + s
+	nanos := int64(h)*3600*NanosPerSecond + int64(m)*60*NanosPerSecond +
+		int64(s)*NanosPerSecond + int64(frac)
 	if neg {
 		total = -total
+		nanos = -nanos
 	}
-	// 规范: 偏移字符串中出现非零秒以下精度时，纳秒部分仍需记录。
-	// 当前实现只保留到秒，亚秒偏移在真实时区数据库中不存在。
-	_ = frac
 	f.OffsetSeconds = &total
+	f.OffsetNanoseconds = &nanos
 	f.OffsetSubMinute = subMinute
 	return true
 }
@@ -525,6 +545,9 @@ func (p *isoScanner) parseAnnotations(f *TemporalFields) bool {
 			if !IsValidTimeZoneID(body) {
 				return false
 			}
+			// 注解里的偏移仅写回 OffsetSeconds 供 ZonedDateTime/relativeTo 使用；
+			// OffsetNanoseconds 保留主串偏移，Instant 仍按主串偏移计算
+			// (instant-string-multiple-offsets)。
 			f.OffsetSeconds = tf.OffsetSeconds
 			tz = body
 			continue

@@ -489,9 +489,9 @@ func DiffISODate(from, to ISODate, largestUnit string) (years, months, weeks, da
 }
 
 // EpochNanosToMilliseconds 取 epoch 纳秒对应的毫秒 (用于 epochMilliseconds)。
-// 纳秒转毫秒是截断除法 (向零取整)。
+// 规范要求向负无穷取整 (floor)：-217175010123456789n → -217175010124。
 func EpochNanosToMilliseconds(ns *big.Int) int64 {
-	q, _ := new(big.Int).QuoRem(ns, big.NewInt(NanosPerMillisecond), new(big.Int))
+	q := new(big.Int).Div(ns, big.NewInt(NanosPerMillisecond))
 	return q.Int64()
 }
 

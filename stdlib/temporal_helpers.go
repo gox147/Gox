@@ -2015,6 +2015,12 @@ func toPlainTimeValue(v object.Value) (*object.TemporalPlainTime, object.Value) 
 }
 
 // toInstantValue 实现 ToTemporalInstant。
+//   - Temporal.Instant: 原样返回 (需要复制的调用方自行 copy)
+//   - Temporal.ZonedDateTime: 快速路径取内部纳秒
+//   - 字符串: 按 TemporalInstantString 解析 (非法 → RangeError)
+//   - 其它原始值: TypeError (Symbol 亦 TypeError)
+//   - 对象: ToPrimitive(string) 后 ToString 再解析 (非法 → RangeError);
+//     toString 抛错 (如 Temporal.Instant.prototype 的 brand check) 原样传播 TypeError。
 func toInstantValue(v object.Value) (*object.TemporalInstant, object.Value) {
 	switch t := v.(type) {
 	case *object.TemporalInstant:
@@ -2022,43 +2028,37 @@ func toInstantValue(v object.Value) (*object.TemporalInstant, object.Value) {
 	case *object.TemporalZonedDateTime:
 		return object.NewTemporalInstant(t.Nanos()), nil
 	case *object.String:
-		f, ok := object.ParseTemporalInstantString(t.Value)
-		if !ok {
-			return nil, tgRange("Invalid Instant string: " + t.Value)
-		}
-		// Instant 无日历槽: [u-ca=...] 注解一律忽略 (不校验、不报错)。
-		dt := f.ISODateTime()
-		ns := dt.EpochNanos()
-		if f.OffsetSeconds != nil {
-			ns = ns.Sub(ns, big.NewInt(int64(*f.OffsetSeconds)*object.NanosPerSecond))
-		}
-		if !object.IsValidEpochNanos(ns) {
-			return nil, tgRange("Instant is outside of supported range")
-		}
-		return object.NewTemporalInstant(ns), nil
+		return instantFromString(t.Value)
 	}
-	// 规范 ToTemporalInstant → ToPrimitive(value, string), 再要求结果为串。
-	// 对象 (含 {}、函数、数组) 经 ToString (会调用其 toString) 得到字符串后
-	// 解析失败 → RangeError; 只有原始非串 (undefined/null/boolean/number/
-	// bigint/symbol) 才是 TypeError。
-	if object.IsObjectLike(v) {
-		s := toStr(v)
-		f, ok := object.ParseTemporalInstantString(s)
-		if !ok {
-			return nil, tgRange("Invalid Instant string: " + s)
-		}
-		// Instant 无日历槽: [u-ca=...] 注解一律忽略 (不校验、不报错)。
-		dt := f.ISODateTime()
-		ns := dt.EpochNanos()
-		if f.OffsetSeconds != nil {
-			ns = ns.Sub(ns, big.NewInt(int64(*f.OffsetSeconds)*object.NanosPerSecond))
-		}
-		if !object.IsValidEpochNanos(ns) {
-			return nil, tgRange("Instant is outside of supported range")
-		}
-		return object.NewTemporalInstant(ns), nil
+	if v == nil || object.IsPrimitiveValue(v) {
+		return nil, tgType("argument is not an Instant")
 	}
-	return nil, tgType("argument is not an Instant")
+	prim, perr := object.ToPrimitive(v, "string")
+	if perr != nil {
+		return nil, perr
+	}
+	s, serr := object.ToStringErr(prim)
+	if serr != nil {
+		return nil, serr
+	}
+	return instantFromString(s)
+}
+
+// instantFromString 解析 Instant 字符串并应用偏移，越界抛 RangeError。
+// Instant 无日历槽: [u-ca=...] 注解一律忽略 (不校验、不报错)。
+func instantFromString(s string) (*object.TemporalInstant, object.Value) {
+	f, ok := object.ParseTemporalInstantString(s)
+	if !ok {
+		return nil, tgRange("Invalid Instant string: " + s)
+	}
+	ns := f.ISODateTime().EpochNanos()
+	if offNs, has := f.OffsetNanos(); has {
+		ns = ns.Sub(ns, big.NewInt(offNs))
+	}
+	if !object.IsValidEpochNanos(ns) {
+		return nil, tgRange("Instant is outside of supported range")
+	}
+	return object.NewTemporalInstant(ns), nil
 }
 
 // toPlainYearMonthValue 实现 ToTemporalYearMonth。
@@ -2186,10 +2186,10 @@ func toZonedDateTimeValue(v object.Value) (*object.TemporalZonedDateTime, object
 			return nil, tgRange("Invalid time zone: " + tz)
 		}
 		var ns *big.Int
-		if f.OffsetSeconds != nil {
+		if offNs, has := f.OffsetNanos(); has {
 			dt := f.ISODateTime()
 			ns = dt.EpochNanos()
-			ns = ns.Sub(ns, big.NewInt(int64(*f.OffsetSeconds)*object.NanosPerSecond))
+			ns = ns.Sub(ns, big.NewInt(offNs))
 		} else {
 			dt := f.ISODateTime()
 			cands := object.GetPossibleInstantsFor(tz, dt)
@@ -2676,9 +2676,33 @@ func calendarRoundDiff(from, to object.ISODateTime, largest, smallest string, in
 	return dur
 }
 
-// validRoundingIncrement 校验 roundingIncrement 对 smallestUnit 合法:
-// 增量必须能整除上一级单位的容量 (小时 24、分/秒 60、毫秒及以下 1000)，
-// 日历单位只允许 1。
+// validDifferenceRoundingIncrement 校验差值方法 (until/since) 的 roundingIncrement。
+// 与 round 的"整除太阳日"不同, 差值要求增量整除**下一个更高单位**且严格小于它:
+// hour < 24、minute/second < 60、ms/us/ns < 1000；日历单位只允许 1。
+func validDifferenceRoundingIncrement(unit string, inc int64) bool {
+	if inc < 1 {
+		return false
+	}
+	switch unit {
+	case "year", "month", "week", "day":
+		return inc == 1
+	case "hour":
+		return inc < 24 && 24%inc == 0
+	case "minute", "second":
+		return inc < 60 && 60%inc == 0
+	case "millisecond", "microsecond", "nanosecond":
+		return inc < 1000 && 1000%inc == 0
+	default:
+		return false
+	}
+}
+
+// validRoundingIncrement 校验 roundingIncrement 对 smallestUnit 合法。
+// 时间单位要求增量能整除一个太阳日 (24h) 的对应容量:
+// hour 24 / minute 1440 / second 86400 / ms 86_400_000 / us 86_400_000_000 /
+// ns 86_400_000_000_000；因此 hour 24、minute 1440、second 86400 等
+// "整天"增量合法 (allow-increments-that-divide-evenly-into-solar-days)。
+// 日历单位只允许 1；day 无固定整除约束。
 func validRoundingIncrement(unit string, inc int64) bool {
 	if inc < 1 {
 		return false
@@ -2687,7 +2711,6 @@ func validRoundingIncrement(unit string, inc int64) bool {
 	case "year", "month", "week":
 		return inc == 1
 	case "day":
-		// 天为单位时任意正整数增量均合法 (规范无整除约束)。
 		return true
 	case "hour":
 		return inc < 24 && 24%inc == 0
@@ -2698,7 +2721,43 @@ func validRoundingIncrement(unit string, inc int64) bool {
 	}
 }
 
+// validSolarDayRoundingIncrement 校验 Temporal.Instant.prototype.round 的增量:
+// 允许任何整除**太阳日**对应容量的增量 (含等于容量本身, 如 hour 24、second 86400)。
+func validSolarDayRoundingIncrement(unit string, inc int64) bool {
+	if inc < 1 {
+		return false
+	}
+	switch unit {
+	case "hour":
+		return inc <= 24 && 24%inc == 0
+	case "minute":
+		return inc <= 1440 && 1440%inc == 0
+	case "second":
+		return inc <= 86400 && 86400%inc == 0
+	case "millisecond":
+		return inc <= 86_400_000 && 86_400_000%inc == 0
+	case "microsecond":
+		return inc <= 86_400_000_000 && 86_400_000_000%inc == 0
+	case "nanosecond":
+		return inc <= 86_400_000_000_000 && 86_400_000_000_000%inc == 0
+	default:
+		return false
+	}
+}
+
 // ===== toString options =====
+
+// toStringKind 区分各类 Temporal 对象的 toString 选项集合与读取顺序。
+type toStringKind int
+
+const (
+	tsDate          toStringKind = iota // PlainDate/PlainYearMonth/PlainMonthDay
+	tsTime                              // PlainTime
+	tsDuration                          // Duration
+	tsInstant                           // Instant
+	tsPlainDateTime                     // PlainDateTime
+	tsZonedDateTime                     // ZonedDateTime
+)
 
 // toStringSettings 是 toString(options) 的解析结果。
 type toStringSettings struct {
@@ -2708,29 +2767,49 @@ type toStringSettings struct {
 	offsetName   string
 	smallestUnit string // "" 表示未提供
 	mode         string
+	// timeZone 是 Instant.toString 在读取选项阶段取得的原始 timeZone 值
+	// (nil 表示未提供/undefined)。在设置解析阶段读取可保证观察者看到
+	// 规范顺序 (fractionalSecondDigits → roundingMode → smallestUnit → timeZone)。
+	timeZone object.Value
 }
 
-// parseToStringSettings 解析并校验 toString 的 options。
-// hasTime: 该类是否有时间部分 (决定是否接受 smallestUnit/fractionalSecondDigits)。
-// parseToStringSettings 按 spec 顺序读取 toString 选项:
-// calendarName → fractionalSecondDigits → offset(仅 ZonedDateTime) →
-// roundingMode → smallestUnit → timeZoneName(仅 ZonedDateTime)。
-func parseToStringSettings(opts object.Value, hasTime bool, zoned ...bool) (*toStringSettings, object.Value) {
-	isZoned := len(zoned) > 0 && zoned[0]
+// parseToStringSettings 按规范顺序读取并校验 toString 的 options。
+// 各类型读取顺序不同 (2025 版测试要求所有选项先读取/ToString，再做
+// 算法性校验):
+//   - 日期类 (PlainDate/YearMonth/MonthDay): calendarName
+//   - PlainTime / Duration: fractionalSecondDigits → roundingMode → smallestUnit
+//   - PlainDateTime: calendarName → fractionalSecondDigits → roundingMode → smallestUnit
+//   - Instant: fractionalSecondDigits → roundingMode → smallestUnit → timeZone
+//   - ZonedDateTime: calendarName → fractionalSecondDigits → offset →
+//     roundingMode → smallestUnit → timeZoneName
+func parseToStringSettings(opts object.Value, kind toStringKind) (*toStringSettings, object.Value) {
+	hasCalendar := kind == tsDate || kind == tsPlainDateTime || kind == tsZonedDateTime
+	hasTime := kind == tsTime || kind == tsDuration || kind == tsInstant ||
+		kind == tsPlainDateTime || kind == tsZonedDateTime
+	isZoned := kind == tsZonedDateTime
 	s := &toStringSettings{
 		precision: "auto", calendarName: "auto",
 		timeZoneName: "auto", offsetName: "auto", mode: "trunc",
 	}
-	if cn := optValue(opts, "calendarName"); cn != nil {
-		str, ok := optionToString(cn)
-		if !ok {
-			return nil, tgType("Cannot convert calendarName to string")
+	// 算法性校验错误延迟到所有选项读取完毕后再抛出。
+	var pending object.Value
+	fail := func(err object.Value) {
+		if pending == nil {
+			pending = err
 		}
-		switch str {
-		case "auto", "always", "never", "critical":
-			s.calendarName = str
-		default:
-			return nil, tgRange("Invalid calendarName: " + str)
+	}
+	if hasCalendar {
+		if cn := optValue(opts, "calendarName"); cn != nil {
+			str, ok := optionToString(cn)
+			if !ok {
+				return nil, tgType("Cannot convert calendarName to string")
+			}
+			switch str {
+			case "auto", "always", "never", "critical":
+				s.calendarName = str
+			default:
+				fail(tgRange("Invalid calendarName: " + str))
+			}
 		}
 	}
 	if hasTime {
@@ -2740,9 +2819,10 @@ func parseToStringSettings(opts object.Value, hasTime bool, zoned ...bool) (*toS
 				// 按 floor 取整 (2.5→2、-0.6→-1 越界)。
 				f := math.Floor(n.Value)
 				if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 9 {
-					return nil, tgRange("fractionalSecondDigits must be an integer from 0 to 9")
+					fail(tgRange("fractionalSecondDigits must be an integer from 0 to 9"))
+				} else {
+					s.precision = strconv.Itoa(int(f))
 				}
-				s.precision = strconv.Itoa(int(f))
 			} else {
 				// 非 Number: ToString 后为 "auto" 才合法 (Symbol → TypeError)。
 				str, ok := optionToString(fv)
@@ -2750,9 +2830,10 @@ func parseToStringSettings(opts object.Value, hasTime bool, zoned ...bool) (*toS
 					return nil, tgType("Cannot convert fractionalSecondDigits to string")
 				}
 				if str != "auto" {
-					return nil, tgRange("Invalid fractionalSecondDigits")
+					fail(tgRange("Invalid fractionalSecondDigits"))
+				} else {
+					s.precision = "auto"
 				}
-				s.precision = "auto"
 			}
 		}
 	}
@@ -2766,18 +2847,28 @@ func parseToStringSettings(opts object.Value, hasTime bool, zoned ...bool) (*toS
 			case "auto", "never", "critical":
 				s.offsetName = str
 			default:
-				return nil, tgRange("Invalid offset: " + str)
+				fail(tgRange("Invalid offset: " + str))
 			}
 		}
 	}
-	mode, merr := getRoundingModeTrunc(opts)
-	if merr != nil {
-		return nil, merr
-	}
-	s.mode = mode
 	if hasTime {
-		su := optValue(opts, "smallestUnit")
-		if su != nil {
+		// roundingMode: 仅时间类读取 + ToString，非法值延迟报错。
+		if rv := optValue(opts, "roundingMode"); rv != nil {
+			str, ok := optionToString(rv)
+			if !ok {
+				return nil, tgType("Cannot convert roundingMode to string")
+			}
+			switch str {
+			case "ceil", "floor", "expand", "trunc",
+				"halfCeil", "halfFloor", "halfExpand", "halfTrunc", "halfEven":
+				s.mode = str
+			default:
+				fail(tgRange("Invalid roundingMode option: " + str))
+			}
+		}
+	}
+	if hasTime {
+		if su := optValue(opts, "smallestUnit"); su != nil {
 			str, ok := optionToString(su)
 			if !ok {
 				return nil, tgType("Cannot convert smallestUnit to string")
@@ -2787,7 +2878,7 @@ func parseToStringSettings(opts object.Value, hasTime bool, zoned ...bool) (*toS
 			case "minute", "second", "millisecond", "microsecond", "nanosecond":
 				s.smallestUnit = u
 			default:
-				return nil, tgRange("Invalid smallestUnit for toString: " + str)
+				fail(tgRange("Invalid smallestUnit for toString: " + str))
 			}
 		}
 	}
@@ -2801,9 +2892,15 @@ func parseToStringSettings(opts object.Value, hasTime bool, zoned ...bool) (*toS
 			case "auto", "never", "critical":
 				s.timeZoneName = str
 			default:
-				return nil, tgRange("Invalid timeZoneName: " + str)
+				fail(tgRange("Invalid timeZoneName: " + str))
 			}
 		}
+	}
+	if kind == tsInstant {
+		s.timeZone = optValue(opts, "timeZone")
+	}
+	if pending != nil {
+		return nil, pending
 	}
 	// smallestUnit 存在时 fractionalSecondDigits 的结果不生效。
 	if s.smallestUnit != "" {
