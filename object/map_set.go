@@ -110,6 +110,11 @@ func mapKeyHash(v Value) (string, bool) {
 		return "null", true
 	case *Undefined:
 		return "undef", true
+	case *BigInt:
+		// BigInt 键按数学值相等 (SameValueZero)。此前漏了这个分支, 落到
+		// 对象 ID 路径按指针比较: new Map([[1n,'a']]).get(1n) 对未缓存的
+		// 大 bigint 会返回 undefined (同一数值的两个 *BigInt 是不同对象)。
+		return "i:" + val.Value.String(), true
 	}
 	return "", false // 对象类型用 ID
 }

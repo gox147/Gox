@@ -329,6 +329,29 @@ func (a *Array) SetPropertyResult(name string, val Value) bool {
 			}
 			newLen := int(nv)
 			if newLen < len(a.Elements) {
+				// 规范 ArraySetLength: 从 oldLen-1 递减 [[Delete]] 每个索引,
+				// 遇到不可配置的自有元素即停止 (length 回退到 j+1 并 reject)。
+				// 此前只做切片截断 + dropDescsFrom, 把 defineProperty 定义的
+				// non-configurable getter 直接丢掉 (indexOf/15.4.4.14-9-a-19
+				// 与 lastIndexOf 对称用例: "decreasing length of array does
+				// not delete non-configurable properties")。
+				if len(a.PropDescs) > 0 {
+					oldLen := len(a.Elements)
+					limit := newLen
+					fail := false
+					for j := oldLen - 1; j >= newLen; j-- {
+						if d, ok := a.PropDescs[strconv.Itoa(j)]; ok && !d.Configurable {
+							limit = j + 1
+							fail = true
+							break
+						}
+					}
+					if fail {
+						a.Elements = a.Elements[:limit]
+						a.dropDescsFrom(limit)
+						return false
+					}
+				}
 				a.Elements = a.Elements[:newLen]
 				// 截断同时删除越界索引上的显式描述符 (规范: 缩小
 				// length 会移除该位置的自有属性)。
@@ -384,6 +407,45 @@ func (a *Array) SetPropertyResult(name string, val Value) bool {
 	// 族) 当成索引去物化 40 亿元素, 也把 "-1" 静默丢成无属性。
 	if IsArrayIndexKey(name) {
 		idx, _ := strconv.Atoi(name)
+		// 规范 OrdinarySetWithOwnDescriptor: 自有索引缺失 (洞或越界) 时,
+		// [[Set]] 落到原型的同名属性上 —— 原型上的 setter 被调用 (且不创建
+		// 自有属性), 原型上的不可写数据属性使赋值失败。此前数组索引写
+		// 直接落 Elements, Object.defineProperty(Array.prototype, "0",
+		// {set}) 的 push/unshift/shift/splice 族 (set-length-array-is-frozen
+		// 等 45 条) 全部跳过原型 setter。
+		if idx >= len(a.Elements) || a.Elements[idx] == nil {
+			if desc, found := LookupProtoDescriptor(a, name); found {
+				if acc, isAcc := desc.Value.(*Accessor); isAcc {
+					if acc.Setter != nil && IsCallable(acc.Setter) {
+						CallFunction(acc.Setter, a, val)
+						return true
+					}
+					return false
+				}
+				if !desc.Writable {
+					return false
+				}
+			}
+		}
+		// arguments 对象不是 Array exotic: 它的 length 是普通数据属性, 写入
+		// 越界索引 (arguments[2] = x 且只传了 2 个实参) 只新增普通属性,
+		// 不能像数组那样把 length 顶大。此前这里直接扩展 Elements, 于是
+		// Array.prototype.forEach/some/every/reduce/indexOf/lastIndexOf 的
+		// "applied to Arguments object" 族 (15.4.4.*-2-17) 读到被撑大的
+		// length 全数失败。
+		if a.IsArguments && idx >= len(a.Elements) {
+			if a.NonExtensible {
+				return false
+			}
+			if a.ExtraProps == nil {
+				a.ExtraProps = make(map[string]Value)
+			}
+			if _, exists := a.ExtraProps[name]; !exists {
+				a.extraKeyOrder = append(a.extraKeyOrder, name)
+			}
+			a.ExtraProps[name] = val
+			return true
+		}
 		if idx >= len(a.Elements) {
 			if a.NonExtensible {
 				return false
@@ -399,6 +461,9 @@ func (a *Array) SetPropertyResult(name string, val Value) bool {
 			if len(a.Elements) == idx {
 				a.Elements = append(a.Elements, nil)
 			}
+		} else if a.Elements[idx] == nil && a.NonExtensible {
+			// 洞也是"缺失的自有属性": 不可扩展数组上写洞必须失败。
+			return false
 		}
 		a.Elements[idx] = val
 		return true

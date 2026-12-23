@@ -449,10 +449,11 @@ func (vm *VM) getIndex(obj, index object.Value) object.Value {
 			iv := n.Value
 			if iv >= 0 && iv < object.MaxDenseArrayElements && iv == math.Trunc(iv) {
 				idx := int(iv)
-				if idx < len(o.Elements) {
-					if o.Elements[idx] == nil {
-						return object.UndefinedSingleton
-					}
+				// 洞 (Elements[idx]==nil) 不能在这里返回 undefined: 规范上
+				// 洞是"缺失的自有属性", 必须继续沿原型链查找
+				// (Array.prototype[1]=1; x=[0]; x.length=2; x[1] === 1 ——
+				// shift/unshift A4 族)。落到下方 GetProperty 走完整查找。
+				if idx < len(o.Elements) && o.Elements[idx] != nil {
 					return o.Elements[idx]
 				}
 			}
@@ -982,8 +983,11 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 		}
 		// 已通过 Object.defineProperty 定义过描述符的数组, 索引写走
 		// SetProperty 的描述符语义 (访问器调 setter / 不可写静默失败)。
+		// arguments 对象同样必须走 SetPropertyResult: 它不是 Array exotic,
+		// 越界索引写入只是新增普通属性, 不能像数组那样把 length 顶大
+		// (Array/prototype/*-2-17 "applied to Arguments object" 族)。
 		// PropDescs 为空时走下方快速路径, 行为与此前完全一致。
-		if len(o.PropDescs) > 0 {
+		if len(o.PropDescs) > 0 || o.IsArguments {
 			name := toJSString(index)
 			okSet := o.SetPropertyResult(name, val)
 			if err := vm.checkCallbackErr(); err != nil {
@@ -1036,6 +1040,23 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 							idx)
 					}
 					return nil
+				}
+				// 自有索引缺失 (洞/越界) 且原型链上有同名属性: 按 OrdinarySet
+				// 语义落到原型上 (setter 被调用且不创建自有属性 / 不可写数据
+				// 属性拒绝), 交给 SetPropertyResult 的完整描述符通道。
+				if (idx >= len(o.Elements) || o.Elements[idx] == nil) && o.GetProto() != nil {
+					name := object.NumberToString(iv)
+					if _, found := object.LookupProtoDescriptor(o, name); found {
+						okSet := o.SetPropertyResult(name, val)
+						if err := vm.checkCallbackErr(); err != nil {
+							return err
+						}
+						if !okSet && vm.currentFrameIsStrict() {
+							return vm.throwNamedOrHandled("TypeError",
+								"Cannot assign to read only property '%s' of object", name)
+						}
+						return nil
+					}
 				}
 				// 跳位写 (arr[5]=1) 产生的空缺是洞 (nil), 不是 undefined 元素
 				for len(o.Elements) <= idx {

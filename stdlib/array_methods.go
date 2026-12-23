@@ -25,7 +25,9 @@ func setupArrayProto() *object.Object {
 			return mv
 		}
 		if l.n+int64(len(args)) > maxArrayLikeLen {
-			return object.NewRangeError("Invalid array length")
+			// 规范 push/unshift: len + argCount > 2^53-1 抛 **TypeError**
+			// (不是 RangeError)。
+			return object.NewTypeError("Invalid array length")
 		}
 		n := l.n
 		for _, a := range args {
@@ -92,10 +94,13 @@ func setupArrayProto() *object.Object {
 		if l.err != nil {
 			return l.err
 		}
-		if l.arr != nil {
-			// 真实数组: shift 等价于"删掉索引 0 + length-1"。走逐位搬移会把
-			// O(n) 变成逐元素 Set; 这里直接用切片, 但 length 的写入仍必须
-			// 经 setLenOrThrow 以暴露"不可写 ⇒ TypeError"。
+		if l.arr != nil && l.lengthWritable() && !l.arr.NonExtensible && len(l.arr.PropDescs) == 0 && !arrayHasHoles(l.arr) {
+			// 真实数组快速路径: shift 等价于"删掉索引 0 + length-1"。逐位
+			// 搬移会把 O(n) 变成逐元素 Set; 这里直接用切片, 但 length 的
+			// 写入仍必须经 setLenOrThrow 以暴露"不可写 ⇒ TypeError"。
+			// length 不可写 / 冻结 / 有显式描述符时落到下方通用逐位循环,
+			// 由 setOrThrow 暴露索引写入失败 (set-length-array-is-frozen 族:
+			// 快速路径此前先裁掉 Elements 再报 TypeError, 使 length 变成 0)。
 			els := l.arr.Elements
 			if len(els) > 0 {
 				l.arr.Elements = append(els[:0:0], els[1:]...)
@@ -131,7 +136,9 @@ func setupArrayProto() *object.Object {
 			return mv
 		}
 		if l.n+int64(len(args)) > maxArrayLikeLen {
-			return object.NewRangeError("Invalid array length")
+			// 规范 push/unshift: len + argCount > 2^53-1 抛 **TypeError**
+			// (不是 RangeError)。
+			return object.NewTypeError("Invalid array length")
 		}
 		n := l.n
 		cnt := int64(len(args))
@@ -254,6 +261,12 @@ func setupArrayProto() *object.Object {
 		}
 		if l.arr == nil {
 			return genericSplice(l, args)
+		}
+		// 规范 splice 最后一步是 Set(O, "length", newLen, true): length 不可写
+		// (Object.defineProperty(a,'length',{writable:false}) / Object.freeze)
+		// 必须抛 TypeError (S15.4.4.12_A6.1_T2/T3)。
+		if !l.lengthWritable() {
+			return object.NewTypeError("Cannot assign to read only property 'length' of object")
 		}
 		arr := l.arr
 		n := len(arr.Elements)
@@ -444,9 +457,22 @@ func setupArrayProto() *object.Object {
 			target = args[0]
 		}
 		n := int(l.n)
+		// 规范 Includes 步骤 3: If len = 0, return false —— 早于
+		// ToIntegerOrInfinity(fromIndex), length-zero-returns-false 依赖此序。
+		if n == 0 {
+			return object.NewBoolean(false)
+		}
 		fromIdx := 0
 		if len(args) > 1 {
-			fromIdx = clampIndex(toInt(args[1]), n)
+			// 规范 Includes 步骤 4: n = ? ToIntegerOrInfinity(fromIndex) ——
+			// 是带 abrupt 的转换 (Symbol 抛 TypeError、valueOf 抛错原样传播)。
+			// 此前用 toInt 静默吞掉异常, return-abrupt-tointeger-fromindex 族
+			// (含 Symbol 变体) 因此三条全失败。
+			f, ferr := toIntegerOrInfinity(args[1])
+			if ferr != nil {
+				return ferr
+			}
+			fromIdx = clampIndex(f, n)
 		}
 		for i := fromIdx; i < n; i++ {
 			// includes 不跳过洞: 洞按 undefined 参与 SameValueZero 比较
@@ -1876,7 +1902,9 @@ func genericSort(l *arrayLike, args []object.Value) object.Value {
 func genericSplice(l *arrayLike, args []object.Value) object.Value {
 	length := l.n
 	if len(args) == 0 {
-		l.setLen(length)
+		if lerr := l.setLenOrThrow(length); lerr != nil {
+			return lerr
+		}
 		return object.NewArray([]object.Value{})
 	}
 	start := clampIndex(toInt(args[0]), int(length))
@@ -1915,7 +1943,8 @@ func genericSplice(l *arrayLike, args []object.Value) object.Value {
 	}
 	insertCount := len(items)
 	if length-int64(deleteCount)+int64(insertCount) > maxArrayLikeLen {
-		return object.NewRangeError("Invalid array length")
+		// 规范 splice 步骤 13: newLen > 2^53-1 → TypeError。
+		return object.NewTypeError("Invalid array length")
 	}
 	if insertCount < deleteCount {
 		for k := start; k < int(length)-deleteCount; k++ {
@@ -1942,7 +1971,9 @@ func genericSplice(l *arrayLike, args []object.Value) object.Value {
 	for i, it := range items {
 		l.set(int64(start+i), it)
 	}
-	l.setLen(length - int64(deleteCount) + int64(insertCount))
+	if lerr := l.setLenOrThrow(length - int64(deleteCount) + int64(insertCount)); lerr != nil {
+		return lerr
+	}
 	return deletedArr
 }
 
@@ -2216,7 +2247,11 @@ func toIntegerOrInfinity(v object.Value) (int64, object.Value) {
 			return 0, nerr
 		}
 	} else {
-		f = toFloat(v)
+		ff, ferr := toFloatE(v)
+		if ferr != nil {
+			return 0, ferr
+		}
+		f = ff
 	}
 	switch {
 	case math.IsNaN(f), f == 0:
@@ -2296,6 +2331,22 @@ func (l *arrayLike) get(i int64) object.Value {
 // set 实现 Set(O, Pk, V)。
 func (l *arrayLike) set(i int64, v object.Value) {
 	if l.arr != nil {
+		key := arrayIndexKey(i)
+		// 自有索引缺失 (洞/越界) 且原型链上有同名属性: 按 OrdinarySet 语义
+		// 落到原型上 (setter 被调用且不创建自有属性 / 不可写数据属性拒绝)。
+		if i >= int64(len(l.arr.Elements)) || l.arr.Elements[i] == nil {
+			if desc, found := object.LookupProtoDescriptor(l.arr, key); found {
+				if acc, isAcc := desc.Value.(*object.Accessor); isAcc {
+					if acc.Setter != nil && object.IsCallable(acc.Setter) {
+						object.CallFunction(acc.Setter, l.arr, v)
+					}
+					return
+				}
+				if !desc.Writable {
+					return
+				}
+			}
+		}
 		for int64(len(l.arr.Elements)) <= i {
 			l.arr.Elements = append(l.arr.Elements, nil)
 		}
@@ -2354,7 +2405,21 @@ func (l *arrayLike) setLenOrThrow(n int64) object.Value {
 		l.n = n
 		return nil
 	}
-	l.obj.SetProperty("length", object.NewInt(n))
+	if st, ok := l.obj.(interface {
+		SetPropertyResult(string, object.Value) bool
+	}); ok {
+		// 需要 Throw=true 语义的 [[Set]] 结果: length 只读 (仅 getter 的
+		// 访问器 / 不可写数据属性) 必须抛 TypeError (splice 的
+		// S15.4.4.12_A6.1_T3: { get length(){return 0} })。
+		if !st.SetPropertyResult("length", object.NewInt(n)) {
+			if t := callbackThrown(); t != nil {
+				return t
+			}
+			return object.NewTypeError("Cannot assign to read only property 'length' of object")
+		}
+	} else {
+		l.obj.SetProperty("length", object.NewInt(n))
+	}
 	if t := callbackThrown(); t != nil {
 		return t
 	}
@@ -2382,11 +2447,31 @@ func (l *arrayLike) setOrThrow(i int64, v object.Value) object.Value {
 		} else if !d.Writable {
 			return object.NewTypeError("Cannot assign to read only property %s of object", key)
 		}
-	} else if !object.IsExtensible(l.obj) {
-		// 数组的"新索引"受 [[Extensible]] 约束; 但数组索引的扩展性由
-		// Array.SetProperty 判定, 这里只在明确不可扩展且越界时报错。
-		if l.arr == nil || i >= int64(len(l.arr.Elements)) {
-			return object.NewTypeError("Cannot add property %s, object is not extensible", key)
+	} else {
+		// 自有属性缺失: OrdinarySet 沿原型链找同名属性 —— 访问器调用 setter
+		// (不创建自有属性), 不可写数据属性拒绝; 都没有才在接收者上新建。
+		if desc, found := object.LookupProtoDescriptor(l.obj, key); found {
+			if acc, isAcc := desc.Value.(*object.Accessor); isAcc {
+				if acc.Setter == nil || !object.IsCallable(acc.Setter) {
+					return object.NewTypeError("Cannot set property %s of object which has only a getter", key)
+				}
+				object.CallFunction(acc.Setter, l.obj, v)
+				if t := callbackThrown(); t != nil {
+					return t
+				}
+				return nil
+			}
+			if !desc.Writable {
+				return object.NewTypeError("Cannot assign to read only property %s of object", key)
+			}
+		}
+		if !object.IsExtensible(l.obj) {
+			// 数组的"新索引"受 [[Extensible]] 约束; 洞 (Elements[i]==nil) 同样
+			// 是"新建自有属性" —— 此前只判 i >= len(Elements), 冻结数组上的洞
+			// 仍可写入。
+			if l.arr == nil || i >= int64(len(l.arr.Elements)) || l.arr.Elements[i] == nil {
+				return object.NewTypeError("Cannot add property %s, object is not extensible", key)
+			}
 		}
 	}
 	l.set(i, v)
@@ -2437,6 +2522,19 @@ func (l *arrayLike) checkMutable() object.Value {
 // arrayIndexKey 把索引转成属性名。
 func arrayIndexKey(i int64) string {
 	return strconv.FormatInt(i, 10)
+}
+
+// arrayHasHoles 报告数组 Elements 中是否存在洞。
+// shift 等方法的切片快速路径只在全密实数组上与逐位 [[Has]]/[[Get]] 等价
+// (洞会沿原型链读到 Array.prototype 上的同名属性, Array.prototype[1]=1
+// 的 shift/unshift A4 族), 有洞时退回通用逐位循环。
+func arrayHasHoles(a *object.Array) bool {
+	for _, e := range a.Elements {
+		if e == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // arrayCallbackArgs 解析数组高阶方法的公共参数 (callback, thisArg)。
@@ -2521,8 +2619,19 @@ func strictEqualValues(a, b object.Value) bool {
 	case *object.Undefined:
 		_, ok := b.(*object.Undefined)
 		return ok
+	case *object.BigInt:
+		// BigInt 按数学值比较 (=== / SameValue / SameValueZero 三者对 BigInt
+		// 都等价于值相等)。此前落到按引用同一性比较: 非缓存的大 bigint 每次
+		// 读元素 (TypedArray 的 [[Get]]、BigInt 运算) 都是新对象, 于是
+		// Array.prototype.indexOf/includes/lastIndexOf 在 BigInt64Array 上
+		// 对任何 >2^53 的值都返回 -1 (resizable-buffer 族整片失败), 且
+		// Object.is(1e20n, 1e20n) 也是 false。
+		if bv, ok := b.(*object.BigInt); ok {
+			return av.Value.Cmp(bv.Value) == 0
+		}
+		return false
 	}
-	// 其余类型 (Object/Array/Symbol/BigInt/函数等) 按引用同一性比较
+	// 其余类型 (Object/Array/Symbol/函数等) 按引用同一性比较
 	return a == b
 }
 
