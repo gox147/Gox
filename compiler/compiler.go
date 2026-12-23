@@ -96,6 +96,13 @@ type Compiler struct {
 	// superClassSeq 合成父类局部变量序号: 非 Identifier 形式的 extends
 	// (`extends A.B`) 把父类表达式存进 `\x00super#N` 局部, 保证嵌套唯一。
 	superClassSeq int
+	// instKeySeq 合成实例计算键数组局部序号: 实例字段 ComputedPropertyName
+	// 在外层上下文预求值成 `\x00instkeys#N` 数组, 由构造器捕获读取 (r85)。
+	instKeySeq int
+	// instKeysName / instKeysUsed: 当前正在编译的构造器读取外层预求值实例
+	// 计算键数组的隐藏名与消费计数 (空 = 该类无实例计算键)。
+	instKeysName string
+	instKeysUsed int
 	// 仅在编译 class 方法时非空。
 	currentSuperClass string
 

@@ -192,6 +192,53 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 		}
 	}
 
+	// 实例字段计算键预求值 (r85): 规范 ClassDefinitionEvaluation 按
+	// ClassElementList 逐个执行 ClassElementEvaluation, FieldDefinition 的
+	// ClassElementName (ComputedPropertyName) 在**类定义时**求值并
+	// ToPropertyKey, 而非每次构造实例时求值。旧实现把计算键编进构造器,
+	// 导致 `class C { [noRef] = fn(); }` / `[obj]` (ToPrimitive 抛错) 在类
+	// 定义处不抛异常。这里在外层上下文按定义顺序求值收进隐藏数组, 供构造器
+	// 捕获读取 (与静态计算键的 r4hv9u 通道同构)。
+	instKeysName := ""
+	instKeyCount := 0
+	for _, f := range fields {
+		if f.ComputedKey != nil {
+			instKeyCount++
+		}
+	}
+	if instKeyCount > 0 {
+		for _, f := range fields {
+			if f.ComputedKey == nil {
+				continue
+			}
+			// 规范 ComputedPropertyName: 求值 GetValue 后做 ToPropertyKey;
+			// OP_TO_PROPERTY_KEY 要求栈下有非 null/undefined 基对象, 用临时
+			// 空对象垫底并在转换后弹掉 (转换后的字符串/Symbol 键幂等)。
+			c.emitter.EmitNoOperand(bytecode.OP_NEW_OBJECT)
+			if err := c.compileExpression(f.ComputedKey); err != nil {
+				return err
+			}
+			c.emitter.EmitNoOperand(bytecode.OP_TO_PROPERTY_KEY)
+			c.emitter.EmitNoOperand(bytecode.OP_SWAP)
+			c.emitter.EmitNoOperand(bytecode.OP_POP)
+		}
+		c.emitter.Emit(bytecode.OP_NEW_ARRAY, uint16(instKeyCount))
+		c.instKeySeq++
+		instKeysName = fmt.Sprintf("\x00instkeys#%d", c.instKeySeq)
+		sym, err := c.declareOnce(instKeysName, false, false)
+		if err != nil {
+			return err
+		}
+		if c.isGlobalScope() && !c.moduleMode {
+			c.emitter.EmitNoOperand(bytecode.OP_DUP)
+			nameIdx := c.constants.AddConstant(object.NewString(instKeysName))
+			c.emitter.Emit(bytecode.OP_DECLARE, nameIdx)
+			c.emitter.EmitNoOperand(bytecode.OP_POP)
+		} else {
+			c.emitter.Emit(bytecode.OP_STORE, uint16(sym.Slot))
+		}
+	}
+
 	// 找到 constructor (显式或默认)
 	var ctor *ast.ClassMethod
 	for _, m := range methods {
@@ -235,7 +282,7 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 	c.currentSuperClass = superName
 	prevSH := c.superHome
 	c.superHome = superHomeCtx{Kind: superHomeClassInstance, Name: className, SuperName: superName}
-	ctorMeta, err := c.compileClassConstructor(fields, ctor, className, superName)
+	ctorMeta, err := c.compileClassConstructor(fields, ctor, className, superName, instKeysName)
 	c.superHome = prevSH
 	if err == nil {
 		// 类构造器的 [[SourceText]] 是整个 class 定义 (显式与隐式构造器一致)。
@@ -678,7 +725,12 @@ func (c *Compiler) compileFieldInitValue(v ast.Expression) error {
 // 若无显式 constructor 则生成默认构造。
 // 实例字段赋值指令插入 constructor 开头。
 
-func (c *Compiler) compileClassConstructor(fields []*ast.ClassField, ctor *ast.ClassMethod, className, superName string) (*bytecode.FunctionMetadata, error) {
+func (c *Compiler) compileClassConstructor(fields []*ast.ClassField, ctor *ast.ClassMethod, className, superName, instKeysName string) (*bytecode.FunctionMetadata, error) {
+	prevInstKeysName, prevInstKeysUsed := c.instKeysName, c.instKeysUsed
+	c.instKeysName, c.instKeysUsed = instKeysName, 0
+	defer func() {
+		c.instKeysName, c.instKeysUsed = prevInstKeysName, prevInstKeysUsed
+	}()
 	prevScope := c.scope
 	baseSlot := prevScope.NumLocals()
 	fnScope := NewFunctionScope(prevScope)
@@ -929,6 +981,25 @@ func (c *Compiler) compileClassMethodToObject(m *ast.ClassMethod, className, sup
 	return nil
 }
 
+// emitInstanceKey 发射「实例字段计算键的取值」: 优先从外层预求值数组
+// (compileClassBody 存入 `\x00instkeys#N`) 按定义顺序取第 instKeysUsed 项,
+// 保证 ComputedPropertyName 在类定义期求值; 无预求值通道时退化为原地编译。
+func (c *Compiler) emitInstanceKey(key ast.Expression) error {
+	if c.instKeysName == "" {
+		return c.compileExpression(key)
+	}
+	sym := c.scope.Resolve(c.instKeysName)
+	if sym == nil {
+		return c.compileExpression(key)
+	}
+	c.emitLoad(sym)
+	idx := c.constants.AddConstant(object.NewInt(int64(c.instKeysUsed)))
+	c.emitter.Emit(bytecode.OP_CONST, idx)
+	c.emitter.EmitNoOperand(bytecode.OP_GET_INDEX)
+	c.instKeysUsed++
+	return nil
+}
+
 // emitInstanceFieldInits 发射实例字段初始化序列 (this.field = value /
 // this[#x] = value / computed key), 栈上不留值 (每个字段自取 OP_THIS、
 // 自弹操作数)。基类构造器入口与派生类 super() 返回后共用此序列。
@@ -965,7 +1036,7 @@ func (c *Compiler) emitInstanceFieldInits(fields []*ast.ClassField) error {
 			} else {
 				c.emitter.EmitNoOperand(bytecode.OP_UNDEFINED)
 			}
-			if err := c.compileExpression(field.ComputedKey); err != nil {
+			if err := c.emitInstanceKey(field.ComputedKey); err != nil {
 				return err
 			}
 			c.emitter.EmitNoOperand(bytecode.OP_SWAP)
