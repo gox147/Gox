@@ -1,0 +1,63 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-23T06:39:35Z",
+  "label": "round83 cross-realm builtin error identity",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 5,
+  "base": {
+    "rev": "HEAD",
+    "commit": "278c038",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "278c038",
+    "dirty": true
+  },
+  "ns_per_op": {
+    "base_median": 139304462.0,
+    "candidate_median": 143215033.0,
+    "gain_pct": -2.8072115880968695
+  },
+  "b_per_op": {
+    "base_median": 10748424,
+    "candidate_median": 10752865
+  },
+  "allocs_per_op": {
+    "base_median": 402962,
+    "candidate_median": 402962
+  },
+  "rounds_candidate_faster": 2,
+  "rounds_counted": 5,
+  "outlier": "keep",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      147426586.0,
+      140483387.0,
+      139304462.0,
+      137255306.0,
+      138397196.0
+    ],
+    "candidate": [
+      143215033.0,
+      139951451.0,
+      144994340.0,
+      139975931.0,
+      143738018.0
+    ]
+  }
+}
