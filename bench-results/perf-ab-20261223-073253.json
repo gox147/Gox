@@ -1,0 +1,63 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-23T07:32:53Z",
+  "label": "round84 set/string/array/regexp/instanceof/bind 根因簇",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 5,
+  "base": {
+    "rev": "HEAD",
+    "commit": "707602e",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "707602e",
+    "dirty": true
+  },
+  "ns_per_op": {
+    "base_median": 142153918.0,
+    "candidate_median": 142572709.0,
+    "gain_pct": -0.29460390954542665
+  },
+  "b_per_op": {
+    "base_median": 10753352,
+    "candidate_median": 10765412
+  },
+  "allocs_per_op": {
+    "base_median": 402962,
+    "candidate_median": 402963
+  },
+  "rounds_candidate_faster": 1,
+  "rounds_counted": 5,
+  "outlier": "keep",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      138861808.0,
+      142061372.0,
+      142153918.0,
+      142296746.0,
+      145329679.0
+    ],
+    "candidate": [
+      144962136.0,
+      142494650.0,
+      142572709.0,
+      147246860.0,
+      141583186.0
+    ]
+  }
+}
