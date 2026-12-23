@@ -3,24 +3,24 @@
   "拍板口径": "2026-11-04：暂缓冲 95%；目标 language 85% / built-ins 50% / 全量 80%",
   "floors": {
     "language": {
-      "floor_pct": 95.6186,
-      "set_at": "2026-12-23T04:46:06Z",
-      "commit": "bf572fa",
-      "basis": "批末抬升：本批实际 95.9186% - 容差 0.3pp",
+      "floor_pct": 95.627,
+      "set_at": "2026-12-23T05:46:57Z",
+      "commit": "2eaf233",
+      "basis": "批末抬升：本批实际 95.9270% - 容差 0.3pp",
       "total": 23987
     },
     "built-ins": {
-      "floor_pct": 95.793,
-      "set_at": "2026-12-23T04:46:06Z",
-      "commit": "bf572fa",
-      "basis": "批末抬升：本批实际 96.0930% - 容差 0.3pp",
+      "floor_pct": 96.0221,
+      "set_at": "2026-12-23T05:46:57Z",
+      "commit": "2eaf233",
+      "basis": "批末抬升：本批实际 96.3221% - 容差 0.3pp",
       "total": 24008
     },
     "all": {
-      "floor_pct": 95.7058,
-      "set_at": "2026-12-23T04:46:06Z",
-      "commit": "bf572fa",
-      "basis": "批末抬升：本批实际 96.0058% - 容差 0.3pp",
+      "floor_pct": 95.8246,
+      "set_at": "2026-12-23T05:46:57Z",
+      "commit": "2eaf233",
+      "basis": "批末抬升：本批实际 96.1246% - 容差 0.3pp",
       "total": 47995
     }
   },
@@ -2004,6 +2004,33 @@
       "total": 47995,
       "suite": "all",
       "prev_floor_pct": 95.5475
+    },
+    {
+      "floor_pct": 95.627,
+      "set_at": "2026-12-23T05:46:57Z",
+      "commit": "2eaf233",
+      "basis": "批末抬升：本批实际 95.9270% - 容差 0.3pp",
+      "total": 23987,
+      "suite": "language",
+      "prev_floor_pct": 95.6186
+    },
+    {
+      "floor_pct": 96.0221,
+      "set_at": "2026-12-23T05:46:57Z",
+      "commit": "2eaf233",
+      "basis": "批末抬升：本批实际 96.3221% - 容差 0.3pp",
+      "total": 24008,
+      "suite": "built-ins",
+      "prev_floor_pct": 95.793
+    },
+    {
+      "floor_pct": 95.8246,
+      "set_at": "2026-12-23T05:46:57Z",
+      "commit": "2eaf233",
+      "basis": "批末抬升：本批实际 96.1246% - 容差 0.3pp",
+      "total": 47995,
+      "suite": "all",
+      "prev_floor_pct": 95.7058
     }
   ]
 }
