@@ -1,0 +1,63 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-23T03:00:33Z",
+  "label": "round79 candidate: BigInt/arguments/array proto-setter cluster",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 5,
+  "base": {
+    "rev": "HEAD",
+    "commit": "fc4490f",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "fc4490f",
+    "dirty": true
+  },
+  "ns_per_op": {
+    "base_median": 201515150.0,
+    "candidate_median": 196969143.0,
+    "gain_pct": 2.2559132650820546
+  },
+  "b_per_op": {
+    "base_median": 10745474,
+    "candidate_median": 10745450
+  },
+  "allocs_per_op": {
+    "base_median": 402962,
+    "candidate_median": 402962
+  },
+  "rounds_candidate_faster": 4,
+  "rounds_counted": 5,
+  "outlier": "drop",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      201673414.0,
+      201515150.0,
+      201336218.0,
+      205979188.0,
+      197213042.0
+    ],
+    "candidate": [
+      202809156.0,
+      195386506.0,
+      196969143.0,
+      192392556.0,
+      197185521.0
+    ]
+  }
+}
