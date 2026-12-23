@@ -73,7 +73,7 @@ Stating the boundary up front saves you the round trip:
 - **Not for CPU-bound computation** — a pure interpreter with no JIT; `fib28` runs at <!-- perf-numbers:begin readme-threshold-en -->
 **1.08×** (2026-12-18 local nightly re-test, within the same-class ×1.25 threshold)
 <!-- perf-numbers:end readme-threshold-en --> of goja and an order of magnitude slower than V8-class JIT engines — the inherent "pure interpreter vs JIT" gap, not an implementation defect. See [Performance](#performance).
-- **Not for production systems needing full ES conformance** — test262 `built-ins` compliance is 95.4%, with `Temporal` / `RegExp` and others still missing whole blocks.
+- **Not for production systems needing full ES conformance** — test262 `built-ins` compliance is 95.6%, with `Temporal` / `RegExp` and others still missing whole blocks.
 - **Not a "write once, run anywhere" fantasy for GUI** — three-platform form factors (foldables, safe areas, permissions) differ for real and need per-platform adaptation.
 
 **Good fits**: small cross-platform desktop tools in JS; JS as a config/plugin layer inside Go apps;
@@ -93,8 +93,8 @@ back automatically (`docs/test262-*.json`):
 
 | Suite | Compliance | Scope |
 |---|---|---|
-| `language` | **95.9%** | Language semantics (statements / expressions / modules / functions / classes …), 23002 / 23987 |
-| `built-ins` | **95.4%** | Built-in objects (`Array` / `String` / `Temporal` / `TypedArray` …), 22897 / 24008 |
+| `language` | **95.9%** | Language semantics (statements / expressions / modules / functions / classes …), 23006 / 23987 |
+| `built-ins` | **95.6%** | Built-in objects (`Array` / `String` / `Temporal` / `TypedArray` …), 22944 / 24008 |
 
 > The two suites have **different denominators and completely different composition**, so each
 > guards its own lower-bound baseline. `intl402` (needs i18n) is not implemented and is outside the
