@@ -1299,6 +1299,23 @@ runLoop:
 			for i := numArgs - 1; i >= 0; i-- {
 				args[i] = vm.stack.Pop()
 			}
+			// 绑定函数 [[Construct]] (sec-bound-function-exotic-objects-construct):
+			// 参数前置 [[BoundArguments]]，SameValue(F, newTarget) 时把
+			// newTarget 换成 target —— OP_NEW 的 newTarget 恒等于构造器本身，
+			// 因此逐层解绑后直接用最终 target 构造即可。
+			for {
+				b, isBound := fn.(*object.BuiltinFunction)
+				if !isBound || b.BoundTarget == nil || !object.IsConstructor(fn) {
+					break
+				}
+				if len(b.BoundArgs) > 0 {
+					na := make([]object.Value, 0, len(b.BoundArgs)+len(args))
+					na = append(na, b.BoundArgs...)
+					na = append(na, args...)
+					args = na
+				}
+				fn = b.BoundTarget
+			}
 			// 创建新对象
 			newObj := object.NewObject()
 			// IsConstructor 校验 (规范 EvaluateNew → 检查 IsConstructor(constructor))。
@@ -3509,10 +3526,16 @@ runLoop:
 			}
 		case bytecode.OP_INSTANCEOF:
 			// instanceof: 栈顶是 Constructor (右), 下方是 obj (左)。
-			// 检查 obj 的原型链是否包含 Constructor.prototype。
 			right := vm.stack.Pop()
 			left := vm.stack.Pop()
-			vm.stack.Push(vm.instanceOf(left, right))
+			res, ierr := vm.instanceOf(left, right)
+			if ierr != nil {
+				if terr := vm.rethrowBridgeError(ierr); terr != nil {
+					return terr
+				}
+				continue
+			}
+			vm.stack.Push(res)
 		case bytecode.OP_IN:
 			// in 运算符: key in obj。左操作数(key)先压, 右操作数(obj)后压, 栈顶是 obj。
 			obj := vm.stack.Pop()

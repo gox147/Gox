@@ -635,6 +635,25 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			return throwFromCtor(object.NewTypeError("Reflect.construct: newTarget is not a constructor"))
 		}
 
+		// 绑定函数 [[Construct]]: 前置 BoundArguments；若 SameValue(F, newTarget)
+		// 则 newTarget 归为 target (bound-function-exotic-objects-construct)。
+		for {
+			b, isBound := fn.(*object.BuiltinFunction)
+			if !isBound || b.BoundTarget == nil {
+				break
+			}
+			if len(b.BoundArgs) > 0 {
+				na := make([]object.Value, 0, len(b.BoundArgs)+len(ctorArgs))
+				na = append(na, b.BoundArgs...)
+				na = append(na, ctorArgs...)
+				ctorArgs = na
+			}
+			if newTarget == fn {
+				newTarget = b.BoundTarget
+			}
+			fn = b.BoundTarget
+		}
+
 		// proxy 构造分发 ([[Construct]], trap-is-null/undefined-target-is-proxy
 		// 族): 外层 trap 缺失 → 转发 target 逐层深入; trap 命中 → 以
 		// (target, argsArray, newTarget) 三参调用, 结果必须是对象。

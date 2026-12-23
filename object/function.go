@@ -544,6 +544,12 @@ type BuiltinFunction struct {
 	// Gox 此前把所有内建一律当可构造 (OP_NEW 直接调 Fn)，导致 Test262 的
 	// not-a-constructor 族整体失败。
 	NotConstructable bool
+	// 绑定函数 (Function.prototype.bind 产物) 的 [[BoundTargetFunction]] /
+	// [[BoundThis]] / [[BoundArguments]]。非绑定函数三者恒 nil/空。
+	// [[Construct]] 需要它们把 new.target 与构造参数按规范转发到底层目标。
+	BoundTarget Value
+	BoundThis   Value
+	BoundArgs   []Value
 	// Realm 是该内建函数所属的独立 realm 注册表 (nil 表示主 realm)。
 	// 目前仅 Array 构造器在建域期写入, 供 ArraySpeciesCreate 的跨 realm
 	// %Array% 判定 (GetFunctionRealm) 使用。

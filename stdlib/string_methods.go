@@ -749,10 +749,18 @@ func setupStringProto() *object.Object {
 		if errv != nil {
 			return errv
 		}
-		if len(args) < 1 {
-			return object.NewBoolean(false)
+		// 规范 sec-string.prototype.includes 步骤 4-5: IsRegExp(searchString)
+		// 必须在 ToString 之前 —— @@match 为真（含 getter 抛错）一律 TypeError。
+		searchArg := object.Value(object.UndefinedSingleton)
+		if len(args) > 0 {
+			searchArg = args[0]
 		}
-		svs, errv := toPrimitiveToString(args[0])
+		if isRe, rerr := isRegExpValue(searchArg); rerr != nil {
+			return rerr
+		} else if isRe {
+			return object.NewTypeError("First argument to String.prototype.includes must not be a regular expression")
+		}
+		svs, errv := toPrimitiveToString(searchArg)
 		if errv != nil {
 			return errv
 		}
@@ -774,10 +782,16 @@ func setupStringProto() *object.Object {
 		if errv != nil {
 			return errv
 		}
-		if len(args) < 1 {
-			return object.NewBoolean(false)
+		searchArg := object.Value(object.UndefinedSingleton)
+		if len(args) > 0 {
+			searchArg = args[0]
 		}
-		svs, errv := toPrimitiveToString(args[0])
+		if isRe, rerr := isRegExpValue(searchArg); rerr != nil {
+			return rerr
+		} else if isRe {
+			return object.NewTypeError("First argument to String.prototype.startsWith must not be a regular expression")
+		}
+		svs, errv := toPrimitiveToString(searchArg)
 		if errv != nil {
 			return errv
 		}
@@ -800,10 +814,16 @@ func setupStringProto() *object.Object {
 		if errv != nil {
 			return errv
 		}
-		if len(args) < 1 {
-			return object.NewBoolean(false)
+		searchArg := object.Value(object.UndefinedSingleton)
+		if len(args) > 0 {
+			searchArg = args[0]
 		}
-		svs, errv := toPrimitiveToString(args[0])
+		if isRe, rerr := isRegExpValue(searchArg); rerr != nil {
+			return rerr
+		} else if isRe {
+			return object.NewTypeError("First argument to String.prototype.endsWith must not be a regular expression")
+		}
+		svs, errv := toPrimitiveToString(searchArg)
 		if errv != nil {
 			return errv
 		}

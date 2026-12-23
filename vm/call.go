@@ -23,6 +23,21 @@ func (vm *VM) inBuiltinRealm(realm *object.RealmRegistry, call func() object.Val
 // constructValue 实现 new fn(...args) 的核心语义 (供 object.ConstructFunction 桥):
 // 内建构造器直接调用; 闭包先以 fn.prototype 为原型建 this, 返回对象则用之。
 func (vm *VM) constructValue(fn object.Value, args []object.Value) (object.Value, error) {
+	// 绑定函数 [[Construct]]: 前置绑定参数并解绑到 target (newTarget 与
+	// 构造器同值 ⇒ SameValue 分支把 newTarget 归为 target)。
+	for {
+		b, ok := fn.(*object.BuiltinFunction)
+		if !ok || b.BoundTarget == nil || !object.IsConstructor(fn) {
+			break
+		}
+		if len(b.BoundArgs) > 0 {
+			na := make([]object.Value, 0, len(b.BoundArgs)+len(args))
+			na = append(na, b.BoundArgs...)
+			na = append(na, args...)
+			args = na
+		}
+		fn = b.BoundTarget
+	}
 	if b, ok := fn.(*object.BuiltinFunction); ok {
 		// 与 OP_NEW 内建分支同口径: 置位构造调用窗口与 new.target, 供
 		// RequiresNew 构造器 (ArrayBuffer/SharedArrayBuffer 等) 判定

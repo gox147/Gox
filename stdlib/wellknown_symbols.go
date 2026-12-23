@@ -219,33 +219,73 @@ func ordinaryHasInstance(c, o object.Value) object.Value {
 	if !object.IsCallable(c) {
 		return object.NewBoolean(false)
 	}
-	// 2-3. O 不是对象 ⇒ false (且不读 C.prototype, 不触发 getter)
+	// 2. 绑定函数: Return InstanceofOperator(O, [[BoundTargetFunction]])。
+	if b, ok := c.(*object.BuiltinFunction); ok && b.BoundTarget != nil {
+		return instanceofOperatorValue(o, b.BoundTarget)
+	}
+	// 3. O 不是对象 ⇒ false (且不读 C.prototype, 不触发 getter)
 	if !object.IsObjectLike(o) {
 		return object.NewBoolean(false)
 	}
-	// 4. 取 C.prototype
+	// 4. 取 C.prototype (getter 抛错原样传播)
 	var ctorProto object.Value
-	switch t := c.(type) {
-	case *object.Object:
-		ctorProto, _ = t.GetProperty("prototype")
-	case *object.BuiltinFunction:
-		ctorProto, _ = t.GetProperty("prototype")
-	case *object.Closure:
-		ctorProto, _ = t.GetProperty("prototype")
+	if g, ok := c.(interface {
+		GetProperty(string) (object.Value, bool)
+	}); ok {
+		ctorProto, _ = g.GetProperty("prototype")
+		if thr := callbackThrown(); thr != nil {
+			return thr
+		}
 	}
-	if ctorProto == nil {
-		return object.NewBoolean(false)
+	// 5. 规范 OrdinaryHasInstance 步骤 6: P 非 Object ⇒ TypeError
+	// (FACTORY.prototype = undefined / primitive-prototype-with-object)。
+	if !object.IsObjectValue(ctorProto) {
+		return object.NewTypeError("Function has non-object prototype in instanceof check")
 	}
-	// 5. 沿 O 的原型链找 C.prototype
-	for i, cur := 0, o; i < 64 && cur != nil; i++ {
+	// 5. 沿 O 的原型链找 C.prototype ([[GetPrototypeOf]] 支持 Proxy trap,
+	// trap 抛错原样传播 —— value-get-prototype-of-err)。
+	cur := o
+	for i := 0; i < 64 && cur != nil && cur != object.NullSingleton; i++ {
 		if cur == ctorProto {
 			return object.NewBoolean(true)
 		}
-		cur = object.ProtoOf(cur)
+		nxt, errv := targetProtoOf(cur)
+		if errv != nil {
+			return errv
+		}
+		cur = nxt
+	}
+	// 模块命名空间 exotic 对象原型恒为 null, 不走内置类型名兜底
+	// (ns instanceof Object 必须为 false —— get-prototype-of.js 族)。
+	if lo, ok := o.(*object.Object); ok && lo.Namespace != nil {
+		return object.NewBoolean(false)
 	}
 	// 与 instanceof 运算符同口径的兜底: 部分内置类型 (*Map / *Set / *Promise ...)
 	// 不在 object.ProtoOf 的类型穷举里, 原型链遍历会提前断掉, 只有名称匹配能
 	// 给出正确结论。少了这条, `new Map() instanceof Map` 为 true 而
 	// `Map[Symbol.hasInstance](new Map())` 为 false —— 同一个问题的两个答案。
 	return object.NewBoolean(object.MatchBuiltinType(o, c))
+}
+
+// instanceofOperatorValue 实现规范 12.10.4 InstanceofOperator(O, C) ——
+// 供 OrdinaryHasInstance 的绑定函数分支递归使用 (会重新查 @@hasInstance)。
+func instanceofOperatorValue(o, c object.Value) object.Value {
+	if !object.IsObjectValue(c) {
+		return object.NewTypeError("Right-hand side of 'instanceof' is not an object")
+	}
+	m, errv := getMethodViaSymbol(c, object.GetGlobalSymbol("Symbol.hasInstance"))
+	if errv != nil {
+		return errv
+	}
+	if m != nil {
+		r := object.CallFunction(m, c, o)
+		if thr := callbackThrown(); thr != nil {
+			return thr
+		}
+		return object.NewBoolean(r != nil && r.IsTruthy())
+	}
+	if !object.IsCallable(c) {
+		return object.NewTypeError("Right-hand side of 'instanceof' is not callable")
+	}
+	return ordinaryHasInstance(c, o)
 }

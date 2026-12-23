@@ -190,64 +190,118 @@ func isPrimitiveBaseForSet(v object.Value) bool {
 // 对通过 new 构造的对象 (其 Proto 被设为构造器原型) 沿链查找; 对
 // 已知的内置类型 (Array/Map/Set/RegExp/Promise/Error 等) 做类型名匹配。
 
-func (vm *VM) instanceOf(left, right object.Value) object.Value {
-	// 右侧必须是可调用构造器; 但内置构造器 (如 Array) 是 *object.Object,
-	// IsCallable 不识别, 因此 Object 类型也允许继续匹配。
-	_, isObj := right.(*object.Object)
-	if !object.IsCallable(right) && !isObj {
-		return object.NewBoolean(false)
+func (vm *VM) instanceOf(left, right object.Value) (object.Value, error) {
+	// 规范 13.10.2 InstanceofOperator:
+	//   1. If Type(C) is not Object, throw TypeError.
+	//   2. Let instOfHandler be ? GetMethod(C, @@hasInstance).
+	//   3. If instOfHandler is not undefined, return ToBoolean(Call(instOfHandler, C, «O»)).
+	//   4. If IsCallable(C) is false, throw TypeError.
+	//   5. If C is a bound function, recurse with [[BoundTargetFunction]].
+	//   6. Return ? OrdinaryHasInstance(C, O).
+	if !object.IsObjectValue(right) {
+		return nil, &ThrowError{Value: object.NewErrorWithName("TypeError",
+			"Right-hand side of 'instanceof' is not an object")}
 	}
-
-	// Proxy 作为构造器: 递归解包
-	if p, ok := right.(*object.Proxy); ok {
-		if pt, ok := p.Target.(*object.Proxy); ok {
-			return vm.instanceOf(left, pt)
+	sym := object.GetGlobalSymbol("Symbol.hasInstance")
+	handler, err := vm.getSymbolMethod(right, sym)
+	if err != nil {
+		return nil, err
+	}
+	if handler != nil {
+		res := object.CallFunction(handler, right, left)
+		if cerr := vm.checkCallbackErr(); cerr != nil {
+			return nil, cerr
 		}
+		return object.NewBoolean(res != nil && res.IsTruthy()), nil
 	}
-
-	// 规范 7.3.19 OrdinaryHasInstance 第 3 步: 左值不是对象时直接返回
-	// false, 且**不读取** rval.prototype —— getter/setter 不得被触发
-	// (test262 instanceof/prototype-getter-with-primitive.js: 在
-	// Function.prototype 上装抛错 getter 后 `0 instanceof Function.prototype`
-	// 必须静默得 false)。此前无条件读 ctorProto, 该用例依赖
-	// defineProperty 对函数类是 no-op 才"意外"通过; 自有属性接口打通后
-	// 必须按规范短路。
+	if !object.IsCallable(right) {
+		return nil, &ThrowError{Value: object.NewErrorWithName("TypeError",
+			"Right-hand side of 'instanceof' is not callable")}
+	}
+	// 绑定函数: 规范步骤 5 递归到 [[BoundTargetFunction]]。
+	if b, ok := right.(*object.BuiltinFunction); ok && b.BoundTarget != nil {
+		return vm.instanceOf(left, b.BoundTarget)
+	}
+	// OrdinaryHasInstance 第 3 步: 左值不是对象 ⇒ false, 且不读 prototype。
 	if !object.IsObjectLike(left) {
-		return object.NewBoolean(false)
+		return object.NewBoolean(false), nil
 	}
-
-	// 右侧构造器的 prototype 属性
-	var ctorProto object.Value
-	switch c := right.(type) {
-	case *object.Object:
-		ctorProto, _ = c.GetProperty("prototype")
-	case *object.BuiltinFunction:
-		// 内建构造器 (Object/Array/String/Number/...) 的 prototype
-		ctorProto, _ = c.GetProperty("prototype")
-	case *object.Closure:
-		// 闭包构造器: 取 prototype 属性 (new A() 时实例的原型)
-		ctorProto, _ = c.GetProperty("prototype")
+	ctorProto, err := vm.getPropertyValue(right, "prototype")
+	if err != nil {
+		return nil, err
 	}
-
+	// 规范 OrdinaryHasInstance 步骤 6: P 非 Object ⇒ TypeError。
+	if !object.IsObjectValue(ctorProto) {
+		return nil, &ThrowError{Value: object.NewErrorWithName("TypeError",
+			"Function has non-object prototype in instanceof check")}
+	}
 	// 沿 left 的原型链查找 ctorProto
-	if ctorProto != nil {
+	{
 		cur := left
-		// 最多沿链查 64 层防止循环
 		for i := 0; i < 64 && cur != nil; i++ {
 			if cur == ctorProto {
-				return object.NewBoolean(true)
+				return object.NewBoolean(true), nil
 			}
 			cur = protoOf(cur)
 		}
 	}
-
 	// 模块命名空间 exotic 对象原型恒为 null, 不走内置类型名兜底匹配
-	// (ns instanceof Object 必须为 false)。
 	if lo, ok := left.(*object.Object); ok && lo.Namespace != nil {
-		return object.NewBoolean(false)
+		return object.NewBoolean(false), nil
 	}
-	// 内置类型匹配兜底
-	return object.NewBoolean(matchBuiltinType(left, right))
+	// 内置类型匹配兜底 (与 ordinaryHasInstance 同源)
+	return object.NewBoolean(matchBuiltinType(left, right)), nil
+}
+
+// getPropertyValue 泛化属性读: 任意实现 GetProperty 的值; getter 抛错经
+// 回调桥转为 VM 错误返回。
+func (vm *VM) getPropertyValue(v object.Value, name string) (object.Value, error) {
+	g, ok := v.(interface {
+		GetProperty(string) (object.Value, bool)
+	})
+	if !ok {
+		return nil, nil
+	}
+	val, found := g.GetProperty(name)
+	if err := vm.checkCallbackErr(); err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, nil
+	}
+	return val, nil
+}
+
+// getSymbolMethod 实现 GetMethod(v, @@sym): 读符号属性 (支持数据属性与访问器),
+// undefined/null → (nil, nil) 表示缺省; 非可调用 → TypeError。
+func (vm *VM) getSymbolMethod(v object.Value, sym *object.Symbol) (object.Value, error) {
+	if sym == nil {
+		return nil, nil
+	}
+	desc, found := object.LookupSymbolPropertyDescriptorChain(v, sym)
+	if !found || desc.Deleted {
+		return nil, nil
+	}
+	var val object.Value
+	if acc, isAcc := desc.Value.(*object.Accessor); isAcc {
+		if acc.Getter == nil || !object.IsCallable(acc.Getter) {
+			return nil, nil
+		}
+		val = object.CallFunction(acc.Getter, v)
+		if err := vm.checkCallbackErr(); err != nil {
+			return nil, err
+		}
+	} else {
+		val = desc.Value
+	}
+	if val == nil || val == object.UndefinedSingleton || val == object.NullSingleton {
+		return nil, nil
+	}
+	if !object.IsCallable(val) {
+		return nil, &ThrowError{Value: object.NewErrorWithName("TypeError",
+			sym.Inspect()+" is not a function")}
+	}
+	return val, nil
 }
 
 // protoOf 返回值的原型对象 (沿对象模型的原型字段)。

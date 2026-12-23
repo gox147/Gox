@@ -1572,6 +1572,17 @@ func setIndexValueOrErr(a object.Value, i int64, v object.Value) object.Value {
 		if d, ok := target.OwnDescriptor(key); ok && !d.Configurable {
 			return object.NewTypeError("Cannot redefine property: %s", key)
 		}
+		// 已有显式描述符 (defineProperty 定义的 writable:false / enumerable:false
+		// / 访问器): CreateDataProperty 必须用全新 {w:true,e:true,c:true} 覆盖,
+		// 否则 Elements 改写而 PropDescs 仍读旧属性 —— target-array-with-
+		// non-writable-property 族 (map/filter/slice/splice) 即此。
+		if d, ok := target.PropDescs[key]; ok && !d.Deleted {
+			if !d.Configurable {
+				return object.NewTypeError("Cannot redefine property: %s", key)
+			}
+			target.DefineOwn(key, object.DataProperty(v))
+			return nil
+		}
 		for int64(len(target.Elements)) <= i {
 			target.Elements = append(target.Elements, nil)
 		}

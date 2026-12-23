@@ -128,6 +128,11 @@ func funcProtoLookup(_ Value, name string) (Value, bool) {
 			// target 可构造时才存在 (Math.cos.bind(Math) 不可 new、也不是
 			// IsConstructor)。
 			bound.NotConstructable = !IsConstructor(target)
+			// 记录绑定信息: VM/Reflect.construct 的 [[Construct]] 路径据此
+			// 转发参数并执行 SameValue(F, newTarget) → newTarget=target。
+			bound.BoundTarget = target
+			bound.BoundThis = thisArg
+			bound.BoundArgs = pre
 			// 绑定函数的 length = 原函数 length - 前置参数个数 (下限 0)。
 			// 规范 20.2.3.2 步骤 5-7: 先 HasOwnProperty(Target, "length"),
 			// 只有自有 length 才参与计算; 非自有 (被 delete, 仅原型链上有)

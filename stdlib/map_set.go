@@ -154,7 +154,6 @@ func setupMapSet(env *runtime.Environment, reg *object.RealmRegistry) {
 	env.Declare("WeakSet", weakSetFn, false)
 }
 
-
 // closeIterWithErr 在迭代体发生突发错误时执行 IteratorClose(iteratorRecord, err)：
 // 原错误优先（throw completion 不被 return() 的错误掩盖），return 仍会被调用。
 func closeIterWithErr(rec *zipIterRec, errv object.Value) object.Value {
@@ -169,12 +168,12 @@ func closeIterWithErr(rec *zipIterRec, errv object.Value) object.Value {
 
 // addEntriesFromIterable 实现 Map/Set/WeakMap/WeakSet 构造器的
 // AddEntriesFromIterable(receiver, iterable, adder)：
-//   1. 读 receiver[adderName] 并校验可调用（失败时尚未取迭代器，不关闭）;
-//   2. GetIterator(iterable) —— @@iterator 缺失/不可调用/返回非对象均抛
-//      TypeError;
-//   3. 逐个取迭代值：条目形态(键值 Map 类)要求值必须是对象，再按序读
-//      "0"/"1"; 调用 adder(key, value) / adder(value);
-//   4. 迭代体任一步突发（条目非对象、取值/adder 抛错）都走 IteratorClose。
+//  1. 读 receiver[adderName] 并校验可调用（失败时尚未取迭代器，不关闭）;
+//  2. GetIterator(iterable) —— @@iterator 缺失/不可调用/返回非对象均抛
+//     TypeError;
+//  3. 逐个取迭代值：条目形态(键值 Map 类)要求值必须是对象，再按序读
+//     "0"/"1"; 调用 adder(key, value) / adder(value);
+//  4. 迭代体任一步突发（条目非对象、取值/adder 抛错）都走 IteratorClose。
 func addEntriesFromIterable(receiver, iterable object.Value, adderName string, mapEntry bool) object.Value {
 	adder, errv := errorGetProperty(receiver, adderName)
 	if errv != nil {
@@ -863,6 +862,11 @@ func setupSetCombinators(p *object.Object) {
 		}
 		doneV, _ := getProp(res, "done")
 		done := doneV != nil && doneV.IsTruthy()
+		// 规范 IteratorStepValue 步骤 5: done 为真时**不得**再读 value ——
+		// Set-like 顺序测试用 getter 记录 "getting value"，多读一次即失败。
+		if done {
+			return nil, true, nil
+		}
 		val, _ := getProp(res, "value")
 		return val, done, nil
 	}
@@ -927,7 +931,10 @@ func setupSetCombinators(p *object.Object) {
 		}
 		out := object.NewSet()
 		if len(s.Values) <= int(r.size) {
-			for _, v := range s.Values {
+			// 实时索引迭代 (rec.has 可能增删 this；range 会快照旧切片长度,
+			// 把已删除/移位的元素重新喂给 has)。
+			for i := 0; i < len(s.Values); i++ {
+				v := s.Values[i]
 				has, errv := recHas(r, v)
 				if errv != nil {
 					return errv
@@ -967,7 +974,8 @@ func setupSetCombinators(p *object.Object) {
 		}
 		out := object.NewSet()
 		if len(s.Values) <= int(r.size) {
-			for _, v := range s.Values {
+			for i := 0; i < len(s.Values); i++ {
+				v := s.Values[i]
 				has, errv := recHas(r, v)
 				if errv != nil {
 					return errv
@@ -1028,7 +1036,10 @@ func setupSetCombinators(p *object.Object) {
 			if done {
 				break
 			}
-			if resultSet.Has(normZero(k)) {
+			// 规范对 symmetricDifference 的判定以 **this 的实时 SetData** 为准
+			// (Iterate 期间 this 可被 other 的迭代器改); 以 resultSet 判定会让
+			// 被临时删除的成员在结果里被搬到末尾 (set-like-class-mutation)。
+			if s.Has(normZero(k)) {
 				resultSet.Delete(normZero(k))
 			} else {
 				resultSet.Add(normZero(k))
@@ -1101,7 +1112,8 @@ func setupSetCombinators(p *object.Object) {
 			return errv
 		}
 		if len(s.Values) <= int(r.size) {
-			for _, v := range s.Values {
+			for i := 0; i < len(s.Values); i++ {
+				v := s.Values[i]
 				has, errv := recHas(r, v)
 				if errv != nil {
 					return errv

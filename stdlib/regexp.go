@@ -349,37 +349,36 @@ func regExpBuiltinExec(re *object.RegExp, input string) object.Value {
 	defer re.Unlock()
 
 	inputLen := object.UTF16Len(input)
-	lastIndex := 0
-	if re.Global || re.Sticky {
-		// 规范步骤 4: lastIndex = ToLength(Get(R, "lastIndex")) —— 必须**属性读**,
-		// 用户给 lastIndex 挂 getter 的可观测性 (success-g-lastindex-no-access /
-		// builtin-y-coerce-lastindex-err 族) 与 Infinity 的 ToLength 截断
-		// (failure-lastindex-set 族) 都落在这里; getter 抛错原样传播。
-		lv, _ := re.GetProperty("lastIndex")
-		if cb := object.TakeCallbackError(); cb != nil {
-			object.SetCallbackError(cb)
-			return object.UndefinedSingleton
+	// 规范 RegExpBuiltinExec 步骤 4: lastIndex = ToLength(? Get(R,"lastIndex"))
+	// **无条件**执行 —— 即便非 global/sticky 也要读一次并触发 ToNumber
+	// (failure-lastindex-access / success-lastindex-access 用 valueOf 计数)。
+	lv, _ := re.GetProperty("lastIndex")
+	if cb := object.TakeCallbackError(); cb != nil {
+		object.SetCallbackError(cb)
+		return object.UndefinedSingleton
+	}
+	lf, lerr := toFloatE(lv)
+	if lerr != nil {
+		return lerr
+	}
+	// ToLength: NaN/负数归零, 超过 2^53-1 截断 (Infinity 同样截断,
+	// 避免 int(f) 对越界浮点的平台相关未定义转换)。
+	const maxSafeLen = float64(1 << 53)
+	switch {
+	case math.IsNaN(lf) || lf < 0:
+		lf = 0
+	case lf >= maxSafeLen || math.IsInf(lf, 1):
+		lf = maxSafeLen - 1
+	}
+	lastIndex := int(lf)
+	if !re.Global && !re.Sticky {
+		// 步骤 8: 非 global/sticky ⇒ 匹配从 0 开始, 且不回写 lastIndex。
+		lastIndex = 0
+	} else if lastIndex > inputLen {
+		if !re.SetLastIndexStrict(0) {
+			return lastIndexTypeError()
 		}
-		lf, lerr := toFloatE(lv)
-		if lerr != nil {
-			return lerr
-		}
-		// ToLength: NaN/负数归零, 超过 2^53-1 截断 (Infinity 同样截断,
-		// 避免 int(f) 对越界浮点的平台相关未定义转换)。
-		const maxSafeLen = float64(1 << 53)
-		switch {
-		case math.IsNaN(lf) || lf < 0:
-			lf = 0
-		case lf >= maxSafeLen || math.IsInf(lf, 1):
-			lf = maxSafeLen - 1
-		}
-		lastIndex = int(lf)
-		if lastIndex > inputLen {
-			if !re.SetLastIndexStrict(0) {
-				return lastIndexTypeError()
-			}
-			return object.NullSingleton
-		}
+		return object.NullSingleton
 	}
 
 	// lastIndex 是 UTF-16 码元索引, 而 RE2 在 Go 字符串的 UTF-8 byte 空间
@@ -595,8 +594,14 @@ func regExpGetLastIndex(rx object.Value) int {
 // @@match / @@matchAll / @@search / @@replace 都是泛化方法, fake 对象
 // (lastIndex 数据属性 + 自定义 exec) 必须能走通 (set-lastindex-init 族)。
 func regExpSetLastIndexStrict(rx object.Value, n int) bool {
+	return regExpSetLastIndexValue(rx, object.NewNumber(float64(n)))
+}
+
+// regExpSetLastIndexValue 对任意 receiver 做严格 Set(rx, "lastIndex", val, true),
+// 允许恢复任意原值 (Symbol.search 保存的 prior lastIndex 可能是对象/字符串)。
+func regExpSetLastIndexValue(rx object.Value, val object.Value) bool {
 	if re, ok := rx.(*object.RegExp); ok {
-		return re.SetLastIndexStrict(n)
+		return re.SetLastIndexValueStrict(val)
 	}
 	o, ok := rx.(*object.Object)
 	if !ok {
@@ -607,15 +612,40 @@ func regExpSetLastIndexStrict(rx object.Value, n int) bool {
 			if acc.Setter == nil || !object.IsCallable(acc.Setter) {
 				return false
 			}
-			object.CallFunction(acc.Setter, o, object.NewNumber(float64(n)))
+			object.CallFunction(acc.Setter, o, val)
 			return true
 		}
 		if !d.Writable {
 			return false
 		}
 	}
-	o.SetProperty("lastIndex", object.NewNumber(float64(n)))
+	o.SetProperty("lastIndex", val)
 	return true
+}
+
+// sameValueJS 实现规范 SameValue (用于 Symbol.search 的 lastIndex 比较:
+// +0/-0 不同, NaN 相等, 对象按引用)。
+func sameValueJS(a, b object.Value) bool {
+	if an, aok := a.(*object.Number); aok {
+		bn, bok := b.(*object.Number)
+		if !bok {
+			return false
+		}
+		if math.IsNaN(an.Value) && math.IsNaN(bn.Value) {
+			return true
+		}
+		if an.Value == 0 && bn.Value == 0 {
+			return math.Signbit(an.Value) == math.Signbit(bn.Value)
+		}
+		return an.Value == bn.Value
+	}
+	if _, bok := b.(*object.Number); bok {
+		return false
+	}
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a == b
 }
 
 // regExpExecGeneric 是规范 RegExpExec(rx, S) 的泛化版: exec 沿原型链可调用
@@ -804,22 +834,34 @@ func setupRegExpProto(regexpCtor object.Value) *object.Object {
 		if len(args) > 0 {
 			input = toStr(args[0])
 		}
-		prev := regExpGetLastIndex(rx)
-		if prev != 0 {
+		prevVal, _ := rx.GetProperty("lastIndex")
+		if thr := callbackThrown(); thr != nil {
+			return thr
+		}
+		prevIsPlusZero := false
+		if pn, ok := prevVal.(*object.Number); ok && pn.Value == 0 && !math.Signbit(pn.Value) {
+			prevIsPlusZero = true
+		}
+		if !prevIsPlusZero {
 			if !regExpSetLastIndexStrict(rx, 0) {
 				return lastIndexTypeError()
 			}
 		}
+		// 步骤 7: RegExpExec 的 abrupt 直接返回 (不恢复 lastIndex ——
+		// symbol-search/match-err 断言异常后 lastIndex 仍为 0)。
 		res := regExpExecGeneric(rx, input)
+		if thr := callbackThrown(); thr != nil {
+			return thr
+		}
 		if isErrorResult(res) {
-			if prev != 0 && !regExpSetLastIndexStrict(rx, prev) {
-				return lastIndexTypeError()
-			}
 			return res
 		}
-		cur := regExpGetLastIndex(rx)
-		if cur != prev {
-			if !regExpSetLastIndexStrict(rx, prev) {
+		curVal, _ := rx.GetProperty("lastIndex")
+		if thr := callbackThrown(); thr != nil {
+			return thr
+		}
+		if !sameValueJS(curVal, prevVal) {
+			if !regExpSetLastIndexValue(rx, prevVal) {
 				return lastIndexTypeError()
 			}
 		}

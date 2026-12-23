@@ -3,6 +3,7 @@ package object
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -242,6 +243,28 @@ func (r *RegExp) SetPropertyResult(name string, val Value) bool {
 	}
 	if name == "lastIndex" {
 		if num, ok := val.(*Number); ok {
+			// int 不能承载 Infinity / 2^53 以上 / NaN: 直接 int(f) 在 amd64
+			// 溢出成 MinInt64 → 之后 ToLength 读成 0 → /./g.exec 在极大
+			// lastIndex 下错误命中 (failure-lastindex-set)。这些值原样存进
+			// 描述符 (规范 lastIndex 只是普通数据属性, 任意值都合法),
+			// 匹配逻辑经 GetProperty 读到原值再 ToLength。
+			if math.IsNaN(num.Value) || math.IsInf(num.Value, 0) || num.Value > 9.007199254740991e15 || num.Value < -9.007199254740991e15 {
+				r.LastIndex = 0
+				if d, exists := r.PropDescs[name]; exists && !d.Deleted {
+					if _, isAcc := d.Value.(*Accessor); !isAcc && d.Writable {
+						d.Value = val
+						r.PropDescs[name] = d
+					} else if isAcc {
+						r.PropDescs[name] = d
+						r.DefineOwn(name, PropertyDescriptor{Value: val, Writable: true, Enumerable: false, Configurable: false})
+					} else {
+						r.PropDescs[name] = d
+					}
+				} else {
+					r.DefineOwn(name, PropertyDescriptor{Value: val, Writable: true, Enumerable: false, Configurable: false})
+				}
+				return true
+			}
 			r.LastIndex = int(num.Value)
 			// 同步描述符里的值 (若有), 使 getOwnPropertyDescriptor 读到的
 			// value 与实际匹配位置一致。
@@ -337,6 +360,33 @@ func (r *RegExp) SetLastIndexStrict(v int) bool {
 		r.PropDescs["lastIndex"] = d
 	}
 	r.LastIndex = v
+	return true
+}
+
+// SetLastIndexValueStrict 与 SetLastIndexStrict 同语义, 但接受任意 JS 值
+// (规范 Set(R, "lastIndex", prev, true) 的恢复路径要还原任意 prior 值,
+// 例如 Symbol.search 保存的对象/字符串 —— 不能经 int 归一化)。
+func (r *RegExp) SetLastIndexValueStrict(val Value) bool {
+	if d, ok := r.PropDescs["lastIndex"]; ok && !d.Deleted {
+		if acc, isAcc := d.Value.(*Accessor); isAcc {
+			if acc.Setter == nil || !IsCallable(acc.Setter) {
+				return false
+			}
+			CallFunction(acc.Setter, r, val)
+			return true
+		}
+		if !d.Writable {
+			return false
+		}
+		d.Value = val
+		r.PropDescs["lastIndex"] = d
+	}
+	if n, ok := val.(*Number); ok && !math.IsNaN(n.Value) && !math.IsInf(n.Value, 0) &&
+		n.Value <= 9.007199254740991e15 && n.Value >= -9.007199254740991e15 {
+		r.LastIndex = int(n.Value)
+	} else {
+		r.LastIndex = 0
+	}
 	return true
 }
 
