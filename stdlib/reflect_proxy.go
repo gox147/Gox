@@ -8,6 +8,21 @@ import (
 	"github.com/14752222/Gox/runtime"
 )
 
+// unwrapProxyChain 沿 [[ProxyTarget]] 链剥到最内层真实对象。
+// reflectProxyTrap 已确认整条链上均无对应 trap (且无 revoked / 不可调用
+// trap), 此时规范语义是把操作转发给最内层 target —— 只剥一层会把内层
+// Proxy 误当普通对象直接读属性, 漏掉其自身 [[GetOwnProperty]]/[[Set]] 等
+// 内部方法 (trap-is-missing/null/undefined-target-is-proxy 族)。
+func unwrapProxyChain(v object.Value) object.Value {
+	for {
+		p, ok := v.(*object.Proxy)
+		if !ok || p.Target == nil {
+			return v
+		}
+		v = p.Target
+	}
+}
+
 // setupReflectProxy 设置 Reflect 全局对象和 Proxy 构造器。
 //
 // Reflect: 提供与 Proxy trap 对应的反射方法，直接操作目标对象。
@@ -159,8 +174,8 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			return res
 		}
 		// 代理通过 VM 转发 get trap；这里 Reflect 直接读取目标
-		if p, ok := target.(*object.Proxy); ok {
-			target = p.Target
+		if _, ok := target.(*object.Proxy); ok {
+			target = unwrapProxyChain(target)
 		}
 		// Symbol 键: GetProperty 只接受字符串键, 必须走符号链查找
 		// (LookupSymbolPropertyDescriptorChain), 否则 Reflect.get(obj, Symbol.iterator)
@@ -237,8 +252,8 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		} else if handled {
 			return object.NewBoolean(object.IsTruthyValue(res))
 		}
-		if p, ok := target.(*object.Proxy); ok {
-			target = p.Target
+		if _, ok := target.(*object.Proxy); ok {
+			target = unwrapProxyChain(target)
 		}
 		// TypedArray: [[Set]] (10.7.8.5)。receiver 不是 target 时走
 		// OrdinarySet 语义: 无效规范数值索引直接返回 true (不转换值,
@@ -317,8 +332,8 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		} else if handled {
 			return object.NewBoolean(object.IsTruthyValue(res))
 		}
-		if p, ok := target.(*object.Proxy); ok {
-			target = p.Target
+		if _, ok := target.(*object.Proxy); ok {
+			target = unwrapProxyChain(target)
 		}
 		// TypedArray: [[HasProperty]] —— 规范数值索引按 IsValidIntegerIndex
 		// 裁决 (越界/-0/非整数 → false), 其余键 Ordinary 自有 + 原型链。
@@ -391,8 +406,8 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			}
 			return object.NewBoolean(object.IsTruthyValue(res))
 		}
-		if p, ok := target.(*object.Proxy); ok {
-			target = p.Target
+		if _, ok := target.(*object.Proxy); ok {
+			target = unwrapProxyChain(target)
 		}
 		// Symbol 键: 按 [[Delete]] 语义查自有描述符 (不存在 → true;
 		// 不可配置 → false; 可配置 → 删除符号槽)。
@@ -459,8 +474,8 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			}
 			return res
 		}
-		if p, ok := target.(*object.Proxy); ok {
-			target = p.Target
+		if _, ok := target.(*object.Proxy); ok {
+			target = unwrapProxyChain(target)
 		}
 		switch t := target.(type) {
 		case *object.Object:
@@ -520,8 +535,8 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 			}
 			return object.NewTypeError("'ownKeys' trap must return an array")
 		}
-		if p, ok := target.(*object.Proxy); ok {
-			target = p.Target
+		if _, ok := target.(*object.Proxy); ok {
+			target = unwrapProxyChain(target)
 		}
 		var keys []object.Value
 		switch t := target.(type) {
@@ -560,8 +575,8 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		} else if handled {
 			return object.NewBoolean(object.IsTruthyValue(res))
 		}
-		if p, ok := target.(*object.Proxy); ok {
-			target = p.Target
+		if _, ok := target.(*object.Proxy); ok {
+			target = unwrapProxyChain(target)
 		}
 		return object.NewBoolean(object.IsExtensible(target))
 	}))
@@ -781,9 +796,9 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		} else if handled {
 			return object.NewBoolean(object.IsTruthyValue(res))
 		}
-		if p, ok := target.(*object.Proxy); ok {
-			// 无 trap: 解包 target 继续走普通定义路径
-			target = p.Target
+		if _, ok := target.(*object.Proxy); ok {
+			// 无 trap: 解包 target 链继续走普通定义路径
+			target = unwrapProxyChain(target)
 		}
 		// Symbol 键: 按符号槽的 [[DefineOwnProperty]] 落位 (含校验, 失败 → false)。
 		if sym, isSym := keyVal.(*object.Symbol); isSym {
@@ -896,8 +911,8 @@ func setupReflectProxy(env *runtime.Environment, reg *object.RealmRegistry) {
 		} else if handled {
 			return object.NewBoolean(object.IsTruthyValue(res))
 		}
-		if p, ok := target.(*object.Proxy); ok {
-			target = p.Target
+		if _, ok := target.(*object.Proxy); ok {
+			target = unwrapProxyChain(target)
 		}
 		return object.NewBoolean(object.PreventExtensions(target))
 	}))

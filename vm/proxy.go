@@ -612,17 +612,20 @@ func (vm *VM) proxyHas(proxy *object.Proxy, key string) (bool, error) {
 		// 无 trap: 转发到目标
 		return vm.proxyForwardHas(proxy.Target, key)
 	}
-	// [[HasProperty]] 不变量 (10.5.8 step 14-16): trap 报 false 时
-	//   - target 自有属性不可配置 → TypeError;
+	// [[HasProperty]] 不变量 (9.5.7 step 11 / 10.5.8): trap 报 false 时,
+	// 只有 target 自有属性描述符存在才进一步校验:
+	//   - targetDesc.[[Configurable]] 为 false → TypeError;
 	//   - target 不可扩展 → TypeError。
+	// 若 targetDesc 不存在, 即使 target 不可扩展, 报 false 也是合法的
+	// (import defer 延迟命名空间对未导出键的 "in" 探测即依赖此点)。
 	if !object.IsTruthyValue(res) {
 		if td, found := proxyTargetDescOf(proxy, key); found {
 			if !td.Configurable {
 				return false, typeErrorThrow("proxy 'has': target property is non-configurable")
 			}
-		}
-		if !proxyTargetExtensibleOf(proxy) {
-			return false, typeErrorThrow("proxy 'has': trap returned false for a non-extensible target")
+			if !proxyTargetExtensibleOf(proxy) {
+				return false, typeErrorThrow("proxy 'has': trap returned false for a non-extensible target")
+			}
 		}
 	}
 	return object.IsTruthyValue(res), nil

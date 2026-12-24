@@ -1774,22 +1774,34 @@ func proxyOwnKeysInvariant(p *object.Proxy) ([]object.Value, object.Value) {
 	}
 	targetKeys := map[string]keyInfo{}
 	targetSyms := map[*object.Symbol]keyInfo{}
-	var targetStore object.OwnPropertyStore
-	if store, ok := p.Target.(object.OwnPropertyStore); ok {
-		targetStore = store
-	} else if wrapped, ok := toObjectValue(p.Target).(object.OwnPropertyStore); ok {
-		targetStore = wrapped
-	}
-	if targetStore != nil {
-		for _, k := range targetStore.OwnKeys() {
-			d, found := targetStore.OwnDescriptor(k)
-			targetKeys[k] = keyInfo{val: object.NewString(k), configurable: found && d.Configurable}
+	// 规范 10.5.8 [[OwnPropertyKeys]] step 12-13: target 的键集合与可扩展性
+	// 必须在 trap 执行**之后**采集 —— trap 自身可能改变 target (如 import defer
+	// 延迟命名空间在 ownKeys trap 内触发求值并填充导出属性), trap 前采集会
+	// 误判 "keys that do not match the non-extensible target"。
+	collectTargetKeys := func() {
+		for k := range targetKeys {
+			delete(targetKeys, k)
 		}
-	}
-	if sp, ok := p.Target.(object.SymbolPropertyStore); ok {
-		for _, sym := range sp.SymbolKeys() {
-			d, found := sp.GetSymbolPropertyDescriptor(sym)
-			targetSyms[sym] = keyInfo{val: sym, configurable: found && d.Configurable}
+		for sym := range targetSyms {
+			delete(targetSyms, sym)
+		}
+		var store object.OwnPropertyStore
+		if s, ok := p.Target.(object.OwnPropertyStore); ok {
+			store = s
+		} else if wrapped, ok := toObjectValue(p.Target).(object.OwnPropertyStore); ok {
+			store = wrapped
+		}
+		if store != nil {
+			for _, k := range store.OwnKeys() {
+				d, found := store.OwnDescriptor(k)
+				targetKeys[k] = keyInfo{val: object.NewString(k), configurable: found && d.Configurable}
+			}
+		}
+		if sp, ok := p.Target.(object.SymbolPropertyStore); ok {
+			for _, sym := range sp.SymbolKeys() {
+				d, found := sp.GetSymbolPropertyDescriptor(sym)
+				targetSyms[sym] = keyInfo{val: sym, configurable: found && d.Configurable}
+			}
 		}
 	}
 	res, handled, errVal := proxyTrapDispatch(p, "ownKeys")
@@ -1824,6 +1836,7 @@ func proxyOwnKeysInvariant(p *object.Proxy) ([]object.Value, object.Value) {
 		}
 		return out, nil
 	}
+	collectTargetKeys()
 	// CreateListFromArrayLike: trap 结果可以是任意对象 (不限于 Array),
 	// 按 length + 0..length-1 索引读取 (proxy-keys 族: 类数组对象带 getter,
 	// 读取顺序 length → 0 → 1 → ... 可观测)。
@@ -3825,28 +3838,34 @@ func proxyGetOwnPropertyDescriptor(pxy *object.Proxy, prop object.Value) object.
 		if found && !trapMissing && !object.IsCallable(trapVal) {
 			return object.NewTypeError("'getOwnPropertyDescriptor' trap must be callable")
 		}
-		// target 描述符 (供不变式校验)。原始值 target (String 包装等)
-		// 先 ToObject: 索引字符与 length 是真实自有属性
-		// (trap-is-missing/undefined-target-is-proxy 的 String 变体)。
-		var targetDesc *object.PropertyDescriptor
-		var targetStore object.OwnPropertyStore
-		if store, ok := pxy.Target.(object.OwnPropertyStore); ok {
-			targetStore = store
-		} else if wrapped, ok := toObjectValue(pxy.Target).(object.OwnPropertyStore); ok {
-			targetStore = wrapped
-		}
-		if sym, isSym := prop.(*object.Symbol); isSym {
-			if sp, ok := pxy.Target.(object.SymbolPropertyStore); ok {
-				if d, exists := sp.GetSymbolPropertyDescriptor(sym); exists {
+		// 规范 10.5.5 [[GetOwnProperty]] step 9: target 描述符必须在 trap
+		// 执行**之后**读取 —— trap 自身可能改变 target (如 import defer
+		// 延迟命名空间在 gOPD trap 内触发求值并填充导出属性), trap 前读取
+		// 会把合法的非可配置描述符误判为 "configurable (or absent) target property"。
+		// 原始值 target (String 包装等) 先 ToObject: 索引字符与 length 是真实
+		// 自有属性 (trap-is-missing/undefined-target-is-proxy 的 String 变体)。
+		loadTargetDesc := func() *object.PropertyDescriptor {
+			var targetDesc *object.PropertyDescriptor
+			var targetStore object.OwnPropertyStore
+			if store, ok := pxy.Target.(object.OwnPropertyStore); ok {
+				targetStore = store
+			} else if wrapped, ok := toObjectValue(pxy.Target).(object.OwnPropertyStore); ok {
+				targetStore = wrapped
+			}
+			if sym, isSym := prop.(*object.Symbol); isSym {
+				if sp, ok := pxy.Target.(object.SymbolPropertyStore); ok {
+					if d, exists := sp.GetSymbolPropertyDescriptor(sym); exists {
+						td := d
+						targetDesc = &td
+					}
+				}
+			} else if targetStore != nil {
+				if d, exists := targetStore.OwnDescriptor(toStr(prop)); exists {
 					td := d
 					targetDesc = &td
 				}
 			}
-		} else if targetStore != nil {
-			if d, exists := targetStore.OwnDescriptor(toStr(prop)); exists {
-				td := d
-				targetDesc = &td
-			}
+			return targetDesc
 		}
 		if trapMissing {
 			// 无 trap → 转发 target; target 仍是 proxy → 深入内层
@@ -3855,7 +3874,7 @@ func proxyGetOwnPropertyDescriptor(pxy *object.Proxy, prop object.Value) object.
 				pxy = tp
 				continue
 			}
-			if targetDesc != nil {
+			if targetDesc := loadTargetDesc(); targetDesc != nil {
 				return describeProperty(*targetDesc)
 			}
 			return object.UndefinedSingleton
@@ -3864,6 +3883,7 @@ func proxyGetOwnPropertyDescriptor(pxy *object.Proxy, prop object.Value) object.
 		if ev := object.TakeThrownValue(); ev != object.UndefinedSingleton {
 			return ev
 		}
+		targetDesc := loadTargetDesc()
 		if res == nil || res == object.UndefinedSingleton {
 			// trap 结果 undefined: target 该属性不可配置或 target 不可扩展
 			// → TypeError。
@@ -3883,6 +3903,20 @@ func proxyGetOwnPropertyDescriptor(pxy *object.Proxy, prop object.Value) object.
 		if !resDescBool(res, "configurable") {
 			if targetDesc == nil || targetDesc.Configurable {
 				return object.NewTypeError("Proxy 'getOwnPropertyDescriptor': trap reported non-configurable for a configurable (or absent) target property")
+			}
+			// 规范 10.5.5 step 14.b-c: resultDesc 不可配置且 (声明不可写 或
+			// 是访问器描述符), 而 targetDesc 是可写数据描述符 → TypeError。
+			// trap 可能刚刚把 target 改成可写数据属性, 因此必须在 trap 之后
+			// 读到 targetDesc 再校验 (resultdesc-is-not-configurable-not-writable-
+			// targetdesc-is-writable 族)。
+			if _, isAcc := targetDesc.Value.(*object.Accessor); !isAcc && targetDesc.Writable {
+				_, hasWritable := res.GetProperty("writable")
+				_, hasValue := res.GetProperty("value")
+				nonWritableData := hasWritable && !resDescBool(res, "writable")
+				accessorResult := !hasWritable && !hasValue
+				if nonWritableData || accessorResult {
+					return object.NewTypeError("Proxy 'getOwnPropertyDescriptor': non-configurable non-writable result descriptor for a writable target property")
+				}
 			}
 		}
 		if targetDesc == nil && !object.IsExtensible(pxy.Target) {
