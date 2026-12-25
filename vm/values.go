@@ -1006,6 +1006,14 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 	// target-member-computed-reference.js)。复合赋值等已在编译期转过一次,
 	// 这里是幂等的。
 	index = vm.normalizeIndexKey(index)
+	// class 静态计算键字段名为 prototype: 构造器的 prototype 不可配置,
+	// DefinePropertyOrThrow 重定义必失败 → TypeError (test262
+	// fields-computed-name-static-propname-prototype 族)。
+	if _, isClosure := obj.(*object.Closure); isClosure && inStaticInit {
+		if s, ok := index.(*object.String); ok && s.Value == "prototype" {
+			return vm.throwNamedOrHandled("TypeError", "Cannot redefine property: prototype")
+		}
+	}
 	// 私有方法/访问器是只读的 (PrivateSet 对 method / 无 setter 的 accessor
 	// 抛 TypeError, sec-class-privateelements)。Gox 把私有名编译成 \x00 混编码
 	// 键: 私有字段在构造期落实例自有属性, 私有方法/访问器定义在原型 (proto)
