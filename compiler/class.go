@@ -501,7 +501,7 @@ func (c *Compiler) compileStaticInitFn(className, superName string, statics []*a
 	meta.BaseSlot = baseSlot
 	meta.CapturePrefixLen = computeCapturePrefixLen(fnIns, baseSlot, c.constants)
 	meta.ArgumentsSlot = argumentsSlot
-	meta.SkipArguments = !argumentsObserved(fnIns, argumentsSlot)
+	meta.SkipArguments = !argumentsObserved(fnIns, argumentsSlot, c.constants)
 	meta.IsStrict = true
 	meta.Positions = toSrcPosList(fnSrcPositions)
 	meta.PrivateEnvs = c.snapshotPrivateEnvs()
@@ -873,7 +873,7 @@ func (c *Compiler) compileClassConstructor(fields []*ast.ClassField, ctor *ast.C
 	meta.BaseSlot = baseSlot
 	meta.CapturePrefixLen = computeCapturePrefixLen(fnIns, baseSlot, c.constants)
 	meta.ArgumentsSlot = argumentsSlot
-	meta.SkipArguments = !argumentsObserved(fnIns, argumentsSlot)
+	meta.SkipArguments = !argumentsObserved(fnIns, argumentsSlot, c.constants)
 	meta.HasNonSimpleParams = ctor != nil && hasNonSimpleParams(ctor.Parameters)
 	meta.IsStrict = c.strict
 	// 带 extends 的类构造器是派生构造器: super() 前 this 处于 TDZ, 正常返回

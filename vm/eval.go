@@ -43,8 +43,22 @@ func (vm *VM) consumeEvalMark(fn object.Value) {
 		// (默认值/rest/解构) 时, eval 代码 varNames 含 "arguments" 是
 		// SyntaxError。判定依据闭包元数据 (编译期从 AST 写入, rest 解构 +
 		// 预收集形态的 IsRest 会被清掉, 不能运行期从 Parameters 推导)。
+		// 箭头函数无自己的 arguments 绑定 (词法继承外层), 只有当形参列表
+		// 显式绑定了名为 arguments 的参数时, 才会与 eval 的 var arguments 冲突。
 		if frame := vm.currentFrame(); frame != nil && frame.Closure != nil && frame.Closure.Fn != nil {
-			object.SetDirectEvalNonSimpleParams(frame.Closure.Fn.HasNonSimpleParams)
+			fn := frame.Closure.Fn
+			nonSimple := fn.HasNonSimpleParams
+			if fn.IsArrow {
+				hasArgumentsParam := false
+				for _, ps := range fn.Parameters {
+					if ps.Name == "arguments" {
+						hasArgumentsParam = true
+						break
+					}
+				}
+				nonSimple = nonSimple && hasArgumentsParam
+			}
+			object.SetDirectEvalNonSimpleParams(nonSimple)
 		} else {
 			object.SetDirectEvalNonSimpleParams(false)
 		}

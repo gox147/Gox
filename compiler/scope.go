@@ -1077,15 +1077,14 @@ func (c *Compiler) declareOnce(name string, isConst, isFnDecl bool) (*Symbol, er
 // obj 与 key 各自只求值一次 —— 复合/逻辑赋值需要重复用到这个引用，
 // 但绝不能重复求值 `obj[f()] += v` 里的 f。
 
-// argumentsObserved 扫描函数体指令流, 判断 arguments 槽位是否被读取 (T2-4)。
+// argumentsObserved 扫描函数体指令流, 判断本函数的 arguments 槽位是否被读取 (T2-4)。
 //
-// 编译器为每个函数 (含箭头) 分配独立的 __arguments__ 槽位, 槽位号在函数
-// 作用域内唯一, 唯一的读取指令是 OP_LOAD <argumentsSlot> (标识符引用、
-// typeof、展开、解构都汇到这里)。内层函数的 `arguments` 解析到**它自己**
-// 的槽位 (见 compileFunctionSelf 的注释: 简化为所有函数都有独立 arguments),
-// 不会经捕获读外层槽位; 直接 eval 的代码不经 currentArgumentsSlot 编译,
-// 也读不到本槽位。因此只扫本函数指令流即可, 无需保守全保留。
-func argumentsObserved(ins bytecode.Instructions, argumentsSlot int) bool {
+// 读取指令是 OP_LOAD <argumentsSlot> (标识符引用、typeof、展开、解构都汇到这里)。
+// 除本函数直接读取外, 箭头函数词法继承本函数的 arguments 槽位: 它会经捕获前缀
+// 引用本函数的槽位 (OP_LOAD <外层argumentsSlot>), 因此若任一内层函数元数据的
+// CapturePrefixLen 越过 argumentsSlot, 本函数就必须物化 arguments 对象。
+// 直接 eval 的代码不经 currentArgumentsSlot 编译, 也读不到本槽位。
+func argumentsObserved(ins bytecode.Instructions, argumentsSlot int, consts *bytecode.ConstantPool) bool {
 	if argumentsSlot < 0 {
 		return false
 	}
@@ -1093,6 +1092,13 @@ func argumentsObserved(ins bytecode.Instructions, argumentsSlot int) bool {
 		op, operand := bytecode.ReadInstruction(ins, off)
 		if op == bytecode.OP_LOAD && int(operand) == argumentsSlot {
 			return true
+		}
+		if (op == bytecode.OP_FUNCTION || op == bytecode.OP_ARROW_FUNC || op == bytecode.OP_CLOSURE) && consts != nil {
+			if sub, ok := consts.Get(uint16(operand)).(*bytecode.FunctionMetadata); ok && sub != nil {
+				if sub.CapturePrefixLen > argumentsSlot {
+					return true
+				}
+			}
 		}
 	}
 	return false
