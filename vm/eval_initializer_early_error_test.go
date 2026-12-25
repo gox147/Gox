@@ -62,10 +62,15 @@ func TestEvalInitializerArgumentsEarlyError(t *testing.T) {
 
 // TestEvalInitializerRestrictionScope 早错只作用于「初始化器内直接 eval」:
 // 间接 eval / 方法体 / 初始化器内嵌套普通函数都不受限。
+//
+// 注意间接 eval 的 `arguments` 按全局环境解析: 本用例所在的全局没有
+// `var arguments`, 故规范上是求值期 ReferenceError (Node 22 实测一致),
+// 而不是初始化器补充早错的 SyntaxError。此前 Gox 因 eval 包装函数自带
+// arguments 绑定而静默返回该包装器的对象, 现已修正为区分直接/间接 eval。
 func TestEvalInitializerRestrictionScope(t *testing.T) {
 	got := evalOut(t, `
-		// 间接 eval: 不受初始化器规则约束 —— 虽含 arguments 也不报早错
-		// (值本身是 Gox 全局 eval 包装器的 arguments, 与早错无关)。
+		// 间接 eval: 不受初始化器规则约束 (不报 SyntaxError), 但全局无
+		// arguments 绑定 → 求值期 ReferenceError。
 		let indErr = 'no';
 		try { class A { x = (0, eval)('arguments;') } new A(); } catch (e) { indErr = e.name; }
 		__out.push('ind:' + indErr);
@@ -84,7 +89,7 @@ func TestEvalInitializerRestrictionScope(t *testing.T) {
 		class P { x = eval('1 + 1') }
 		__out.push('plain:' + new P().x);
 	`)
-	want := "ind:no\n" +
+	want := "ind:ReferenceError\n" +
 		"mth:object\n" +
 		"fn:object\n" +
 		"plain:2\n"

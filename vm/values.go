@@ -1286,7 +1286,8 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 			vm.markAssignmentEnumerable(o, name, val, inStaticInit)
 		}
 	case *object.GlobalObject:
-		if _, isSym := index.(*object.Symbol); isSym {
+		if sym, ok := index.(*object.Symbol); ok {
+			o.SetSymbolProperty(sym, val)
 			return nil
 		}
 		name := toJSString(index)

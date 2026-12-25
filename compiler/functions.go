@@ -271,17 +271,24 @@ func (c *Compiler) compileFunctionSelf(name, selfName string, params []*ast.Para
 	// arguments 读到的是本帧新建的空对象 (arguments.length 恒 0, 与外层不 ===)。
 	// 箭头函数不再分配槽位, 保持 c.currentArgumentsSlot 指向外层, 并把
 	// meta.ArgumentsSlot 设为 -1 以免 VM 在箭头帧里覆盖外层 arguments 对象。
+	// eval 顶层包装函数: 间接/全局 eval 的源码按 Script goal 执行, 其中的
+	// `arguments` 应解析到全局环境 (无全局 var arguments 时 ReferenceError,
+	// 见 test262 indirect-eval-contains-arguments 族), 不能落到包装壳自己的
+	// arguments 上。直接 eval 例外 (evalInheritsArguments): 分配槽位, 由 VM
+	// 在帧装配时装入调用者帧的 arguments 对象 (见 closure.DirectEvalArgs)。
+	noOwnArguments := isArrow || (c.evalWrapper && c.fnDepth == 1 && !c.evalInheritsArguments)
 	var argumentsSlot int
-	if isArrow {
+	if noOwnArguments {
 		argumentsSlot = -1
 	} else {
 		argSym := fnScope.Define("__arguments__", false)
 		argSym.Declared = true
 		argumentsSlot = argSym.Slot
+		fnScope.implicitArguments = argSym
 	}
 	// 记录进入函数前的 arguments 槽位, 便于恢复
 	prevArgumentsSlot := c.currentArgumentsSlot
-	if !isArrow {
+	if !noOwnArguments {
 		c.currentArgumentsSlot = argumentsSlot
 	}
 

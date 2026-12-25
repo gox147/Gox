@@ -83,6 +83,9 @@ type Frame struct {
 	// 发现派生构造器的 this 已初始化)。
 	SuperSecondCall bool
 	Constants       *bytecode.ConstantPool
+	// ArgCount 是本次调用的实参个数。SkipArguments 优化下若直接 eval 需要
+	// arguments 对象, 可据此按需物化调用者帧的 arguments (见 callerEvalArguments)。
+	ArgCount        int
 	ModifiedSlots   map[int]bool      // 修改过的 slot (用于 popFrame 传播)
 	CreatedClosures []*object.Closure // 本帧创建的闭包 (用于 STORE 传播)
 	SharedCells     []object.Value    // 外层 binding cell (== 创建它的帧的 Locals 数组)

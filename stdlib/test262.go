@@ -49,6 +49,30 @@ func SetupTest262Globals(env *runtime.Environment) {
 		holder.SetBuiltinProperty("global", g)
 		return holder
 	}))
+	// AbstractModuleSource: ES2026 source-phase imports 规范定义的宿主 intrinsic
+	// (%AbstractModuleSource%), 由 test262 宿主经 $262 暴露。构造器不能直接调用
+	// 或 new (抛 TypeError); prototype 对象的 @@toStringTag getter 对无
+	// [[ModuleSourceClassName]] 内部槽的接收者返回 undefined。
+	absModSrc := object.NewBuiltin("AbstractModuleSource", func(args ...object.Value) object.Value {
+		return object.NewTypeError("AbstractModuleSource cannot be called directly")
+	})
+	absModSrc.SetFunctionLength(0)
+	absModProto := object.NewPlainObject()
+	absModProto.SetBuiltinProperty("constructor", absModSrc)
+	object.SetWellKnownSymbolAccessor(absModProto, object.GetGlobalSymbol("Symbol.toStringTag"),
+		object.NewBuiltinMethod("get Symbol.toStringTag", func(this object.Value, args ...object.Value) object.Value {
+			return object.UndefinedSingleton
+		}))
+	absModSrc.PropDescs = map[string]object.PropertyDescriptor{
+		"prototype": {
+			Value:        absModProto,
+			Writable:     false,
+			Enumerable:   false,
+			Configurable: false,
+		},
+	}
+	dollar.SetBuiltinProperty("AbstractModuleSource", absModSrc)
+
 	env.Declare("$262", dollar, false)
 	// 宿主约定的 print: test262 用例来自各宿主 (如 V8 d8), 少量用例会引用
 	// print 作为宿主调试函数 (如 built-ins/RegExp/.../coerce-global.js 里的

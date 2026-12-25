@@ -45,6 +45,7 @@ func (vm *VM) callClosureFromStack(closure *object.Closure, numArgs int) error {
 	}
 	frame := vm.acquireFrame(fn.Instructions, constants, fn.NumLocals)
 	frame.Closure = closure
+	frame.ArgCount = numArgs
 	frame.This = vm.resolveFrameThis(closure)
 	if closure.IsArrow {
 		frame.NewTarget = closure.NewTarget
@@ -117,8 +118,10 @@ func (vm *VM) callClosureFromStack(closure *object.Closure, numArgs int) error {
 		}
 	}
 
-	// arguments 对象: 同 callClosure（SkipArguments 时跳过）。
-	if !fn.SkipArguments && fn.ArgumentsSlot >= 0 && fn.ArgumentsSlot < len(frame.Locals) {
+	// arguments 对象: 同 callClosure（直接 eval 继承调用者对象 / SkipArguments 时跳过）。
+	if closure.DirectEvalArgs != nil && fn.ArgumentsSlot >= 0 && fn.ArgumentsSlot < len(frame.Locals) {
+		frame.Locals[fn.ArgumentsSlot] = closure.DirectEvalArgs
+	} else if !fn.SkipArguments && fn.ArgumentsSlot >= 0 && fn.ArgumentsSlot < len(frame.Locals) {
 		argsCopy := make([]object.Value, numArgs)
 		for i := 0; i < numArgs; i++ {
 			argsCopy[i] = argAt(i)

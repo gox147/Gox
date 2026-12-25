@@ -156,6 +156,10 @@ type Closure struct {
 	// 其余 (普通函数/方法/构造器) 恒为 nil —— 其 new.target 由调用形态决定
 	// (OP_NEW / super() 经 pendingNewTarget 写入), 见 vm.callClosure。
 	NewTarget      Value
+	// DirectEvalArgs 仅由直接 eval 的包装闭包设置: 调用者帧的 arguments 对象。
+	// callClosure / callClosureFast 装配帧时把它直接装入包装函数的 arguments
+	// 槽, 使 eval 源码词法继承调用者的 arguments (而非新造一个空 arguments)。
+	DirectEvalArgs Value
 	IsArrow        bool    // 是否为箭头函数
 	CapturedLocals []Value // 捕获的外层局部变量
 	CreatedAtFrame int     // 创建时的帧索引 (用于递归自引用检测)

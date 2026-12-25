@@ -346,7 +346,10 @@ func KeysymName(ks uint32) string {
 
 func internAtom(conn *xgb.Conn, name string) xproto.Atom {
 	gfx.PhaseRoundtrip()
-	r, err := xproto.InternAtom(conn, true, uint16(len(name)), name).Reply()
+	// onlyIfExists=false: 服务端未预置的原子 (WM_DELETE_WINDOW / _NET_* 等)
+	// 由 X server 现场分配。此前传 true 让 CI 上的新版 Xvfb 直接返回 0,
+	// 导致窗口管理器协议属性写入被静默跳过 (TestInternAtoms2MatchesIndividual 红)。
+	r, err := xproto.InternAtom(conn, false, uint16(len(name)), name).Reply()
 	if err != nil {
 		return 0
 	}
@@ -366,8 +369,8 @@ func internAtom(conn *xgb.Conn, name string) xproto.Atom {
 // 对应的属性/消息, 不会写坏协议)。
 func internAtoms2(conn *xgb.Conn, a, b string) (xproto.Atom, xproto.Atom) {
 	gfx.PhaseRoundtrip()
-	ca := xproto.InternAtom(conn, true, uint16(len(a)), a)
-	cb := xproto.InternAtom(conn, true, uint16(len(b)), b)
+	ca := xproto.InternAtom(conn, false, uint16(len(a)), a)
+	cb := xproto.InternAtom(conn, false, uint16(len(b)), b)
 	// 顺序调 Reply: 第一条触发 flush 并等回复, 第二条此时通常已到。
 	ra, errA := ca.Reply()
 	rb, errB := cb.Reply()

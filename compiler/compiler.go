@@ -54,6 +54,15 @@ type Compiler struct {
 	// argumentsSlotStack 保存嵌套函数的 arguments 槽位, 用于箭头函数继承外层。
 	argumentsSlotStack []int
 
+	// evalWrapper 标记本编译单元是 eval 的顶层包装函数: eval 源码按 Script
+	// goal 执行, 包装函数只是承载 this/严格性/完成值的宿主, 不应引入自己的
+	// arguments 绑定去遮蔽全局的 arguments (test262
+	// indirect-eval-contains-arguments 族)。嵌套的用户函数不受影响。
+	// 直接 eval 例外: evalInheritsArguments 为真时分配 arguments 槽, 由 VM
+	// 在帧装配时装入调用者帧的 arguments 对象 (词法继承)。
+	evalWrapper          bool
+	evalInheritsArguments bool
+
 	// paramTDZNames / paramTDZScope 表达「形参默认值求值时的 TDZ 集合」。
 	// 规范 9.2.12 FunctionDeclarationInstantiation: 非简单形参列表的形参绑定
 	// 逐个按序初始化; 求值第 i 个形参的默认值时, 第 i..n-1 个形参名仍处于

@@ -372,6 +372,11 @@ func (c *Compiler) collectVarBindingsStmt(stmt ast.Statement, out *[]varBinding,
 			}
 			return nil
 		}
+		// `var arguments` 与隐式 arguments 对象共用绑定: 不另分配槽, 更不能在
+		// 提升阶段发射 undefined 覆盖 arguments 对象 (见 sharedImplicitArgumentsBinding)。
+		if name == "arguments" && c.sharedImplicitArgumentsBinding() != nil {
+			return nil
+		}
 		sym := fn.Define(name, false)
 		sym.IsVarLike = true
 		sym.Declared = true
@@ -527,6 +532,13 @@ func (c *Compiler) declareFuncLayerVar(name string) (*Symbol, error) {
 			return nil, fmt.Errorf("SyntaxError: Identifier '%s' has already been declared", name)
 		}
 		return sym, nil
+	}
+	// `var arguments` 与隐式 arguments 对象共用槽 (不写进 scope.store,
+	// 以免同层的 `let arguments` 误报重复声明)。
+	if name == "arguments" {
+		if shared := c.sharedImplicitArgumentsBinding(); shared != nil {
+			return shared, nil
+		}
 	}
 	sym := fn.Define(name, false)
 	sym.IsVarLike = true
@@ -825,6 +837,50 @@ func (c *Compiler) withChainFor(sym *Symbol) []int {
 		chain = append(chain, c.withScopes[i].slot)
 	}
 	return chain
+}
+
+// sharedImplicitArgumentsBinding 返回当前函数层与隐式 arguments 对象共用的 var 绑定。
+//
+// 规范 10.2.11 FunctionDeclarationInstantiation: 非严格简单形参函数里,
+// arguments 对象创建在 VariableEnvironment; 函数体的 `var arguments` 不新建
+// 绑定, 也不在提升阶段把槽写成 undefined, 而是与 arguments 对象共用同一个
+// 可变绑定, 只有执行到 `var arguments = v` 时才覆盖它。例如:
+//
+//	function f(){ return typeof arguments; var arguments = 42; }
+//	f(1,2,3) === "object"   // return 在前, 赋值未执行
+//
+// 形参 `arguments` 会直接禁用 arguments 对象, `let arguments` 是独立的词法
+// 绑定 —— 两者都不属于这里, 仍走普通符号解析。
+func (c *Compiler) sharedImplicitArgumentsBinding() *Symbol {
+	if c.currentArgumentsSlot < 0 {
+		return nil
+	}
+	arg := c.scope.FuncLayer().implicitArguments
+	if arg == nil || arg.Slot != c.currentArgumentsSlot {
+		return nil
+	}
+	return &Symbol{
+		Name:      "arguments",
+		Slot:      arg.Slot,
+		Depth:     arg.Depth,
+		IsVarLike: true,
+		Declared:  true,
+	}
+}
+
+// explicitArgumentsInCurrentFunc 返回**当前函数层**内显式声明的 arguments 绑定
+// (形参 / var / let / 解构目标), 不跨越函数层。
+//
+// 规范 FunctionDeclarationInstantiation: 隐式 arguments 对象的优先级低于当前
+// 函数自身的显式 arguments 绑定, 但**高于外层函数的同名绑定**。例如
+// `function f(){ var arguments=undefined; (function(){ return arguments.length; })(); }`
+// 内层函数读到的应是自己的 arguments 对象 (length=0), 而不是外层 f 的 undefined。
+func (c *Compiler) explicitArgumentsInCurrentFunc() *Symbol {
+	sym := c.scope.Resolve("arguments")
+	if sym != nil && sym.Depth >= c.scope.FuncLayer().Depth() {
+		return sym
+	}
+	return nil
 }
 
 // buildWithRef 为一个自由标识符构造常量池引用 (含回退目标)。

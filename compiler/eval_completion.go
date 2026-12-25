@@ -24,6 +24,13 @@ import "github.com/14752222/Gox/bytecode"
 // 必须在 Compile 之前调用。
 func (c *Compiler) SetEvalCompletion(v bool) { c.evalCompletion = v }
 
+// SetEvalWrapper 标记本编译单元是 eval 的顶层包装函数 (见 Compiler.evalWrapper)。
+func (c *Compiler) SetEvalWrapper(v bool) { c.evalWrapper = v }
+
+// SetEvalInheritsArguments 标记直接 eval 的顶层包装函数应分配 arguments 槽,
+// 由 VM 装入调用者帧的 arguments 对象 (见 Compiler.evalInheritsArguments)。
+func (c *Compiler) SetEvalInheritsArguments(v bool) { c.evalInheritsArguments = v }
+
 // emitCompletionReset 发射「完成值槽 = undefined」(仅追踪开启时)。
 // 用于控制语句入口: 覆写外层先前语句留下的完成值 (规范: 控制语句若无值则
 // 整体完成值为 undefined, 不回退保留外层值)。

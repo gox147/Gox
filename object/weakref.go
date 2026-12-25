@@ -312,6 +312,11 @@ type GlobalBindingProvider interface {
 type GlobalObject struct {
 	Env   Environment
 	Proto Value // [[Prototype]]，装配期指向 %Object.prototype%
+	// funcSymStore 承载 globalThis 的 Symbol 键自有属性 (如
+	// globalThis[Symbol.unscopables] = ...)。此前 GlobalObject 未实现
+	// SymbolPropertyStore, 计算键赋值被 vm.setIndex 静默丢弃, 导致
+	// with (globalThis) 下的 @@unscopables 永远不生效。
+	funcSymStore
 }
 
 func (g *GlobalObject) Type() ObjectType { return GLOBAL_OBJ }
