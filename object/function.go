@@ -195,6 +195,30 @@ type Closure struct {
 	// NonExtensible 承载用户函数对象的 [[Extensible]] 槽位 (round71:
 	// Object.preventExtensions/seal/freeze 此前对闭包无效)。
 	NonExtensible bool
+	// privateMethodKeys 记录本函数对象 (class 构造器) 上以私有键定义的
+	// **静态私有方法/访问器** (不含静态私有字段)。静态私有字段与静态私有
+	// 方法都挂在构造器函数对象上且都不可枚举, 单靠描述符无法区分; 由
+	// OP_SET_METHOD_DYN 在定义时登记, 供 PrivateSet 只读判定查询。
+	privateMethodKeys map[string]bool
+}
+
+// MarkPrivateMethod 登记 pk 为静态私有方法键。
+func (c *Closure) MarkPrivateMethod(pk string) {
+	if c == nil || pk == "" {
+		return
+	}
+	if c.privateMethodKeys == nil {
+		c.privateMethodKeys = make(map[string]bool)
+	}
+	c.privateMethodKeys[pk] = true
+}
+
+// IsPrivateMethod 报告 pk 是否为登记的静态私有方法键。
+func (c *Closure) IsPrivateMethod(pk string) bool {
+	if c == nil || c.privateMethodKeys == nil {
+		return false
+	}
+	return c.privateMethodKeys[pk]
 }
 
 func (c *Closure) Type() ObjectType { return CLOSURE_OBJ }

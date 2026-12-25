@@ -2061,10 +2061,19 @@ runLoop:
 					o.DefineOwn(propName, object.PropertyDescriptor{
 						Value: val, Writable: true, Enumerable: false, Configurable: true,
 					})
+					if pk, isPrivate := privateHiddenKey(key); isPrivate {
+						o.MarkPrivateMethod(pk)
+					}
 				case bytecode.OP_SET_GETTER_DYN_NE:
 					o.DefineBuiltinAccessor(propName, val, nil)
+					if pk, isPrivate := privateHiddenKey(key); isPrivate {
+						o.MarkPrivateMethod(pk)
+					}
 				default:
 					o.DefineBuiltinAccessor(propName, nil, val)
+					if pk, isPrivate := privateHiddenKey(key); isPrivate {
+						o.MarkPrivateMethod(pk)
+					}
 				}
 			case *object.Closure:
 				if sym, isSym := key.(*object.Symbol); isSym {
@@ -2100,8 +2109,14 @@ runLoop:
 					o.DefineOwn(propName, object.PropertyDescriptor{
 						Value: val, Writable: true, Enumerable: false, Configurable: true,
 					})
+					if pk, isPrivate := privateHiddenKey(key); isPrivate {
+						o.MarkPrivateMethod(pk)
+					}
 				} else {
 					vm.defineClosureAccessor(obj, propName, val, op == bytecode.OP_SET_GETTER_DYN_NE)
+					if pk, isPrivate := privateHiddenKey(key); isPrivate {
+						o.MarkPrivateMethod(pk)
+					}
 				}
 			default:
 				vm.defineClosureAccessor(obj, toJSString(key), val, op == bytecode.OP_SET_GETTER_DYN_NE)
