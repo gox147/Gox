@@ -738,6 +738,10 @@ func (c *Compiler) emitLocalStore(sym *Symbol) {
 
 func (c *Compiler) emitIdentifierAssign(name string) {
 	sym := c.scope.Resolve(name)
+	// 类内部不可变名字绑定作解构赋值目标: 同 compileAssignmentCore 的 const 守卫。
+	if c.classBindingSlot >= 0 && name == c.classBindingName {
+		sym = &Symbol{Name: name, Slot: c.classBindingSlot, IsConst: true, Depth: c.scope.Depth()}
+	}
 	if c.withAffects(sym) {
 		// with 体内: 值在栈顶 [val] → 解析引用基 → [owner, val] → 写回。
 		ref := c.emitWithRef(c.buildWithRef(name, sym))
@@ -769,6 +773,12 @@ func (c *Compiler) compileIdentifier(node *ast.Identifier) error {
 	if c.withAffects(sym) {
 		// with 体内的自由标识符: 运行时先查 with 对象链 (规范 13.11.7)。
 		c.emitter.Emit(bytecode.OP_WITH_LOAD, c.emitWithRef(c.buildWithRef(node.Value, sym)))
+		return nil
+	}
+	// 类内部不可变名字绑定 (ClassDefinitionEvaluation 的 classBinding) 优先于
+	// 外层同名变量: 方法体 / 构造器 / 静态块 / extends 里的类名解析到这个只读槽。
+	if c.classBindingSlot >= 0 && node.Value == c.classBindingName {
+		c.emitter.Emit(bytecode.OP_LOAD, uint16(c.classBindingSlot))
 		return nil
 	}
 	// 当前函数层的显式 arguments 绑定优先于隐式 arguments 对象; 而隐式
@@ -1046,6 +1056,18 @@ func (c *Compiler) compileAssignmentCore(node *ast.AssignmentExpression, discard
 			c.explicitArgumentsInCurrentFunc() == nil
 		if implicitArguments {
 			sym = nil
+		}
+		// 类内部不可变名字绑定 (ClassDefinitionEvaluation 的 classBinding):
+		// 赋值必须抛 TypeError (immutable binding)。构造一个指向该类绑定槽
+		// 的 IsConst 临时符号, 走既有 OP_STORE_CONST_GUARD 路径 (emitLocalStore)。
+		// Depth 必须非 0, 否则会被下方的全局分支拦住 (那里不查 IsConst)。
+		if c.classBindingSlot >= 0 && left.Value == c.classBindingName {
+			sym = &Symbol{
+				Name:    left.Value,
+				Slot:    c.classBindingSlot,
+				IsConst: true,
+				Depth:   c.scope.Depth(),
+			}
 		}
 		if c.withAffects(sym) {
 			// with 体内自由标识符的赋值: 先创建引用 (规范 13.15.2: 引用

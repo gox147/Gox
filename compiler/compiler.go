@@ -81,12 +81,22 @@ type Compiler struct {
 	// 的 CompiledFunction 里, 不污染主指令流的 offset。
 	srcPositions map[int]ast.Pos
 
-	// currentPrivatePrefix 记录当前正在编译的 class 的私有名键前缀。
-	// 私有字段/方法落成普通属性, 但键是 "\x00<prefix>:<name>" 的混编码:
+	// currentPrivatePrefix 记录当前正在编译的 class 的私有名键前缀。	// 私有字段/方法落成普通属性, 但键是 "\x00<prefix>:<name>" 的混编码:
 	// - \x00 让外部常规访问 (obj.k / obj["#x"] / Object.keys) 全部摸不到;
 	// - prefix 每类唯一 (类名+序号), 子类/同名类互不串槽。
 	// 类体外的 #x 访问在此前缀为空时报编译错 (类外私有访问非法)。
 	currentPrivatePrefix string
+
+	// classBindingName / classBindingSlot 描述"类内部不可变名字绑定"
+	// (规范 ClassDefinitionEvaluation 的 classBinding): 类求值期间, 方法体 /
+	// 构造器 / 字段初始化器 / 静态块 / extends 表达式里出现的类名解析到这个
+	// 只读槽 (值 = 构造器), 而非外层同名变量。赋值给该名字在严格模式抛
+	// TypeError (IsConst)。空名/负槽 = 当前不在类体内。
+	//
+	// 类名绑定槽是类求值所在**外层帧**的隐藏局部槽, 方法体等内层函数通过
+	// 既有的 CapturePrefixLen 机制自动捕获。嵌套类各自压栈恢复 (defer)。
+	classBindingName string
+	classBindingSlot int
 
 	// privateEnvs 是编译期词法私有名环境栈 (由外到内)。每帧记录该 class
 	// 本次求值的私有键前缀槽位与声明的私有裸名集合; 私有名解析从内向外

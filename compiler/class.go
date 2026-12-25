@@ -159,6 +159,22 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 	c.strict = true
 	defer func() { c.strict = prevStrict }()
 
+	// 类内部不可变名字绑定 (规范 ClassDefinitionEvaluation 的 classBinding):
+	// 类求值期间 (含 extends 表达式 / 方法体 / 构造器 / 字段初始化器 / 静态块)
+	// 的类名解析到这个外层帧隐藏槽 (值 = 构造器), 而非外层同名变量。槽在
+	// heritage 求值前就位但值为 nil (TDZ): `class x extends x {}` 里读 x 抛
+	// ReferenceError (name-binding/in-extends-expression-assigned); 待构造器
+	// 造好后再写入类值 (下方 OP_DUP + OP_STORE), 之后方法体读到类自身
+	// (scope-name-lex-close 族)。
+	classBindSlot := -1
+	prevClassBindName, prevClassBindSlot := c.classBindingName, c.classBindingSlot
+	if className != "" && className != "<anonymous>" {
+		classBindSlot = c.allocHiddenSlot()
+		c.classBindingName = className
+		c.classBindingSlot = classBindSlot
+	}
+	defer func() { c.classBindingName, c.classBindingSlot = prevClassBindName, prevClassBindSlot }()
+
 	// 父类名 (super 引用目标)。Identifier 形式直接用其名; 任意表达式形式
 	// (如 `extends Temporal.Duration` / `extends mixin(Base)`) 先把表达式
 	// 求值到一个**合成局部变量**, 再把该变量名当作 superName —— 这样后续
@@ -166,7 +182,7 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 	// emitSuperLoad(名字) 机制, 无需为每种语境另设表达式求值路径。
 	superName := ""
 	if superClass != nil {
-		if ident, ok := superClass.(*ast.Identifier); ok {
+		if ident, ok := superClass.(*ast.Identifier); ok && ident.Value != className {
 			superName = ident.Value
 		} else {
 			c.superClassSeq++
@@ -294,6 +310,12 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 	c.currentSuperClass = prevSuper
 	ctorIdx := c.constants.AddConstant(ctorMeta)
 	c.emitter.Emit(bytecode.OP_FUNCTION, ctorIdx) // [ctor]
+	// 类内部名字绑定 = 构造器: 先于方法/静态成员编译落槽, 供其体内的类名
+	// 解析 (OP_LOAD 该槽) 读到类自身。
+	if classBindSlot >= 0 {
+		c.emitter.EmitNoOperand(bytecode.OP_DUP)
+		c.emitter.Emit(bytecode.OP_STORE, uint16(classBindSlot))
+	}
 
 	// 创建 prototype 对象
 	c.emitter.EmitNoOperand(bytecode.OP_NEW_OBJECT) // [ctor, proto]
