@@ -372,21 +372,34 @@ func (vm *VM) proxyDeleteSymbol(proxy *object.Proxy, sym *object.Symbol) (bool, 
 	return object.IsTruthyValue(res), nil
 }
 
-// proxyForwardSet 无 set trap 时对 target 转发 [[Set]]。
+// proxyForwardSet 无 set trap 时对 target 转发 [[Set]], 并返回规范
+// [[Set]] 的布尔结果 (false 时严格模式赋值须抛 TypeError)。
 // receiver != target 时按 OrdinarySetWithOwnDescriptor (9.1.8.1): 先读
 // target 自有描述符定分派语义, 再经 receiver 的 [[GetOwnProperty]] /
 // [[DefineOwnProperty]] 落地 —— receiver 是 proxy 时即触发其 gOPD /
 // defineProperty trap (trap-is-missing-receiver-multiple-calls 族)。
-func (vm *VM) proxyForwardSet(target object.Value, key string, val, receiver object.Value) error {
+func (vm *VM) proxyForwardSet(target object.Value, key string, val, receiver object.Value) (bool, error) {
 	if tp, ok := target.(*object.Proxy); ok {
-		return vm.proxySet(tp, key, val, receiver)
+		return vm.proxySetResult(tp, key, val, receiver)
 	}
 	if strictEquals(receiver, target) {
-		target.SetProperty(key, val)
-		if err := vm.checkCallbackErr(); err != nil {
-			return err
+		// receiver === target 时按 target 自身 [[Set]] 语义执行: 不可写数据
+		// 属性 / 无 setter 的访问器必须返回 false。此前一律调 void SetProperty
+		// 吞掉结果, 严格模式赋值漏抛 TypeError (set/trap-is-missing-target-is-proxy
+		// 族的 `"use strict"; plainObjectProxy.foo = 2` 即由此失败)。
+		var okSet bool
+		if sr, has := target.(interface {
+			SetPropertyResult(string, object.Value) bool
+		}); has {
+			okSet = sr.SetPropertyResult(key, val)
+		} else {
+			target.SetProperty(key, val)
+			okSet = true
 		}
-		return nil
+		if err := vm.checkCallbackErr(); err != nil {
+			return false, err
+		}
+		return okSet, nil
 	}
 	// OrdinarySetWithOwnDescriptor (10.1.9.1): 先在 target 及其原型链上找
 	// 第一个自有描述符 ([GetOwnProperty])。此前只看 target 自身, 导致
@@ -402,10 +415,10 @@ func (vm *VM) proxyForwardSet(target object.Value, key string, val, receiver obj
 		if ta, isTA := cur.(*object.TypedArray); isTA {
 			if f, canon := object.CanonicalNumericIndexString(key); canon {
 				if ta.Buffer != nil && ta.Buffer.Immutable {
-					return nil
+					return false, nil
 				}
 				if !ta.IsValidIntegerIndex(f) {
-					return nil
+					return true, nil
 				}
 			}
 		}
@@ -425,7 +438,7 @@ func (vm *VM) proxyForwardSet(target object.Value, key string, val, receiver obj
 		// 原型链上一环是 Proxy: 规范 OrdinarySetWithOwnDescriptor 取父对象后
 		// 递归 parent.[[Set]](P, V, Receiver)。
 		if np, isProxy := next.(*object.Proxy); isProxy {
-			return vm.proxySet(np, key, val, receiver)
+			return vm.proxySetResult(np, key, val, receiver)
 		}
 		cur = next
 	}
@@ -434,13 +447,14 @@ func (vm *VM) proxyForwardSet(target object.Value, key string, val, receiver obj
 			if acc.Setter != nil && object.IsCallable(acc.Setter) {
 				object.CallFunction(acc.Setter, receiver, val)
 				if err := vm.checkCallbackErr(); err != nil {
-					return err
+					return false, err
 				}
+				return true, nil
 			}
-			return nil
+			return false, nil
 		}
 		if !ownDesc.Writable {
-			return nil // 静默失败 (非严格语义)
+			return false, nil // 静默失败 (非严格语义); 严格模式由调用方抛 TypeError
 		}
 	}
 	// 2. receiver 自有描述符检查 (CreateDataProperty 前置条件)。
@@ -451,32 +465,42 @@ func (vm *VM) proxyForwardSet(target object.Value, key string, val, receiver obj
 	if rp, isProxyRecv := receiver.(*object.Proxy); isProxyRecv {
 		recDesc, recFound, derr := vm.proxyReceiverOwnDesc(rp, key)
 		if derr != nil {
-			return derr
+			return false, derr
 		}
 		if recFound {
 			if _, isAcc := recDesc.Value.(*object.Accessor); isAcc {
-				return nil
+				return false, nil
 			}
 			if !recDesc.Writable {
-				return nil
+				return false, nil
 			}
+			// 规范 10.1.9.1 step 2.e.iv: Receiver.[[DefineOwnProperty]](P,
+			// { [[Value]]: V }) —— 只更新值, 保留已有描述符标志。
+			if err := vm.proxyReceiverDefineValue(rp, key, val); err != nil {
+				return false, err
+			}
+			return true, nil
 		}
-		return vm.proxyReceiverDefine(rp, key, object.DataProperty(val))
+		// step 2.e.ii: CreateDataProperty(Receiver, P, V) 用全 true 描述符。
+		if err := vm.proxyReceiverDefine(rp, key, object.DataProperty(val)); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	if rs, ok := receiver.(object.OwnPropertyStore); ok {
 		recDesc, recFound := rs.OwnDescriptor(key)
 		if recFound {
 			if _, isAcc := recDesc.Value.(*object.Accessor); isAcc {
-				return nil
+				return false, nil
 			}
 			if !recDesc.Writable {
-				return nil
+				return false, nil
 			}
 		}
 		// 3. CreateDataProperty(receiver, key, val)
 		rs.DefineOwn(key, object.DataProperty(val))
 	}
-	return nil
+	return true, nil
 }
 
 // proxyReceiverOwnDesc 经 receiver proxy 的 getOwnPropertyDescriptor trap
@@ -504,24 +528,53 @@ func (vm *VM) proxyReceiverOwnDesc(rp *object.Proxy, key string) (object.Propert
 }
 
 // proxyReceiverDefine 经 receiver proxy 的 defineProperty trap 落地
-// [[DefineOwnProperty]] (嵌套 proxy 沿 target 链递归)。
+// [[DefineOwnProperty]] (嵌套 proxy 沿 target 链递归), 用于
+// CreateDataProperty(Receiver, P, V) —— desc 携带完整属性标志。
 func (vm *VM) proxyReceiverDefine(rp *object.Proxy, key string, desc object.PropertyDescriptor) error {
+	return vm.proxyReceiverDefineDesc(rp, key, desc, false)
+}
+
+// proxyReceiverDefineValue 实现 OrdinarySetWithOwnDescriptor step 2.e.iv:
+// 只传 PropertyDescriptor { [[Value]]: V }, 不覆盖已有属性的
+// writable/enumerable/configurable 标志 (否则函数 prototype 的
+// configurable:false 会被冲成 true)。
+func (vm *VM) proxyReceiverDefineValue(rp *object.Proxy, key string, val object.Value) error {
+	return vm.proxyReceiverDefineDesc(rp, key, object.PropertyDescriptor{Value: val}, true)
+}
+
+func (vm *VM) proxyReceiverDefineDesc(rp *object.Proxy, key string, desc object.PropertyDescriptor, partial bool) error {
 	descObj := object.NewObject()
 	if desc.Value != nil {
 		descObj.SetProperty("value", desc.Value)
 	}
-	descObj.SetProperty("writable", object.NewBoolean(desc.Writable))
-	descObj.SetProperty("enumerable", object.NewBoolean(desc.Enumerable))
-	descObj.SetProperty("configurable", object.NewBoolean(desc.Configurable))
+	if !partial {
+		descObj.SetProperty("writable", object.NewBoolean(desc.Writable))
+		descObj.SetProperty("enumerable", object.NewBoolean(desc.Enumerable))
+		descObj.SetProperty("configurable", object.NewBoolean(desc.Configurable))
+	}
 	_, handled, err := vm.proxyTrap(rp, "defineProperty", []object.Value{rp.Target, object.NewString(key), descObj})
 	if err != nil {
 		return err
 	}
 	if !handled {
 		if tp, ok := rp.Target.(*object.Proxy); ok {
-			return vm.proxyReceiverDefine(tp, key, desc)
+			return vm.proxyReceiverDefineDesc(tp, key, desc, partial)
 		}
 		if store, ok := rp.Target.(object.OwnPropertyStore); ok {
+			if partial {
+				if d, found := store.OwnDescriptor(key); found && !d.Deleted {
+					// 仅更新 [[Value]], 保留原有全部属性标志。
+					if sr, has := rp.Target.(interface {
+						SetPropertyResult(string, object.Value) bool
+					}); has {
+						sr.SetPropertyResult(key, desc.Value)
+					} else {
+						d.Value = desc.Value
+						store.DefineOwn(key, d)
+					}
+					return nil
+				}
+			}
 			store.DefineOwn(key, desc)
 		}
 	}
@@ -567,11 +620,8 @@ func (vm *VM) proxySetResult(proxy *object.Proxy, key string, val, receiver obje
 		return false, err
 	}
 	if !handled {
-		// 无 trap: 转发到目标
-		if err := vm.proxyForwardSet(proxy.Target, key, val, receiver); err != nil {
-			return false, err
-		}
-		return true, nil
+		// 无 trap: 转发到目标, 保留 [[Set]] 成功/失败结果
+		return vm.proxyForwardSet(proxy.Target, key, val, receiver)
 	}
 	// 有 trap: falsy → 静默失败; true 后须做 [[Set]] 不变量校验
 	// (10.5.6 step 20-23):
@@ -593,12 +643,19 @@ func (vm *VM) proxySetResult(proxy *object.Proxy, key string, val, receiver obje
 }
 
 // proxyForwardHas 无 has trap 时对 target 转发 [[HasProperty]]。
+// 不能直接用 target.GetProperty: 数组越界/洞在 [[Get]] 语义下返回
+// (undefined, true), 而 [[HasProperty]] 必须返回 false
+// (has/trap-is-undefined-target-is-proxy 族的 `2 in Proxy([1,2], {})`)。
+// 复用 inOperator 的普通对象 [[HasProperty]] 语义 (含原型链 Proxy 分发)。
 func (vm *VM) proxyForwardHas(target object.Value, key string) (bool, error) {
 	if tp, ok := target.(*object.Proxy); ok {
 		return vm.proxyHas(tp, key)
 	}
-	_, found := target.GetProperty(key)
-	return found, nil
+	res := vm.inOperator(target, object.NewString(key))
+	if errObj, isErr := res.(*object.Error); isErr {
+		return false, &ThrowError{Value: errObj}
+	}
+	return object.IsTruthyValue(res), nil
 }
 
 // proxyHas 处理对代理的属性存在性检查 (in 操作符)。
@@ -641,6 +698,13 @@ func (vm *VM) proxyForwardDelete(target object.Value, key string) (bool, error) 
 	}
 	if arr, ok := target.(*object.Array); ok {
 		return arr.DeleteOwn(key), nil
+	}
+	// 函数类 (length/name/prototype)、GlobalObject、TypedArray 等通过
+	// PropDeleter 落自有属性删除 (见 OP_DELETE 同款分支)。此前只认
+	// *Object / *Array, 导致 `delete Proxy(function(){}, {}) 的 length`
+	// 返回 true 却未真正删除 (deleteProperty/trap-is-missing-target-is-proxy)。
+	if ds, ok := target.(object.PropDeleter); ok {
+		return ds.DeleteOwn(key), nil
 	}
 	return true, nil
 }

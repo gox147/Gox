@@ -1768,11 +1768,19 @@ runLoop:
 				}
 				continue
 			}
-			// Proxy: 转发到 set trap
+			// Proxy: 转发到 set trap (无 trap 时按 [[Set]] 转发链报告成败)
 			if proxy, ok := obj.(*object.Proxy); ok {
-				if err := vm.proxySet(proxy, propName, val, obj); err != nil {
+				okSet, err := vm.proxySetResult(proxy, propName, val, obj)
+				if err != nil {
 					if terr := vm.rethrowBridgeError(err); terr != nil {
 						return terr
+					}
+					continue
+				}
+				if !okSet && vm.currentFrameIsStrict() {
+					if err := vm.throwNamedError("TypeError",
+						"Cannot assign to read only property '%s' of object", propName); err != nil {
+						return err
 					}
 					continue
 				}
@@ -2460,9 +2468,19 @@ runLoop:
 					vm.stack.Push(val)
 					continue
 				}
-				if err := vm.proxySet(proxy, toJSString(index), val, obj); err != nil {
+				okSet, err := vm.proxySetResult(proxy, toJSString(index), val, obj)
+				if err != nil {
 					if terr := vm.rethrowBridgeError(err); terr != nil {
 						return terr
+					}
+					continue
+				}
+				// 无 set trap 时 [[Set]] 转发链可能返回 false (不可写数据属性 /
+				// 无 setter 访问器), 严格模式赋值须抛 TypeError。
+				if !okSet && vm.currentFrameIsStrict() {
+					if err := vm.throwNamedError("TypeError",
+						"Cannot assign to read only property '%s' of object", safeKeyForError(index)); err != nil {
+						return err
 					}
 					continue
 				}

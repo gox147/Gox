@@ -1457,6 +1457,21 @@ func setupArrayProto() *object.Object {
 		}
 	}
 
+	// 规范 22.1.3.32 Array.prototype [ @@unscopables ]:
+	// 初始值是原型为 null 的对象，逐项 CreateDataProperty(list, name, true)
+	// (writable/enumerable/configurable 全 true)。属性本身为
+	// { writable: false, enumerable: false, configurable: true }。
+	// 注意 "with" 不在列表内 (change-array-by-copy 用例显式校验)。
+	unscopables := object.NewObjectWithProto(object.NullSingleton)
+	for _, name := range []string{
+		"at", "copyWithin", "entries", "fill", "find", "findIndex",
+		"findLast", "findLastIndex", "flat", "flatMap", "includes",
+		"keys", "toReversed", "toSorted", "toSpliced", "values",
+	} {
+		unscopables.Properties[name] = object.DataProperty(object.TrueSingleton)
+	}
+	p.SetBuiltinSymbolProperty(object.GetGlobalSymbol("Symbol.unscopables"), unscopables)
+
 	return p
 }
 
