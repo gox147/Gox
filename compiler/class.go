@@ -208,6 +208,27 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 		}
 	}
 
+	// 私有名前缀: 类名 + 全局序号保证唯一 (同名类/嵌套类互不串槽)。
+	// 序号只用于键混编, 不影响任何可观察行为。整块前移——计算属性名里的
+	// 私有名 (`[self.#f] = 1`) 在类定义期求值, 需要此时 privateEnvs 已就位。
+	c.privateClassSeq++
+
+	prevPrefix := c.currentPrivatePrefix
+	c.currentPrivatePrefix = fmt.Sprintf("%s\x01%d", className, c.privateClassSeq)
+
+	// 每次 class 求值生成专属私有键前缀 (运行期唯一 brand), 并存进隐藏局部
+	// 槽; 本类声明的私有名解析到该槽。嵌套类私有名解析沿 privateEnvs 栈
+	// 向外查找声明帧。
+	privNames := collectPrivateNames(methods, statics, fields)
+	prevEnvLen := len(c.privateEnvs)
+	if len(privNames) > 0 {
+		privSlot := c.allocHiddenSlot()
+		c.emitter.EmitNoOperand(bytecode.OP_NEW_PRIVATE_BASE)
+		c.emitter.Emit(bytecode.OP_STORE, uint16(privSlot))
+		c.privateEnvs = append(c.privateEnvs, privateEnvFrame{slot: privSlot, names: privNames})
+	}
+	defer func() { c.privateEnvs = c.privateEnvs[:prevEnvLen] }()
+
 	// 实例字段计算键预求值 (r85): 规范 ClassDefinitionEvaluation 按
 	// ClassElementList 逐个执行 ClassElementEvaluation, FieldDefinition 的
 	// ClassElementName (ComputedPropertyName) 在**类定义时**求值并
@@ -266,22 +287,7 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 
 	// 私有名前缀: 类名 + 全局序号保证唯一 (同名类/嵌套类互不串槽)。
 	// 序号只用于键混编, 不影响任何可观察行为。
-	c.privateClassSeq++
-	prevPrefix := c.currentPrivatePrefix
-	c.currentPrivatePrefix = fmt.Sprintf("%s\x01%d", className, c.privateClassSeq)
-
-	// 每次 class 求值生成专属私有键前缀 (运行期唯一 brand), 并存进隐藏局部
-	// 槽; 本类声明的私有名解析到该槽。嵌套类私有名解析沿 privateEnvs 栈
-	// 向外查找声明帧。
-	privNames := collectPrivateNames(methods, statics, fields)
-	prevEnvLen := len(c.privateEnvs)
-	if len(privNames) > 0 {
-		privSlot := c.allocHiddenSlot()
-		c.emitter.EmitNoOperand(bytecode.OP_NEW_PRIVATE_BASE)
-		c.emitter.Emit(bytecode.OP_STORE, uint16(privSlot))
-		c.privateEnvs = append(c.privateEnvs, privateEnvFrame{slot: privSlot, names: privNames})
-	}
-	defer func() { c.privateEnvs = c.privateEnvs[:prevEnvLen] }()
+	// (c.privateClassSeq++ 已随前缀块前移到计算键预求值之前)
 
 	// 实例语境 home (roiE5Z): constructor / 实例方法 / 字段初始化器的
 	// [[HomeObject]] = <className>.prototype。匿名类表达式没有可加载的
