@@ -2133,9 +2133,18 @@ func typedArrayElemLess(a, b Value) bool {
 	}
 	if aBig || bBig {
 		// 混合不出现于同一 TypedArray, 但回调可改变元素类型; 退化到浮点。
-		return toNumberValue(a) < toNumberValue(b)
+		return typedArrayFloatLess(toNumberValue(a), toNumberValue(b))
 	}
-	return toNumberValue(a) < toNumberValue(b)
+	return typedArrayFloatLess(toNumberValue(a), toNumberValue(b))
+}
+
+// typedArrayFloatLess 实现规范 TypedArray 数值排序比较: NaN 已在调用方处理,
+// 浮点按数学值比较且 -0 严格小于 +0 (Go 的 < 把 ±0 视为相等)。
+func typedArrayFloatLess(a, b float64) bool {
+	if a == 0 && b == 0 {
+		return math.Signbit(a) && !math.Signbit(b)
+	}
+	return a < b
 }
 
 // joinWith 以 sep 连接前 n 个元素 (join/toString 共用)。

@@ -419,16 +419,25 @@ func (vm *VM) addValues(a, b object.Value) (object.Value, error) {
 		}
 		b = p
 	}
-	// 字符串拼接
+	// 字符串拼接: 规范 13.15.3 要求 ToString(另一操作数) 抛错时传播
+	// (特别是 Symbol 不能隐式转字符串)。用 ToStringErr 保留抛出原值。
 	if aStr, ok := a.(*object.String); ok {
-		s, err := concatStrings(aStr.Value, toJSString(b))
+		bs, thrown := object.ToStringErr(b)
+		if thrown != nil {
+			return nil, &ThrowError{Value: thrown}
+		}
+		s, err := concatStrings(aStr.Value, bs)
 		if err != nil {
 			return nil, err
 		}
 		return object.NewString(s), nil
 	}
 	if bStr, ok := b.(*object.String); ok {
-		s, err := concatStrings(toJSString(a), bStr.Value)
+		as, thrown := object.ToStringErr(a)
+		if thrown != nil {
+			return nil, &ThrowError{Value: thrown}
+		}
+		s, err := concatStrings(as, bStr.Value)
 		if err != nil {
 			return nil, err
 		}

@@ -670,6 +670,11 @@ func TimeClip(ms float64) float64 {
 		return math.NaN()
 	}
 	// 规范 TimeClip 第 3 步: ToIntegerOrInfinity —— 小数毫秒向零截断
-	// (new Date(6.54321).valueOf() === 6, S9.4_A3_T1 族)。
-	return math.Trunc(ms)
+	// (new Date(6.54321).valueOf() === 6, S9.4_A3_T1 族);
+	// ToIntegerOrInfinity 将 -0 归一化为 +0, 而 Go math.Trunc(-0) = -0。
+	t := math.Trunc(ms)
+	if t == 0 {
+		return 0
+	}
+	return t
 }

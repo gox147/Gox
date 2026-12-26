@@ -462,6 +462,15 @@ func setupWeakSetProto() *object.Object {
 	return p
 }
 
+// canonicalizeKeyedCollectionKey 实现规范 CanonicalizeKeyedCollectionKey:
+// -0𝔽 → +0𝔽, 其余键原样返回。
+func canonicalizeKeyedCollectionKey(v object.Value) object.Value {
+	if n, ok := v.(*object.Number); ok && n.Value == 0 && math.Signbit(n.Value) {
+		return object.NewNumber(0)
+	}
+	return v
+}
+
 func setupMapProto() *object.Object {
 	p := object.NewObject()
 
@@ -611,6 +620,9 @@ func setupMapProto() *object.Object {
 		if !object.IsCallable(cb) {
 			return object.NewTypeError("%s is not a function", object.TypeOf(cb))
 		}
+		// 规范 step 4: CanonicalizeKeyedCollectionKey —— -0𝔽 归一为 +0𝔽,
+		// 回调收到的也必须是规范化后的键。
+		key = canonicalizeKeyedCollectionKey(key)
 		if v, found := m.Get(key); found {
 			return v
 		}
@@ -959,7 +971,7 @@ func setupSetCombinators(p *object.Object) {
 				break
 			}
 			if s.Has(normZero(k)) {
-				out.Add(k)
+				out.Add(normZero(k))
 			}
 		}
 		return out

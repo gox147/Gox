@@ -64,6 +64,13 @@ func toString(v Value, depth int, propagateErr bool) (string, Value) {
 			}
 		}
 		return "[object Object]", nil
+	case *Symbol:
+		// 规范 ToString(Symbol): 必须抛 TypeError (禁止隐式转字符串)。
+		// propagateErr=false 时保留 Inspect 形态, 供日志/调试与符号键兼容路径。
+		if propagateErr {
+			return "", NewErrorWithName("TypeError", "Cannot convert a Symbol value to a string")
+		}
+		return t.Inspect(), nil
 	case *BigInt:
 		// BigInt 的语言层字符串转换不带 "n" 后缀 (区别于 Inspect)。
 		return t.Value.String(), nil

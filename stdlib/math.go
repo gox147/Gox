@@ -45,7 +45,14 @@ func setupMath() *object.Object {
 
 	m.SetBuiltinProperty("round", object.NewBuiltin("round", func(args ...object.Value) object.Value {
 		v := numArg(args, 0)
-		// JavaScript Math.round: 向上取整 (0.5 → 1, -0.5 → 0, -1.5 → -1)
+		// JavaScript Math.round: 向上取整 (0.5 → 1, -0.5 → -0, -1.5 → -1)
+		// 规范: x 为 -0 或 -0.5 ≤ x < 0 时返回 -0 (Go math.Floor(v+0.5) 会得 +0)。
+		if v == 0 {
+			return object.NewNumber(v)
+		}
+		if v >= -0.5 && v < 0 {
+			return object.NewNumber(math.Copysign(0, -1))
+		}
 		return object.NewNumber(math.Floor(v + 0.5))
 	}))
 
@@ -91,7 +98,8 @@ func setupMath() *object.Object {
 			if math.IsNaN(v) {
 				return object.NewNumber(math.NaN())
 			}
-			if v > result {
+			// 规范 Math.max: +0 视为大于 -0 (Go 浮点比较把 ±0 视为相等)。
+			if v > result || (v == 0 && result == 0 && !math.Signbit(v)) {
 				result = v
 			}
 		}
@@ -108,7 +116,8 @@ func setupMath() *object.Object {
 			if math.IsNaN(v) {
 				return object.NewNumber(math.NaN())
 			}
-			if v < result {
+			// 规范 Math.min: -0 视为小于 +0。
+			if v < result || (v == 0 && result == 0 && math.Signbit(v)) {
 				result = v
 			}
 		}
@@ -129,6 +138,7 @@ func setupMath() *object.Object {
 		}
 		var sum float64
 		count := 0
+		allNegZero := true
 		hasPosInf, hasNegInf, hasNaN := false, false, false
 		for {
 			v, done := next()
@@ -149,6 +159,9 @@ func setupMath() *object.Object {
 			if math.IsInf(f, -1) {
 				hasNegInf = true
 			}
+			if !(f == 0 && math.Signbit(f)) {
+				allNegZero = false
+			}
 			sum += f
 			count++
 		}
@@ -161,7 +174,8 @@ func setupMath() *object.Object {
 		if hasNegInf {
 			return object.NewNumber(math.Inf(-1))
 		}
-		if count == 0 {
+		// 规范: 空列表或全为 -0 时结果是 -0 (Go +0 + -0 = +0)。
+		if count == 0 || allNegZero {
 			return object.NewNumber(math.Copysign(0, -1))
 		}
 		return object.NewNumber(sum)

@@ -67,16 +67,9 @@ func (vm *VM) binaryArithmetic(op bytecode.Opcode, a, b object.Value) (object.Va
 			case bytecode.OP_MUL:
 				return object.NewNumber(av * bv), nil
 			case bytecode.OP_DIV:
-				if bv == 0 {
-					switch {
-					case av == 0:
-						return object.NewNumber(math.NaN()), nil
-					case av > 0:
-						return object.NewNumber(math.Inf(1)), nil
-					default:
-						return object.NewNumber(math.Inf(-1)), nil
-					}
-				}
+				// Go 的 float64 除法本身严格遵循 IEEE 754 (含 ±0 符号位、
+				// ±Infinity 与 NaN 传播); 手写 bv==0 分支会丢掉 -0 的符号位,
+				// 并把 NaN 误判成 -Infinity, 直接交给 / 即可。
 				return object.NewNumber(av / bv), nil
 			case bytecode.OP_MOD:
 				if bv == 0 {
@@ -84,6 +77,11 @@ func (vm *VM) binaryArithmetic(op bytecode.Opcode, a, b object.Value) (object.Va
 				}
 				return object.NewNumber(math.Mod(av, bv)), nil
 			case bytecode.OP_POW:
+				// 规范 6.1.6.1.3 Number::exponentiate: |base| == 1 且指数
+				// 为 ±∞ 时结果为 NaN (Go math.Pow 按 IEEE 754 返回 1)。
+				if math.Abs(av) == 1 && math.IsInf(bv, 0) {
+					return object.NewNumber(math.NaN()), nil
+				}
 				return object.NewNumber(math.Pow(av, bv)), nil
 			case bytecode.OP_BIT_AND:
 				return object.NewNumber(float64(toInt32JS(av) & toInt32JS(bv))), nil
@@ -101,24 +99,21 @@ func (vm *VM) binaryArithmetic(op bytecode.Opcode, a, b object.Value) (object.Va
 			return object.UndefinedSingleton, nil
 		}
 	}
-	// 规范 13.4/13.8: ToPrimitive(number) 后 ToNumeric。
-	if !object.IsPrimitiveValue(a) {
-		p, err := vm.toPrimitiveE(a, "number")
-		if err != nil {
-			return nil, err
-		}
-		a = p
+	// 规范 13.4/12.6.3: 先求值 lval/rval, 再按 lhs→rhs 顺序各自
+	// ToPrimitive(number) → ToNumeric。此前把两侧 ToPrimitive 批量做在
+	// ToNumeric 之前, 导致 lhs 返回 Symbol 时 rhs 的 valueOf 被错误求值
+	// (order-of-evaluation 族)。
+	na, err := vm.toNumericOperand(a)
+	if err != nil {
+		return nil, err
 	}
-	if !object.IsPrimitiveValue(b) {
-		p, err := vm.toPrimitiveE(b, "number")
-		if err != nil {
-			return nil, err
-		}
-		b = p
+	nb, err := vm.toNumericOperand(b)
+	if err != nil {
+		return nil, err
 	}
 
-	aBig, aIsBig := a.(*object.BigInt)
-	bBig, bIsBig := b.(*object.BigInt)
+	aBig, aIsBig := na.(*object.BigInt)
+	bBig, bIsBig := nb.(*object.BigInt)
 
 	switch {
 	case aIsBig && bIsBig:
@@ -127,30 +122,15 @@ func (vm *VM) binaryArithmetic(op bytecode.Opcode, a, b object.Value) (object.Va
 		return nil, errMixBigInt
 	}
 
-	bn, err := vm.toNumberChecked(b)
-	if err != nil {
-		return nil, err
-	}
-	an, err := vm.toNumberChecked(a)
-	if err != nil {
-		return nil, err
-	}
+	an := na.(*object.Number).Value
+	bn := nb.(*object.Number).Value
 	switch op {
 	case bytecode.OP_SUB:
 		return object.NewNumber(an - bn), nil
 	case bytecode.OP_MUL:
 		return object.NewNumber(an * bn), nil
 	case bytecode.OP_DIV:
-		if bn == 0 {
-			switch {
-			case an == 0:
-				return object.NewNumber(math.NaN()), nil
-			case an > 0:
-				return object.NewNumber(math.Inf(1)), nil
-			default:
-				return object.NewNumber(math.Inf(-1)), nil
-			}
-		}
+		// 同快路径: IEEE 754 除零/NaN/带符号零语义由 float64 / 精确实现。
 		return object.NewNumber(an / bn), nil
 	case bytecode.OP_MOD:
 		if bn == 0 {
@@ -158,6 +138,9 @@ func (vm *VM) binaryArithmetic(op bytecode.Opcode, a, b object.Value) (object.Va
 		}
 		return object.NewNumber(math.Mod(an, bn)), nil
 	case bytecode.OP_POW:
+		if math.Abs(an) == 1 && math.IsInf(bn, 0) {
+			return object.NewNumber(math.NaN()), nil
+		}
 		return object.NewNumber(math.Pow(an, bn)), nil
 	case bytecode.OP_BIT_AND:
 		return object.NewNumber(float64(toInt32JS(an) & toInt32JS(bn))), nil
@@ -176,6 +159,27 @@ func (vm *VM) binaryArithmetic(op bytecode.Opcode, a, b object.Value) (object.Va
 		return object.NewNumber(float64(toUint32JS(an) >> (toUint32JS(bn) & 31))), nil
 	}
 	return object.UndefinedSingleton, nil
+}
+
+// toNumericOperand 实现单个操作数的 ToPrimitive(number) → ToNumeric:
+// 返回 *object.Number 或 *object.BigInt, 供 binaryArithmetic 按 lhs→rhs
+// 交错求值 (规范 12.6.3 / 13.4 要求 ToNumeric(lhs) 先于 rhs 的 ToPrimitive)。
+func (vm *VM) toNumericOperand(v object.Value) (object.Value, error) {
+	if !object.IsPrimitiveValue(v) {
+		p, err := vm.toPrimitiveE(v, "number")
+		if err != nil {
+			return nil, err
+		}
+		v = p
+	}
+	if _, isBig := v.(*object.BigInt); isBig {
+		return v, nil
+	}
+	n, err := vm.toNumberChecked(v)
+	if err != nil {
+		return nil, err
+	}
+	return object.NewNumber(n), nil
 }
 
 // toUint32JS 实现 ECMAScript ToUint32: 截断小数后对 2^32 取模。
