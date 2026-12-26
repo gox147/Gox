@@ -290,12 +290,43 @@ func (r *RegExp) SetPropertyResult(name string, val Value) bool {
 		r.DefineOwn(name, PropertyDescriptor{Value: val, Writable: true, Enumerable: false, Configurable: false})
 		return true
 	}
+	// RegExp.prototype 的 getter-only 访问器 (source/global/ignoreCase/
+	// multiline/dotAll/sticky/unicode/unicodeSets/hasIndices/flags):
+	// 实例无自有描述符时, OrdinarySet 沿原型链查到无 setter 的访问器必须
+	// 返回 false, 不能新建可写自有数据属性把原型 getter 覆盖掉
+	// (S15.10.7.2/3/4_A10 族)。若派生类原型另装了 setter, 则按 setter 调用。
+	if isRegExpProtoAccessorKey(name) {
+		var protoStart Value = r.ProtoOverride
+		if protoStart == nil {
+			protoStart = GetRegExpProto()
+		}
+		if pdesc, found := inheritedPropertyDescriptor(protoStart, name); found {
+			if acc, isAcc := pdesc.Value.(*Accessor); isAcc {
+				if acc.Setter != nil && IsCallable(acc.Setter) {
+					CallFunction(acc.Setter, r, val)
+					return true
+				}
+				return false
+			}
+		}
+	}
 	// 其余键 (r.exec = fn / r.foo = 1) 落成普通自有数据属性。
 	if _, exists := r.PropDescs[name]; !exists && r.NonExtensible {
 		return false
 	}
 	r.DefineOwn(name, DataProperty(val))
 	return true
+}
+
+// isRegExpProtoAccessorKey 列举 21.2.5 定义在 %RegExp.prototype% 上的
+// getter-only 访问器键 (lastIndex 是实例自有可写数据属性, 不在此列)。
+func isRegExpProtoAccessorKey(name string) bool {
+	switch name {
+	case "source", "global", "ignoreCase", "multiline", "dotAll", "sticky",
+		"unicode", "unicodeSets", "hasIndices", "flags":
+		return true
+	}
+	return false
 }
 
 // IsExtensible / PreventExtensions / freezeProperties 让 *RegExp 满足

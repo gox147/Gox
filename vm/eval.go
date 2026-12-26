@@ -48,6 +48,10 @@ func (vm *VM) consumeEvalMark(fn object.Value) {
 		// 预收集形态的 IsRest 会被清掉, 不能运行期从 Parameters 推导)。
 		// 箭头函数无自己的 arguments 绑定 (词法继承外层), 只有当形参列表
 		// 显式绑定了名为 arguments 的参数时, 才会与 eval 的 var arguments 冲突。
+		// 因此 `(p = eval("var arguments = 1")) => { function arguments(){} }`
+		// 合法; 仅当形参表里存在名为 arguments 的形参时, 该参数环境与 eval 的
+		// var 声明冲突才报 SyntaxError (arrow-fn-a-{preceding,following}-
+		// parameter-is-named-arguments 族)。
 		if frame := vm.currentFrame(); frame != nil && frame.Closure != nil && frame.Closure.Fn != nil {
 			fn := frame.Closure.Fn
 			nonSimple := fn.HasNonSimpleParams
@@ -340,7 +344,7 @@ func evalFileVM(path string, moduleEE, t262 bool) (*VM, error) {
 
 	// evalTopLevel=false: 本入口是 Script/Module 语境的 Go 侧求值, 不是 JS
 	// eval 语境; 顶层 using 已由 parser.usingAllowed (script 顶层为 false) 拦截。
-	c, err := compileSourceOpts(string(code), false, moduleEE, false, false, nil, false, nil, false)
+	c, err := compileSourceOpts(string(code), false, moduleEE, false, false, t262, nil, false, nil, false)
 	if err != nil {
 		if isTS {
 			err = remapSourceError(err, lineMap)
@@ -420,7 +424,7 @@ func EvalModuleFileVMWithGlobals(path string, globals *runtime.Environment) (*VM
 	// 顶层 this=undefined / 顶层声明进模块命名空间), 也要按模块早错规则拦截
 	// (重复导出名 / 未声明导出 / 顶层 return·yield 等) —— 二者互补, 缺一则
 	// test262 的 module 负例漏拦 (rTI1PN) 或模块语义不落地 (rNR2Zk)。
-	c, err := compileSourceOpts(string(code), true, true, false, false, nil, false, nil, false)
+	c, err := compileSourceOpts(string(code), true, true, false, false, false, nil, false, nil, false)
 	if err != nil {
 		if isTS {
 			err = remapSourceError(err, lineMap)

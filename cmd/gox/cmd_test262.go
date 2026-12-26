@@ -348,6 +348,14 @@ func harnessOrderFor(c *test262Case) []string {
 
 // buildScript 把 harness + 用例拼成最终执行源码（非 module 用例）。
 func buildScript(c *test262Case, harnessRoot string) (string, error) {
+	// flags: [raw] 的用例按官方 runner 口径不拼接 harness: 它们以 hashbang
+	// 或 "use strict" 指令开头, 前置 sta.js/assert.js 会破坏首行形态
+	// (hashbang 不再是文件首行、严格指令不再是 Directive Prologue),
+	// 使严格保留字 / hashbang 的负向与正向用例全部误判。本仓 raw 用例均不
+	// 依赖 harness 全局 (见 scripts/test262-cluster.py 的 harness 口径)。
+	if hasFlag(c, "raw") {
+		return c.Source, nil
+	}
 	var b strings.Builder
 	// onlyStrict: 官方约定整文件进严格模式。"use strict" 是一条**指令**
 	// (Directive), 只有落在 ScriptBody 的 Directive Prologue 最前位置才生效

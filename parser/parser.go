@@ -151,6 +151,12 @@ type Parser struct {
 	// 单独开启 (见 vm.EvalFileVMModuleEarlyErrors)。见 module_early_errors.go。
 	moduleEE bool
 
+	// scriptEE 标记「按 script 静态语义做早期错误判定」(仅 test262 runner
+	// 的 script 入口开启)。规范 ScriptBody[~Yield,~Return] 禁止顶层
+	// return/yield; Script 的 StatementListItem 不含 import/export 声明。
+	// 宿主 evaluator (CommonJS/REPL) 为兼容仍容忍顶层 return, 故单独门控。
+	scriptEE bool
+
 	// fnDepth 是当前所处的**函数体**嵌套层数 (每进一个 function/箭头/方法体
 	// +1)。顶层为 0 —— 模块顶层的 `return` / `yield` 据此判定为早错。
 	fnDepth int
@@ -374,6 +380,9 @@ func (p *Parser) SetModule(v bool) {
 // 顶层 await 上下文。用于把 test262 的 module 用例 (语义是模块, 但 Gox 按脚本
 // 执行) 纳入 ModuleItemList 的早错拦截。必须在 ParseProgram 之前调用。
 func (p *Parser) SetModuleEarlyErrors(v bool) { p.moduleEE = v }
+
+// SetScriptEarlyErrors 开启 script 静态语义早错判定 (见 scriptEE 字段)。
+func (p *Parser) SetScriptEarlyErrors(v bool) { p.scriptEE = v }
 
 // setStrict 进入一个 (函数/类) 体前设置严格上下文, 返回恢复函数。
 // 与 setAllowAwait 同一范式: 保存/恢复, 保证嵌套函数退出后回到外层上下文。
@@ -966,15 +975,19 @@ func (p *Parser) parseStatementBody() ast.Statement {
 			return p.parseExpressionStatement()
 		}
 		// import 声明只在模块顶层合法 (spec: ModuleItem)。块/函数体内的
-		// `import` 是 SyntaxError —— 报位置早错, 但仍继续解析以免错误恢复
-		// 产生噪音。
+		// `import` 是 SyntaxError; script 入口下 (scriptEE) 顶层也是早错
+		// (global-code/import.js)。仍继续解析以免错误恢复产生噪音。
 		if !p.moduleTopLevel {
 			p.addError("import declarations may only appear at the top level of a module")
+		} else if p.scriptEE && !p.module {
+			p.addError("SyntaxError: import declarations may only appear at the top level of a module")
 		}
 		return p.parseImportDeclaration()
 	case lexer.EXPORT:
 		if !p.moduleTopLevel {
 			p.addError("export declarations may only appear at the top level of a module")
+		} else if p.scriptEE && !p.module {
+			p.addError("SyntaxError: export declarations may only appear at the top level of a module")
 		}
 		return p.parseExportDeclaration()
 	case lexer.SEMICOLON:
@@ -1332,10 +1345,10 @@ func (p *Parser) isUsingBindingName() bool {
 func (p *Parser) parseReturnStatement() *ast.ReturnStatement {
 	stmt := &ast.ReturnStatement{Token: p.curToken()}
 
-	// 模块顶层不允许 return (spec: ModuleItem : StatementListItem[~Yield, ~Return])。
-	// Gox 把 test262 的 module 用例按脚本执行, 顶层 return 在脚本里被容忍
-	// (CommonJS 风格), 故只在 moduleEE 上下文里报早错。
-	if p.moduleEE && p.fnDepth == 0 {
+	// 模块/script 顶层都不允许 return (spec: ModuleItem / ScriptBody :
+	// StatementList[~Yield, ~Return])。Gox 的宿主 evaluator 为兼容 CommonJS
+	// 风格仍容忍顶层 return, 故 script 顶层只在 scriptEE 上下文报早错。
+	if (p.moduleEE || p.scriptEE) && p.fnDepth == 0 {
 		p.addError("SyntaxError: return not in function")
 	}
 
@@ -4931,6 +4944,15 @@ func (p *Parser) parseObjectPatternTarget(prop *ast.PatternProperty) bool {
 func (p *Parser) parseThrowStatement() *ast.ThrowStatement {
 	stmt := &ast.ThrowStatement{Token: p.curToken()}
 	p.nextToken()
+	// ASI 限制 (spec 13.10.1): ThrowStatement 的 expression 必须与该行
+	// `throw` 同行。`throw \n expr;` 不是 throw expr, 而应与 ASI 后
+	// `throw;` (无表达式 → SyntaxError) 等价 —— 此前把下一行的 expr 当作
+	// throw 值, 使 S7.9_A4 / S7.9_A6.2_T5 等负向用例漏过解析期早错。
+	if p.curToken().Line != stmt.Token.Line &&
+		!p.curTokenIs(lexer.SEMICOLON) && !p.curTokenIs(lexer.RBRACE) && !p.curTokenIs(lexer.EOF) {
+		p.addError("SyntaxError: illegal newline after throw")
+		return stmt
+	}
 	stmt.Value = p.parseExpression(LOWEST)
 	p.checkSameLineASI()
 	p.consumeSemicolon()
