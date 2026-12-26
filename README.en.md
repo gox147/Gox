@@ -93,8 +93,8 @@ back automatically (`docs/test262-*.json`):
 
 | Suite | Compliance | Scope |
 |---|---|---|
-| `language` | **96.6%** | Language semantics (statements / expressions / modules / functions / classes …), 23177 / 23987 |
-| `built-ins` | **96.6%** | Built-in objects (`Array` / `String` / `Temporal` / `TypedArray` …), 23192 / 24008 |
+| `language` | **96.8%** | Language semantics (statements / expressions / modules / functions / classes …), 23212 / 23987 |
+| `built-ins` | **96.6%** | Built-in objects (`Array` / `String` / `Temporal` / `TypedArray` …), 23201 / 24008 |
 
 > The two suites have **different denominators and completely different composition**, so each
 > guards its own lower-bound baseline. `intl402` (needs i18n) is not implemented and is outside the
