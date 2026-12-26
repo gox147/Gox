@@ -299,8 +299,37 @@ jobs:
             --update-baseline
 
       # [T3-1] PR 上下文不回写：徽章/基线只反映 main 的状态，PR 不动它们。
-      - name: 提交徽章数据与基线回 main
+      # 回写本身拆到独立的 commit-badges job（needs: [compliance, combined-floor]）：
+      # main 分支保护要求 combined-floor 通过，若在 matrix job 里直接 push，
+      # 两个套件会等不到 combined-floor 就回写 ⇒ GH006 拒绝，重试 5 次仍死锁。
+      - name: 上传徽章与基线产物
         if: ${{ success() && github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test262-badges-${{ matrix.suite }}
+          path: |
+            ${{ matrix.badge }}
+            ${{ matrix.baseline }}
+            docs/test262-gate-floors.json
+          retention-days: 1
+
+  # 等两个必需状态检查（combined-floor + bench）所在的门禁链跑完再回写 main。
+  # 2026-12-25 的 GH006 死锁根因：回写放在 compliance matrix job 内，而
+  # combined-floor 依赖 compliance 完成，形成「回写等门禁、门禁等回写」循环。
+  commit-badges:
+    name: 提交徽章数据与基线回 main
+    needs: [compliance, combined-floor]
+    if: ${{ success() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: test262-badges-*
+          merge-multiple: true
+      - name: 提交徽章数据与基线回 main
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -311,13 +340,10 @@ jobs:
             echo "合规率无变化，跳过提交"
           else
             git commit -m "chore(test262): 更新合规率徽章数据与基线（$(date -u +%F)）"
-            # language / built-ins 两个 matrix job 都会提交回 main —— 后提交的一方
-            # 直接 push 会被拒（"fetch first" 竞态，2026-10-23 那次就是）。先 rebase
-            # 再推，带重试兜底；rebase 撞车时两 job 写的是不同文件，必然干净合并。
             ok=0
             for i in 1 2 3 4 5; do
               if git pull --rebase origin main && git push; then ok=1; break; fi
               sleep 20
             done
-            [ "$ok" = 1 ] || { echo "::error::徽章提交推送重试 5 次仍失败（main 竞态未消）"; exit 1; }
+            [ "$ok" = 1 ] || { echo "::error::徽章提交推送重试 5 次仍失败"; exit 1; }
           fi

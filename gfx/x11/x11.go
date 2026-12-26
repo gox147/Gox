@@ -346,7 +346,10 @@ func KeysymName(ks uint32) string {
 
 func internAtom(conn *xgb.Conn, name string) xproto.Atom {
 	gfx.PhaseRoundtrip()
-	r, err := xproto.InternAtom(conn, true, uint16(len(name)), name).Reply()
+	// onlyIfExists 必须为 false：WM_DELETE_WINDOW / _NET_* 等原子并不总在
+	// X server 的内置表里（新版 Xvfb 内置原子表更精简），传 true 会让它们
+	// 一律返回 0，建窗属性与消息全部静默失效。按需创建才是 X11 的常规语义。
+	r, err := xproto.InternAtom(conn, false, uint16(len(name)), name).Reply()
 	if err != nil {
 		return 0
 	}
@@ -366,8 +369,8 @@ func internAtom(conn *xgb.Conn, name string) xproto.Atom {
 // 对应的属性/消息, 不会写坏协议)。
 func internAtoms2(conn *xgb.Conn, a, b string) (xproto.Atom, xproto.Atom) {
 	gfx.PhaseRoundtrip()
-	ca := xproto.InternAtom(conn, true, uint16(len(a)), a)
-	cb := xproto.InternAtom(conn, true, uint16(len(b)), b)
+	ca := xproto.InternAtom(conn, false, uint16(len(a)), a)
+	cb := xproto.InternAtom(conn, false, uint16(len(b)), b)
 	// 顺序调 Reply: 第一条触发 flush 并等回复, 第二条此时通常已到。
 	ra, errA := ca.Reply()
 	rb, errB := cb.Reply()
