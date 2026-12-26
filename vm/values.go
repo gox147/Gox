@@ -948,19 +948,41 @@ func hasSymbolProps(val object.Value) bool {
 // 或访问器" (应抛 TypeError)。
 //
 // 规范 (sec-class-privateelements PrivateSet): 私有字段可写, 但私有方法和
-// 访问器不可写。Gox 的建模里私有字段在构造期以 SET_INDEX 落**实例自有**属性,
-// 私有方法/访问器在类定义期以 OP_SET_PROP/OP_SET_METHOD 落**原型**对象。
-// 因此判据为:
-//   - 实例自有该键 (OwnDescriptor 命中) ⇒ 私有字段, 允许写入;
-//   - 否则沿原型链找到该键 ⇒ 私有方法/访问器, 只读, 拒绝写入。
+// 访问器不可写。Gox 的建模里私有字段在构造期以 OP_DEFINE_PRIVATE_FIELD 落
+// **实例/构造器自有**数据属性, 私有方法/访问器在类定义期以 OP_SET_METHOD_DYN
+// 落**原型或构造器**对象。静态私有字段与静态私有方法同挂构造器函数对象且都
+// 不可枚举, 单靠描述符无法区分 —— 因此以 OP_SET_METHOD_DYN 定义私有键时
+// 显式登记 (Object/Closure.MarkPrivateMethod), 此处先查登记:
+//   - 登记的私有键 = 私有方法/访问器, 只读;
+//   - 实例自有描述符 (未登记) = 私有字段, 可写;
+//   - 沿原型链找到的数据属性 = 私有方法, 只读。
 //
 // 混编码键含类专属前缀 (compiler.privateKey), 不会与原型链上其它类的私有键
 // 相撞; 普通 JS 属性键不以 NUL 开头, 调用方已用 privateHiddenKey 过滤。
 func privateWriteIsReadOnly(obj object.Value, pk string) bool {
+	// 登记的私有方法/访问器键: 访问器 (有 setter) 仍应交给 [[Set]] 调用
+	// setter, 因此先看自有描述符是否为访问器。
+	registeredMethod := false
+	if o, ok := obj.(*object.Object); ok && o.IsPrivateMethod(pk) {
+		registeredMethod = true
+	}
+	if c, ok := obj.(*object.Closure); ok && c.IsPrivateMethod(pk) {
+		registeredMethod = true
+	}
 	if store, ok := obj.(object.OwnPropertyStore); ok {
 		if d, found := store.OwnDescriptor(pk); found && !d.Deleted {
+			// 访问器交给原 [[Set]] 路径 (有 setter 合法, 无 setter 严格模式 TypeError)。
+			if _, isAcc := d.Value.(*object.Accessor); isAcc {
+				return false
+			}
+			if registeredMethod {
+				return true // 登记的私有方法 (数据属性) = 只读
+			}
 			return false // 实例自有 = 私有字段, 可写
 		}
+	}
+	if registeredMethod {
+		return true
 	}
 	for p := object.ProtoOf(obj); p != nil; p = object.ProtoOf(p) {
 		if store, ok := p.(object.OwnPropertyStore); ok {
@@ -984,6 +1006,14 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 	// target-member-computed-reference.js)。复合赋值等已在编译期转过一次,
 	// 这里是幂等的。
 	index = vm.normalizeIndexKey(index)
+	// class 静态计算键字段名为 prototype: 构造器的 prototype 不可配置,
+	// DefinePropertyOrThrow 重定义必失败 → TypeError (test262
+	// fields-computed-name-static-propname-prototype 族)。
+	if _, isClosure := obj.(*object.Closure); isClosure && inStaticInit {
+		if s, ok := index.(*object.String); ok && s.Value == "prototype" {
+			return vm.throwNamedOrHandled("TypeError", "Cannot redefine property: prototype")
+		}
+	}
 	// 私有方法/访问器是只读的 (PrivateSet 对 method / 无 setter 的 accessor
 	// 抛 TypeError, sec-class-privateelements)。Gox 把私有名编译成 \x00 混编码
 	// 键: 私有字段在构造期落实例自有属性, 私有方法/访问器定义在原型 (proto)
@@ -1286,7 +1316,8 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 			vm.markAssignmentEnumerable(o, name, val, inStaticInit)
 		}
 	case *object.GlobalObject:
-		if _, isSym := index.(*object.Symbol); isSym {
+		if sym, ok := index.(*object.Symbol); ok {
+			o.SetSymbolProperty(sym, val)
 			return nil
 		}
 		name := toJSString(index)

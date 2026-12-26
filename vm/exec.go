@@ -1834,6 +1834,21 @@ runLoop:
 				}
 				continue
 			}
+			// class 静态字段定义名为 prototype: 构造器的 prototype 自有属性
+			// {writable:true, enumerable:false, configurable:false}, 规范
+			// ClassDefinitionEvaluation 用 DefinePropertyOrThrow 定义静态字段,
+			// 该重定义因不可配置必失败 → TypeError (test262
+			// fields-computed-name-static-propname-prototype 族)。
+			// 仅限静态初始化帧: 普通赋值 `C.prototype = v` 是 [[Set]] (writable:true
+			// → 合法), 必须放行。
+			if _, isClosure := obj.(*object.Closure); isClosure && propName == "prototype" &&
+				vm.inStaticInitFrame(frame) && obj == frame.This {
+				if err := vm.throwNamedError("TypeError",
+					"Cannot redefine property: prototype"); err != nil {
+					return err
+				}
+				continue
+			}
 			okSet, err := vm.setPropProtoAware(obj, propName, val)
 			if err != nil {
 				if terr := vm.rethrowBridgeError(err); terr != nil {
@@ -2020,6 +2035,16 @@ runLoop:
 					o.DefineBuiltinAccessor(propName, nil, val)
 				}
 			case *object.Closure:
+				// 静态方法/访问器名为 prototype: 构造器的 prototype 不可配置,
+				// DefinePropertyOrThrow 重定义必失败 → TypeError
+				// (getters/setters/static-method-non-configurable-err 族)。
+				if propName == "prototype" {
+					if err := vm.throwNamedError("TypeError",
+						"Cannot redefine property: prototype"); err != nil {
+						return err
+					}
+					continue
+				}
 				switch op {
 				case bytecode.OP_SET_METHOD:
 					o.DefineOwn(propName, object.PropertyDescriptor{
@@ -2069,10 +2094,19 @@ runLoop:
 					o.DefineOwn(propName, object.PropertyDescriptor{
 						Value: val, Writable: true, Enumerable: false, Configurable: true,
 					})
+					if pk, isPrivate := privateHiddenKey(key); isPrivate {
+						o.MarkPrivateMethod(pk)
+					}
 				case bytecode.OP_SET_GETTER_DYN_NE:
 					o.DefineBuiltinAccessor(propName, val, nil)
+					if pk, isPrivate := privateHiddenKey(key); isPrivate {
+						o.MarkPrivateMethod(pk)
+					}
 				default:
 					o.DefineBuiltinAccessor(propName, nil, val)
+					if pk, isPrivate := privateHiddenKey(key); isPrivate {
+						o.MarkPrivateMethod(pk)
+					}
 				}
 			case *object.Closure:
 				if sym, isSym := key.(*object.Symbol); isSym {
@@ -2104,12 +2138,26 @@ runLoop:
 					continue
 				}
 				propName := toJSString(key)
+				// 静态方法/访问器 (含计算名) 名为 prototype: 同非 DYN 分支, 抛 TypeError。
+				if propName == "prototype" {
+					if err := vm.throwNamedError("TypeError",
+						"Cannot redefine property: prototype"); err != nil {
+						return err
+					}
+					continue
+				}
 				if op == bytecode.OP_SET_METHOD_DYN {
 					o.DefineOwn(propName, object.PropertyDescriptor{
 						Value: val, Writable: true, Enumerable: false, Configurable: true,
 					})
+					if pk, isPrivate := privateHiddenKey(key); isPrivate {
+						o.MarkPrivateMethod(pk)
+					}
 				} else {
 					vm.defineClosureAccessor(obj, propName, val, op == bytecode.OP_SET_GETTER_DYN_NE)
+					if pk, isPrivate := privateHiddenKey(key); isPrivate {
+						o.MarkPrivateMethod(pk)
+					}
 				}
 			default:
 				vm.defineClosureAccessor(obj, toJSString(key), val, op == bytecode.OP_SET_GETTER_DYN_NE)
@@ -2441,7 +2489,7 @@ runLoop:
 				continue
 			}
 			// 非私有键 (理论不该出现): 退回普通赋值语义。
-			if err := vm.setIndex(obj, key, val, vm.inStaticInitFrame(frame)); err != nil {
+			if err := vm.setIndex(obj, key, val, vm.inStaticInitFrame(frame) && obj == frame.This); err != nil {
 				if err == errHandledThrow {
 					continue
 				}
@@ -2498,7 +2546,7 @@ runLoop:
 				}
 				continue
 			}
-			if err := vm.setIndex(obj, index, val, vm.inStaticInitFrame(frame)); err != nil {
+			if err := vm.setIndex(obj, index, val, vm.inStaticInitFrame(frame) && obj == frame.This); err != nil {
 				// errHandledThrow: 异常已被 try/catch 接住 (PC 已跳 catchPC),
 				// 直接 continue 重新取指 —— 若继续执行本 case 剩余逻辑会把
 				// 赋值右值压栈, 盖住 handleThrowInner 推的异常值。

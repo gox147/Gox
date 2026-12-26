@@ -156,6 +156,10 @@ type Closure struct {
 	// 其余 (普通函数/方法/构造器) 恒为 nil —— 其 new.target 由调用形态决定
 	// (OP_NEW / super() 经 pendingNewTarget 写入), 见 vm.callClosure。
 	NewTarget      Value
+	// DirectEvalArgs 仅由直接 eval 的包装闭包设置: 调用者帧的 arguments 对象。
+	// callClosure / callClosureFast 装配帧时把它直接装入包装函数的 arguments
+	// 槽, 使 eval 源码词法继承调用者的 arguments (而非新造一个空 arguments)。
+	DirectEvalArgs Value
 	IsArrow        bool    // 是否为箭头函数
 	CapturedLocals []Value // 捕获的外层局部变量
 	CreatedAtFrame int     // 创建时的帧索引 (用于递归自引用检测)
@@ -191,6 +195,30 @@ type Closure struct {
 	// NonExtensible 承载用户函数对象的 [[Extensible]] 槽位 (round71:
 	// Object.preventExtensions/seal/freeze 此前对闭包无效)。
 	NonExtensible bool
+	// privateMethodKeys 记录本函数对象 (class 构造器) 上以私有键定义的
+	// **静态私有方法/访问器** (不含静态私有字段)。静态私有字段与静态私有
+	// 方法都挂在构造器函数对象上且都不可枚举, 单靠描述符无法区分; 由
+	// OP_SET_METHOD_DYN 在定义时登记, 供 PrivateSet 只读判定查询。
+	privateMethodKeys map[string]bool
+}
+
+// MarkPrivateMethod 登记 pk 为静态私有方法键。
+func (c *Closure) MarkPrivateMethod(pk string) {
+	if c == nil || pk == "" {
+		return
+	}
+	if c.privateMethodKeys == nil {
+		c.privateMethodKeys = make(map[string]bool)
+	}
+	c.privateMethodKeys[pk] = true
+}
+
+// IsPrivateMethod 报告 pk 是否为登记的静态私有方法键。
+func (c *Closure) IsPrivateMethod(pk string) bool {
+	if c == nil || c.privateMethodKeys == nil {
+		return false
+	}
+	return c.privateMethodKeys[pk]
 }
 
 func (c *Closure) Type() ObjectType { return CLOSURE_OBJ }

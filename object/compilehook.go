@@ -64,6 +64,12 @@ type EvalCompileOptions struct {
 	// 仅直接 eval 且调用者处于 class 私有环境内时非空; 间接 eval / 全局 eval
 	// 恒为 nil, 其私有名引用照常报 SyntaxError。
 	VisiblePrivateKeys map[string]string
+	// DirectEvalArguments: 直接 eval 调用者帧的 arguments 对象。非 nil 时
+	// eval 顶层包装函数分配 arguments 槽并直接装入该对象 (词法继承调用者);
+	// 间接 eval / 全局 eval 恒为 nil, 包装函数不带 arguments 绑定, 使源码里的
+	// arguments 按全局环境解析 (无全局 var arguments 时抛 ReferenceError,
+	// 与规范一致; test262 indirect-eval-contains-arguments 族)。
+	DirectEvalArguments Value
 }
 
 var compileSourceHook CompileSourceFunc
@@ -185,6 +191,19 @@ func TakeDirectEvalThis() (this Value, callerStrict bool, ok bool) {
 	directEvalStrict = false
 	hasDirectEvalThis = false
 	return v, s, true
+}
+
+// directEvalArguments 是「直接 eval 调用者帧的 arguments 对象」一次性桥。
+// 与 this 桥同纪律: vm 在确认本次调用是直接 eval 时写入, stdlib 的 eval
+// 内建立即消费; 间接 eval / Go 侧调用取到 nil, 按全局 eval 处理。
+var directEvalArguments Value
+
+func SetDirectEvalArguments(v Value) { directEvalArguments = v }
+
+func TakeDirectEvalArguments() Value {
+	v := directEvalArguments
+	directEvalArguments = nil
+	return v
 }
 
 // directEvalNonSimple 记录「直接 eval 调用方函数是否为非简单形参列表」。

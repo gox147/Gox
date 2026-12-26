@@ -611,6 +611,16 @@ func (c *Compiler) emitGlobalStore(name string) {
 //   - 其余已解析全局绑定 → OP_STORE_GLOBAL (const 由运行期 IsConst 拦)。
 
 func (c *Compiler) emitAssignmentStore(name string, sym *Symbol) {
+	// 非严格函数内的隐式 arguments 绑定是可写的: `arguments = v` 写本函数的
+	// arguments 槽, 而非外层同名绑定或全局属性 (与 compileIdentifier 对称)。
+	if name == "arguments" && c.currentArgumentsSlot >= 0 {
+		if explicit := c.explicitArgumentsInCurrentFunc(); explicit == nil {
+			c.emitter.Emit(bytecode.OP_STORE, uint16(c.currentArgumentsSlot))
+			return
+		} else {
+			sym = explicit
+		}
+	}
 	if sym != nil && !c.moduleMode && !sym.IsConst && !sym.IsVarLike {
 		idx := c.constants.AddConstant(object.NewString(name))
 		c.emitter.Emit(bytecode.OP_STORE_LEXICAL_GLOBAL, idx)
@@ -728,6 +738,10 @@ func (c *Compiler) emitLocalStore(sym *Symbol) {
 
 func (c *Compiler) emitIdentifierAssign(name string) {
 	sym := c.scope.Resolve(name)
+	// 类内部不可变名字绑定作解构赋值目标: 同 compileAssignmentCore 的 const 守卫。
+	if c.classBindingSlot >= 0 && name == c.classBindingName {
+		sym = &Symbol{Name: name, Slot: c.classBindingSlot, IsConst: true, Depth: c.scope.Depth()}
+	}
 	if c.withAffects(sym) {
 		// with 体内: 值在栈顶 [val] → 解析引用基 → [owner, val] → 写回。
 		ref := c.emitWithRef(c.buildWithRef(name, sym))
@@ -737,7 +751,9 @@ func (c *Compiler) emitIdentifierAssign(name string) {
 		c.emitter.EmitNoOperand(bytecode.OP_POP)
 		return
 	}
-	if sym == nil || (sym.Depth == 0 && !c.moduleMode) {
+	if name == "arguments" && c.currentArgumentsSlot >= 0 && c.explicitArgumentsInCurrentFunc() == nil {
+		c.emitter.Emit(bytecode.OP_STORE, uint16(c.currentArgumentsSlot))
+	} else if sym == nil || (sym.Depth == 0 && !c.moduleMode) {
 		c.emitAssignmentStore(name, sym)
 	} else {
 		c.emitLocalStore(sym)
@@ -745,12 +761,6 @@ func (c *Compiler) emitIdentifierAssign(name string) {
 }
 
 func (c *Compiler) compileIdentifier(node *ast.Identifier) error {
-	// arguments: 解析到当前函数的 arguments 槽位
-	if node.Value == "arguments" && c.currentArgumentsSlot >= 0 {
-		c.emitter.Emit(bytecode.OP_LOAD, uint16(c.currentArgumentsSlot))
-		return nil
-	}
-
 	// 形参默认值求值中的 TDZ: 引用自身或后位形参必须抛 ReferenceError,
 	// 而不是读到尚未初始化的槽位/外层同名绑定 (规范 9.2.12)。
 	if c.paramTDZNames != nil && c.paramTDZNames[node.Value] &&
@@ -765,12 +775,27 @@ func (c *Compiler) compileIdentifier(node *ast.Identifier) error {
 		c.emitter.Emit(bytecode.OP_WITH_LOAD, c.emitWithRef(c.buildWithRef(node.Value, sym)))
 		return nil
 	}
+	// 类内部不可变名字绑定 (ClassDefinitionEvaluation 的 classBinding) 优先于
+	// 外层同名变量: 方法体 / 构造器 / 静态块 / extends 里的类名解析到这个只读槽。
+	if c.classBindingSlot >= 0 && node.Value == c.classBindingName {
+		c.emitter.Emit(bytecode.OP_LOAD, uint16(c.classBindingSlot))
+		return nil
+	}
+	// 当前函数层的显式 arguments 绑定优先于隐式 arguments 对象; 而隐式
+	// arguments 对象又优先于外层函数的同名绑定 (见 explicitArgumentsInCurrentFunc)。
+	if node.Value == "arguments" && c.currentArgumentsSlot >= 0 {
+		if explicit := c.explicitArgumentsInCurrentFunc(); explicit == nil {
+			c.emitter.Emit(bytecode.OP_LOAD, uint16(c.currentArgumentsSlot))
+			return nil
+		} else {
+			sym = explicit
+		}
+	}
 	if sym != nil {
 		c.emitLoad(sym)
-	} else {
-		// 可能是全局变量
-		c.emitGlobalLoad(node.Value)
+		return nil
 	}
+	c.emitGlobalLoad(node.Value)
 	return nil
 }
 
@@ -1027,6 +1052,23 @@ func (c *Compiler) compileAssignmentCore(node *ast.AssignmentExpression, discard
 			return false, fmt.Errorf("compiler: SyntaxError: assignment to '%s' is not allowed in strict mode", left.Value)
 		}
 		sym := c.scope.Resolve(left.Value)
+		implicitArguments := left.Value == "arguments" && c.currentArgumentsSlot >= 0 &&
+			c.explicitArgumentsInCurrentFunc() == nil
+		if implicitArguments {
+			sym = nil
+		}
+		// 类内部不可变名字绑定 (ClassDefinitionEvaluation 的 classBinding):
+		// 赋值必须抛 TypeError (immutable binding)。构造一个指向该类绑定槽
+		// 的 IsConst 临时符号, 走既有 OP_STORE_CONST_GUARD 路径 (emitLocalStore)。
+		// Depth 必须非 0, 否则会被下方的全局分支拦住 (那里不查 IsConst)。
+		if c.classBindingSlot >= 0 && left.Value == c.classBindingName {
+			sym = &Symbol{
+				Name:    left.Value,
+				Slot:    c.classBindingSlot,
+				IsConst: true,
+				Depth:   c.scope.Depth(),
+			}
+		}
 		if c.withAffects(sym) {
 			// with 体内自由标识符的赋值: 先创建引用 (规范 13.15.2: 引用
 			// 先于右值求值), 右值求值后按 SetMutableBinding 写回同一引用基。
@@ -1061,7 +1103,11 @@ func (c *Compiler) compileAssignmentCore(node *ast.AssignmentExpression, discard
 				c.emitAssignmentStore(left.Value, sym)
 			} else {
 				// 复合赋值: x += val → LOAD old, 编译右值, OP, DUP, STORE_GLOBAL
-				c.emitGlobalLoad(left.Value)
+				if implicitArguments {
+					c.emitter.Emit(bytecode.OP_LOAD, uint16(c.currentArgumentsSlot))
+				} else {
+					c.emitGlobalLoad(left.Value)
+				}
 				if err := c.compileExpression(node.Right); err != nil {
 					return false, err
 				}

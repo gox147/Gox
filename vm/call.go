@@ -454,6 +454,7 @@ func (vm *VM) callClosure(closure *object.Closure, args []object.Value) error {
 	}
 	frame := vm.acquireFrame(fn.Instructions, constants, fn.NumLocals)
 	frame.Closure = closure
+	frame.ArgCount = len(args)
 	// 派生构造器: 本帧 super() 尚未调用; 构造返回路径据此校验 this 的 TDZ。
 	frame.IsDerivedConstructor = fn.IsDerivedConstructor
 	frame.SuperCalled = false
@@ -542,7 +543,10 @@ func (vm *VM) callClosure(closure *object.Closure, args []object.Value) error {
 	// 创建 arguments 对象 (类数组, 含全部实参)。放在参数放置之后, 避免被参数覆盖。
 	// T2-4 热点优化: 函数体从未引用 arguments (编译期扫描 SkipArguments) 时
 	// 跳过物化 —— 免去 argsCopy 切片 + arguments 数组两次堆分配/调用。
-	if !fn.SkipArguments && fn.ArgumentsSlot >= 0 && fn.ArgumentsSlot < len(frame.Locals) {
+	if closure.DirectEvalArgs != nil && fn.ArgumentsSlot >= 0 && fn.ArgumentsSlot < len(frame.Locals) {
+		// 直接 eval 包装函数: 词法继承调用者帧的 arguments 对象。
+		frame.Locals[fn.ArgumentsSlot] = closure.DirectEvalArgs
+	} else if !fn.SkipArguments && fn.ArgumentsSlot >= 0 && fn.ArgumentsSlot < len(frame.Locals) {
 		argsCopy := make([]object.Value, len(args))
 		copy(argsCopy, args)
 		frame.Locals[fn.ArgumentsSlot] = newArgumentsObject(closure, argsCopy, frame, fn.BaseSlot)

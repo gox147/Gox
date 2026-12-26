@@ -57,6 +57,10 @@ func setupEvalAndMisc(env *runtime.Environment, reg *object.RealmRegistry) {
 		// 处理: this = globalThis (间接 eval 恒在全局 this 下执行, 与 node
 		// 一致 —— 即便源码含 "use strict" 指令也如此), 严格性只看源码指令。
 		evalThis, callerStrict, isDirect := object.TakeDirectEvalThis()
+		directEvalArgs := object.TakeDirectEvalArguments()
+		if !isDirect {
+			directEvalArgs = nil
+		}
 		// 调用者命名函数表达式的自引用绑定 (严格直接 eval 下赋值为 TypeError)。
 		selfName, selfVal, hasSelf := object.TakeDirectEvalSelfBinding()
 		// 直接 eval 的 new.target 上下文: 调用者帧的 new.target 与「该语境是否
@@ -121,7 +125,7 @@ func setupEvalAndMisc(env *runtime.Environment, reg *object.RealmRegistry) {
 			return object.NewErrorWithName("SyntaxError",
 				"SyntaxError: 'arguments' or 'super' call is not allowed in class field initializer")
 		}
-		return runGlobalEval(env, src.Value, evalThis, callerStrict, evalNewTarget, evalNTAllowed, superHome, selfName, selfVal, hasSelf, privateKeys)
+		return runGlobalEval(env, src.Value, evalThis, callerStrict, evalNewTarget, evalNTAllowed, superHome, selfName, selfVal, hasSelf, privateKeys, directEvalArgs)
 	})
 	evalFn.SetProperty("name", object.NewString("eval"))
 	evalFn.SetFunctionLength(1)
@@ -347,7 +351,7 @@ func splitStrictDirective(src string) (bool, string) {
 // 完成值策略: 若源码是单个表达式，包装为 `return (<expr>)` 捕获其值
 // (覆盖 eval 的绝大多数用途)；多语句源码退回普通函数包装，完成值为
 // undefined (函数体结尾是隐式 return void，编译器不保留语句完成值)。
-func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, callerStrict bool, evalNewTarget object.Value, allowNewTarget bool, superHome object.EvalSuperHome, selfName string, selfVal object.Value, hasSelf bool, privateKeys map[string]string) object.Value {
+func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, callerStrict bool, evalNewTarget object.Value, allowNewTarget bool, superHome object.EvalSuperHome, selfName string, selfVal object.Value, hasSelf bool, privateKeys map[string]string, directEvalArgs object.Value) object.Value {
 	// parseErr 记录最后一次解析/编译失败的原因, 用于拼进 SyntaxError 帮助定位
 	var parseErr string
 	buildAndRun := func(body string, callArgs []object.Value, completion bool) object.Value {
@@ -373,15 +377,17 @@ func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, 
 				SuperHome:           superHome,
 				EvalCompletionValue: true,
 				VisiblePrivateKeys:  privateKeys,
+				DirectEvalArguments: directEvalArgs,
 			})
 		} else {
 			switch {
-			case superHome.Has || len(privateKeys) > 0 || allowNewTarget:
+			case superHome.Has || len(privateKeys) > 0 || allowNewTarget || directEvalArgs != nil:
 				fn, err = object.CompileSourceWithOpts(body, object.EvalCompileOptions{
-					AllowNewTarget:     allowNewTarget,
-					EvalTopLevel:       true,
-					SuperHome:          superHome,
-					VisiblePrivateKeys: privateKeys,
+					AllowNewTarget:      allowNewTarget,
+					EvalTopLevel:        true,
+					SuperHome:           superHome,
+					VisiblePrivateKeys:  privateKeys,
+					DirectEvalArguments: directEvalArgs,
 				})
 			default:
 				fn, err = object.CompileSourceEval(body)
@@ -392,7 +398,7 @@ func runGlobalEval(env *runtime.Environment, src string, evalThis object.Value, 
 			parseErr = err.Error()
 			return nil // 由外层换包装重试
 		}
-		closure := &object.Closure{Fn: fn, Env: env}
+		closure := &object.Closure{Fn: fn, Env: env, DirectEvalArgs: directEvalArgs}
 		// 直接 eval 的 new.target 与调用者一致 (词法继承): 把调用者帧生效的
 		// new.target 写到包装闭包上, callClosure 装配帧时据此写入帧 (见 vm)。
 		if allowNewTarget {

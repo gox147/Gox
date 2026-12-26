@@ -266,13 +266,31 @@ func (c *Compiler) compileFunctionSelf(name, selfName string, params []*ast.Para
 	}
 
 	// 预留 arguments 槽位。
-	// 简化: 所有函数 (含箭头) 都有独立 arguments 对象 (非严格 ES 语义, 箭头函数应继承外层)。
-	argSym := fnScope.Define("__arguments__", false)
-	argSym.Declared = true
-	argumentsSlot := argSym.Slot
+	// ES 规范: 箭头函数没有自己的 arguments 绑定, 词法继承外层函数的 arguments。
+	// 此前为所有函数 (含箭头) 分配独立 __arguments__ 槽, 导致箭头函数体内
+	// arguments 读到的是本帧新建的空对象 (arguments.length 恒 0, 与外层不 ===)。
+	// 箭头函数不再分配槽位, 保持 c.currentArgumentsSlot 指向外层, 并把
+	// meta.ArgumentsSlot 设为 -1 以免 VM 在箭头帧里覆盖外层 arguments 对象。
+	// eval 顶层包装函数: 间接/全局 eval 的源码按 Script goal 执行, 其中的
+	// `arguments` 应解析到全局环境 (无全局 var arguments 时 ReferenceError,
+	// 见 test262 indirect-eval-contains-arguments 族), 不能落到包装壳自己的
+	// arguments 上。直接 eval 例外 (evalInheritsArguments): 分配槽位, 由 VM
+	// 在帧装配时装入调用者帧的 arguments 对象 (见 closure.DirectEvalArgs)。
+	noOwnArguments := isArrow || (c.evalWrapper && c.fnDepth == 1 && !c.evalInheritsArguments)
+	var argumentsSlot int
+	if noOwnArguments {
+		argumentsSlot = -1
+	} else {
+		argSym := fnScope.Define("__arguments__", false)
+		argSym.Declared = true
+		argumentsSlot = argSym.Slot
+		fnScope.implicitArguments = argSym
+	}
 	// 记录进入函数前的 arguments 槽位, 便于恢复
 	prevArgumentsSlot := c.currentArgumentsSlot
-	c.currentArgumentsSlot = argumentsSlot
+	if !noOwnArguments {
+		c.currentArgumentsSlot = argumentsSlot
+	}
 
 	// 命名函数表达式的自引用绑定: 名字在函数作用域内指向函数自身。
 	// 参数已有同名绑定时不覆盖 (参数遮蔽函数名, 规范行为)。
@@ -375,7 +393,7 @@ func (c *Compiler) compileFunctionSelf(name, selfName string, params []*ast.Para
 	meta.BaseSlot = baseSlot
 	meta.CapturePrefixLen = computeCapturePrefixLen(fnIns, baseSlot, c.constants)
 	meta.ArgumentsSlot = argumentsSlot
-	meta.SkipArguments = !argumentsObserved(fnIns, argumentsSlot)
+	meta.SkipArguments = !argumentsObserved(fnIns, argumentsSlot, c.constants)
 	meta.SelfSlot = selfSlot
 	meta.IsGenerator = isGenerator
 	meta.IsAsync = false
@@ -472,9 +490,13 @@ func (c *Compiler) compileAsyncFunctionSelf(name, selfName string, params []*ast
 		sym.Declared = true
 		paramSlots[i] = sym.Slot
 	}
-	argSym := wrapperScope.Define("__arguments__", false)
-	argSym.Declared = true
-	argumentsSlot := argSym.Slot
+	// 箭头函数词法继承外层 arguments, wrapper 不分配也不物化自己的槽位。
+	var argumentsSlot int
+	if !isArrow {
+		argSym := wrapperScope.Define("__arguments__", false)
+		argSym.Declared = true
+		argumentsSlot = argSym.Slot
+	}
 
 	// 3. 编译 wrapper 体
 	prevEmitter := c.emitter
@@ -521,7 +543,7 @@ func (c *Compiler) compileAsyncFunctionSelf(name, selfName string, params []*ast
 	meta.BaseSlot = baseSlot
 	meta.CapturePrefixLen = computeCapturePrefixLen(wrapperIns, baseSlot, c.constants)
 	meta.ArgumentsSlot = argumentsSlot
-	meta.SkipArguments = !argumentsObserved(wrapperIns, argumentsSlot)
+	meta.SkipArguments = !argumentsObserved(wrapperIns, argumentsSlot, c.constants)
 	meta.IsAsync = true
 	meta.IsMethod = isMethod
 	meta.HasNonSimpleParams = hasNonSimpleParams(params)
@@ -660,7 +682,7 @@ func (c *Compiler) compileAsyncGeneratorSelf(name, selfName string, params []*as
 	meta.BaseSlot = baseSlot
 	meta.CapturePrefixLen = computeCapturePrefixLen(wrapperIns, baseSlot, c.constants)
 	meta.ArgumentsSlot = argumentsSlot
-	meta.SkipArguments = !argumentsObserved(wrapperIns, argumentsSlot)
+	meta.SkipArguments = !argumentsObserved(wrapperIns, argumentsSlot, c.constants)
 	meta.SelfSlot = selfSlot
 	meta.IsAsync = true
 	// wrapper 的 [[Prototype]] 是 %AsyncGeneratorFunction.prototype%，

@@ -107,6 +107,33 @@ func (vm *VM) withHasBinding(owner object.Value, name string) (bool, error) {
 			return false, err
 		}
 		return !blocked, nil
+	case *object.GlobalObject:
+		found, err := vm.withHasProperty(o, name)
+		if err != nil || !found {
+			return false, err
+		}
+		// globalThis 的 @@unscopables 存在符号键槽里, 同时在 with(globalThis)
+		// 下必须按对象环境记录 HasBinding 判定 (规范 9.1.1.2.1)。
+		un, has := object.LookupSymbolPropertyDescriptorChain(o, object.GetGlobalSymbol("Symbol.unscopables"))
+		if !has {
+			return true, nil
+		}
+		val := un.Value
+		if acc, isAcc := val.(*object.Accessor); isAcc {
+			if acc.Getter == nil || !object.IsCallable(acc.Getter) {
+				val = object.UndefinedSingleton
+			} else {
+				val = object.CallFunction(acc.Getter, o)
+				if err := vm.checkCallbackErr(); err != nil {
+					return false, err
+				}
+			}
+		}
+		blocked, err := vm.unscopablesExcludesValue(val, name)
+		if err != nil {
+			return false, err
+		}
+		return !blocked, nil
 	default:
 		return vm.withHasProperty(owner, name)
 	}

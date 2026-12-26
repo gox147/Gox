@@ -114,6 +114,33 @@ type Object struct {
 	// 回收 —— 不能用全局 map[*Object] 做注册表, 否则每个新建 Realm 的原型
 	// 都会被全局表永久引用, 造成长跑内存漂移 (tools/memdrift)。
 	builtinSymbolOriginals map[uint64]Value
+	// privateMethodKeys 记录本对象上以私有键 (\x00<prefix>:<name>) 定义的
+	// **私有方法/访问器** (不含私有字段)。私有字段在实例/构造器上经
+	// OP_DEFINE_PRIVATE_FIELD 以普通数据属性落盘, 与静态私有方法同挂
+	// 构造器函数对象且都不可枚举, 单靠描述符无法区分; 于是由
+	// OP_SET_METHOD_DYN 在定义私有方法时登记, 供 PrivateSet 只读判定
+	// (privateWriteIsReadOnly) 查询。按需分配, 普通对象不付成本。
+	privateMethodKeys map[string]bool
+}
+
+// MarkPrivateMethod 登记 pk 为私有方法键 (由 OP_SET_METHOD_DYN 在定义私有
+// 方法/访问器时调用)。pk 为编译器混编码私有键。
+func (o *Object) MarkPrivateMethod(pk string) {
+	if o == nil || pk == "" {
+		return
+	}
+	if o.privateMethodKeys == nil {
+		o.privateMethodKeys = make(map[string]bool)
+	}
+	o.privateMethodKeys[pk] = true
+}
+
+// IsPrivateMethod 报告 pk 是否被登记为私有方法键。
+func (o *Object) IsPrivateMethod(pk string) bool {
+	if o == nil || o.privateMethodKeys == nil {
+		return false
+	}
+	return o.privateMethodKeys[pk]
 }
 
 // SetBuiltinSymbolOriginal 登记内建原型安装的原始 @@方法函数对象。

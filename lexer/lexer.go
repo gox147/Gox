@@ -475,9 +475,11 @@ func (l *Lexer) isRegexContext() bool {
 		// `)` 之后则是除法 (`(a) / 2` / `foo() / 2`)。
 		return l.lastRparenWasControl
 	case IDENTIFIER, INT_LITERAL, FLOAT_LITERAL, STRING_LITERAL, REGEX_LITERAL,
-		RBRACKET, BIGINT_LITERAL,
+		RBRACKET, BIGINT_LITERAL, PRIVATE_NAME,
 		THIS, TRUE, FALSE, NULL, UNDEFINED,
 		INC, DEC:
+		// PRIVATE_NAME 是 MemberExpression 的尾部 (`this.#x / 2` /
+		// `this.#x /= 1`), 其后 `/` 只能是除法或 /=, 不是正则起始。
 		return false
 	}
 	return true

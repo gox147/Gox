@@ -372,6 +372,11 @@ func (c *Compiler) collectVarBindingsStmt(stmt ast.Statement, out *[]varBinding,
 			}
 			return nil
 		}
+		// `var arguments` 与隐式 arguments 对象共用绑定: 不另分配槽, 更不能在
+		// 提升阶段发射 undefined 覆盖 arguments 对象 (见 sharedImplicitArgumentsBinding)。
+		if name == "arguments" && c.sharedImplicitArgumentsBinding() != nil {
+			return nil
+		}
 		sym := fn.Define(name, false)
 		sym.IsVarLike = true
 		sym.Declared = true
@@ -527,6 +532,13 @@ func (c *Compiler) declareFuncLayerVar(name string) (*Symbol, error) {
 			return nil, fmt.Errorf("SyntaxError: Identifier '%s' has already been declared", name)
 		}
 		return sym, nil
+	}
+	// `var arguments` 与隐式 arguments 对象共用槽 (不写进 scope.store,
+	// 以免同层的 `let arguments` 误报重复声明)。
+	if name == "arguments" {
+		if shared := c.sharedImplicitArgumentsBinding(); shared != nil {
+			return shared, nil
+		}
 	}
 	sym := fn.Define(name, false)
 	sym.IsVarLike = true
@@ -827,6 +839,50 @@ func (c *Compiler) withChainFor(sym *Symbol) []int {
 	return chain
 }
 
+// sharedImplicitArgumentsBinding 返回当前函数层与隐式 arguments 对象共用的 var 绑定。
+//
+// 规范 10.2.11 FunctionDeclarationInstantiation: 非严格简单形参函数里,
+// arguments 对象创建在 VariableEnvironment; 函数体的 `var arguments` 不新建
+// 绑定, 也不在提升阶段把槽写成 undefined, 而是与 arguments 对象共用同一个
+// 可变绑定, 只有执行到 `var arguments = v` 时才覆盖它。例如:
+//
+//	function f(){ return typeof arguments; var arguments = 42; }
+//	f(1,2,3) === "object"   // return 在前, 赋值未执行
+//
+// 形参 `arguments` 会直接禁用 arguments 对象, `let arguments` 是独立的词法
+// 绑定 —— 两者都不属于这里, 仍走普通符号解析。
+func (c *Compiler) sharedImplicitArgumentsBinding() *Symbol {
+	if c.currentArgumentsSlot < 0 {
+		return nil
+	}
+	arg := c.scope.FuncLayer().implicitArguments
+	if arg == nil || arg.Slot != c.currentArgumentsSlot {
+		return nil
+	}
+	return &Symbol{
+		Name:      "arguments",
+		Slot:      arg.Slot,
+		Depth:     arg.Depth,
+		IsVarLike: true,
+		Declared:  true,
+	}
+}
+
+// explicitArgumentsInCurrentFunc 返回**当前函数层**内显式声明的 arguments 绑定
+// (形参 / var / let / 解构目标), 不跨越函数层。
+//
+// 规范 FunctionDeclarationInstantiation: 隐式 arguments 对象的优先级低于当前
+// 函数自身的显式 arguments 绑定, 但**高于外层函数的同名绑定**。例如
+// `function f(){ var arguments=undefined; (function(){ return arguments.length; })(); }`
+// 内层函数读到的应是自己的 arguments 对象 (length=0), 而不是外层 f 的 undefined。
+func (c *Compiler) explicitArgumentsInCurrentFunc() *Symbol {
+	sym := c.scope.Resolve("arguments")
+	if sym != nil && sym.Depth >= c.scope.FuncLayer().Depth() {
+		return sym
+	}
+	return nil
+}
+
 // buildWithRef 为一个自由标识符构造常量池引用 (含回退目标)。
 // 回退口径与 compileIdentifier/emitLoad 保持一致: 全局符号 (或未绑定)
 // 按名回退全局, 局部符号回退槽位。
@@ -1077,15 +1133,14 @@ func (c *Compiler) declareOnce(name string, isConst, isFnDecl bool) (*Symbol, er
 // obj 与 key 各自只求值一次 —— 复合/逻辑赋值需要重复用到这个引用，
 // 但绝不能重复求值 `obj[f()] += v` 里的 f。
 
-// argumentsObserved 扫描函数体指令流, 判断 arguments 槽位是否被读取 (T2-4)。
+// argumentsObserved 扫描函数体指令流, 判断本函数的 arguments 槽位是否被读取 (T2-4)。
 //
-// 编译器为每个函数 (含箭头) 分配独立的 __arguments__ 槽位, 槽位号在函数
-// 作用域内唯一, 唯一的读取指令是 OP_LOAD <argumentsSlot> (标识符引用、
-// typeof、展开、解构都汇到这里)。内层函数的 `arguments` 解析到**它自己**
-// 的槽位 (见 compileFunctionSelf 的注释: 简化为所有函数都有独立 arguments),
-// 不会经捕获读外层槽位; 直接 eval 的代码不经 currentArgumentsSlot 编译,
-// 也读不到本槽位。因此只扫本函数指令流即可, 无需保守全保留。
-func argumentsObserved(ins bytecode.Instructions, argumentsSlot int) bool {
+// 读取指令是 OP_LOAD <argumentsSlot> (标识符引用、typeof、展开、解构都汇到这里)。
+// 除本函数直接读取外, 箭头函数词法继承本函数的 arguments 槽位: 它会经捕获前缀
+// 引用本函数的槽位 (OP_LOAD <外层argumentsSlot>), 因此若任一内层函数元数据的
+// CapturePrefixLen 越过 argumentsSlot, 本函数就必须物化 arguments 对象。
+// 直接 eval 的代码不经 currentArgumentsSlot 编译, 也读不到本槽位。
+func argumentsObserved(ins bytecode.Instructions, argumentsSlot int, consts *bytecode.ConstantPool) bool {
 	if argumentsSlot < 0 {
 		return false
 	}
@@ -1093,6 +1148,13 @@ func argumentsObserved(ins bytecode.Instructions, argumentsSlot int) bool {
 		op, operand := bytecode.ReadInstruction(ins, off)
 		if op == bytecode.OP_LOAD && int(operand) == argumentsSlot {
 			return true
+		}
+		if (op == bytecode.OP_FUNCTION || op == bytecode.OP_ARROW_FUNC || op == bytecode.OP_CLOSURE) && consts != nil {
+			if sub, ok := consts.Get(uint16(operand)).(*bytecode.FunctionMetadata); ok && sub != nil {
+				if sub.CapturePrefixLen > argumentsSlot {
+					return true
+				}
+			}
 		}
 	}
 	return false

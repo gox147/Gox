@@ -26,6 +26,9 @@ func (vm *VM) consumeEvalMark(fn object.Value) {
 	if v, ok := vm.globals.Get("eval"); ok && v == fn {
 		thisVal, callerStrict := vm.callerEvalContext()
 		object.SetDirectEvalThis(thisVal, callerStrict)
+		// 直接 eval 词法继承调用者帧的 arguments 对象 (词法环境的组成部分):
+		// 间接 eval 不置, 让源码里的 arguments 按全局环境解析。
+		object.SetDirectEvalArguments(vm.callerEvalArguments(vm.currentFrame()))
 		// 命名函数表达式自引用绑定: 调用者帧闭包的 SelfSlot (非 -1) 即函数名
 		// 绑定所在槽。传给 eval 内建, 让严格直接 eval 对它的赋值抛 TypeError
 		// (此前 eval 看不到局部绑定, 按未声明赋值抛 ReferenceError)。
@@ -43,8 +46,22 @@ func (vm *VM) consumeEvalMark(fn object.Value) {
 		// (默认值/rest/解构) 时, eval 代码 varNames 含 "arguments" 是
 		// SyntaxError。判定依据闭包元数据 (编译期从 AST 写入, rest 解构 +
 		// 预收集形态的 IsRest 会被清掉, 不能运行期从 Parameters 推导)。
+		// 箭头函数无自己的 arguments 绑定 (词法继承外层), 只有当形参列表
+		// 显式绑定了名为 arguments 的参数时, 才会与 eval 的 var arguments 冲突。
 		if frame := vm.currentFrame(); frame != nil && frame.Closure != nil && frame.Closure.Fn != nil {
-			object.SetDirectEvalNonSimpleParams(frame.Closure.Fn.HasNonSimpleParams)
+			fn := frame.Closure.Fn
+			nonSimple := fn.HasNonSimpleParams
+			if fn.IsArrow {
+				hasArgumentsParam := false
+				for _, ps := range fn.Parameters {
+					if ps.Name == "arguments" {
+						hasArgumentsParam = true
+						break
+					}
+				}
+				nonSimple = nonSimple && hasArgumentsParam
+			}
+			object.SetDirectEvalNonSimpleParams(nonSimple)
 		} else {
 			object.SetDirectEvalNonSimpleParams(false)
 		}
@@ -63,6 +80,36 @@ func (vm *VM) consumeEvalMark(fn object.Value) {
 			stdlib.MarkDirectEvalInit()
 		}
 	}
+}
+
+// callerEvalArguments 取调用者帧的 arguments 对象, 供直接 eval 词法继承。
+// SkipArguments 优化下调用者帧可能尚未物化 arguments; 此时按 ArgCount 与形参
+// 槽按需物化并写回调用者帧, 保证 eval 里的 arguments 与调用者后续引用是同一
+// 对象 (且映射参数同步)。调用者没有自己的 arguments 槽 (箭头 / eval 壳) 时
+// 返回 nil, eval 包装函数按全局环境解析 arguments。
+func (vm *VM) callerEvalArguments(frame *Frame) object.Value {
+	if frame == nil || frame.Closure == nil || frame.Closure.Fn == nil {
+		return nil
+	}
+	fn := frame.Closure.Fn
+	if fn.ArgumentsSlot < 0 || fn.ArgumentsSlot >= len(frame.Locals) {
+		return nil
+	}
+	if args, ok := frame.Locals[fn.ArgumentsSlot].(*object.Array); ok && args.IsArguments {
+		return args
+	}
+	values := make([]object.Value, frame.ArgCount)
+	for i := range values {
+		slot := fn.BaseSlot + i
+		if slot < len(frame.Locals) && frame.Locals[slot] != nil {
+			values[i] = frame.Locals[slot]
+		} else {
+			values[i] = object.UndefinedSingleton
+		}
+	}
+	args := newArgumentsObject(frame.Closure, values, frame, fn.BaseSlot)
+	frame.Locals[fn.ArgumentsSlot] = args
+	return args
 }
 
 // visiblePrivateKeys 从调用帧还原调用点可见的私有名 → per-evaluation 运行时键
@@ -293,7 +340,7 @@ func evalFileVM(path string, moduleEE, t262 bool) (*VM, error) {
 
 	// evalTopLevel=false: 本入口是 Script/Module 语境的 Go 侧求值, 不是 JS
 	// eval 语境; 顶层 using 已由 parser.usingAllowed (script 顶层为 false) 拦截。
-	c, err := compileSourceOpts(string(code), false, moduleEE, false, false, nil, false, nil)
+	c, err := compileSourceOpts(string(code), false, moduleEE, false, false, nil, false, nil, false)
 	if err != nil {
 		if isTS {
 			err = remapSourceError(err, lineMap)
@@ -373,7 +420,7 @@ func EvalModuleFileVMWithGlobals(path string, globals *runtime.Environment) (*VM
 	// 顶层 this=undefined / 顶层声明进模块命名空间), 也要按模块早错规则拦截
 	// (重复导出名 / 未声明导出 / 顶层 return·yield 等) —— 二者互补, 缺一则
 	// test262 的 module 负例漏拦 (rTI1PN) 或模块语义不落地 (rNR2Zk)。
-	c, err := compileSourceOpts(string(code), true, true, false, false, nil, false, nil)
+	c, err := compileSourceOpts(string(code), true, true, false, false, nil, false, nil, false)
 	if err != nil {
 		if isTS {
 			err = remapSourceError(err, lineMap)

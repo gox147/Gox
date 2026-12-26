@@ -100,6 +100,8 @@ bench-results/.goja-build-err
 # 存档：留着会让 bench-results/ 每跑一次就多几个文件，把真正的跨版本存档淹掉。
 bench-results/perf-probe-*.json
 bench-results/perf-stress-*.json
+# tools/memdrift 的 go test 观测产物：同属探针输出，不入库。
+bench-results/memdrift-*.json
 # 4K 呈现 A/B 基准（scripts/bench-present-4k.sh）的 txt 口径产物：同属观测产物，
 # 结论写进提交信息/文档，文件本身不入库。
 bench-results/present-4k-*.txt

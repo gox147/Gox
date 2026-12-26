@@ -159,6 +159,22 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 	c.strict = true
 	defer func() { c.strict = prevStrict }()
 
+	// 类内部不可变名字绑定 (规范 ClassDefinitionEvaluation 的 classBinding):
+	// 类求值期间 (含 extends 表达式 / 方法体 / 构造器 / 字段初始化器 / 静态块)
+	// 的类名解析到这个外层帧隐藏槽 (值 = 构造器), 而非外层同名变量。槽在
+	// heritage 求值前就位但值为 nil (TDZ): `class x extends x {}` 里读 x 抛
+	// ReferenceError (name-binding/in-extends-expression-assigned); 待构造器
+	// 造好后再写入类值 (下方 OP_DUP + OP_STORE), 之后方法体读到类自身
+	// (scope-name-lex-close 族)。
+	classBindSlot := -1
+	prevClassBindName, prevClassBindSlot := c.classBindingName, c.classBindingSlot
+	if className != "" && className != "<anonymous>" {
+		classBindSlot = c.allocHiddenSlot()
+		c.classBindingName = className
+		c.classBindingSlot = classBindSlot
+	}
+	defer func() { c.classBindingName, c.classBindingSlot = prevClassBindName, prevClassBindSlot }()
+
 	// 父类名 (super 引用目标)。Identifier 形式直接用其名; 任意表达式形式
 	// (如 `extends Temporal.Duration` / `extends mixin(Base)`) 先把表达式
 	// 求值到一个**合成局部变量**, 再把该变量名当作 superName —— 这样后续
@@ -166,7 +182,7 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 	// emitSuperLoad(名字) 机制, 无需为每种语境另设表达式求值路径。
 	superName := ""
 	if superClass != nil {
-		if ident, ok := superClass.(*ast.Identifier); ok {
+		if ident, ok := superClass.(*ast.Identifier); ok && ident.Value != className {
 			superName = ident.Value
 		} else {
 			c.superClassSeq++
@@ -191,6 +207,27 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 			superName = tmp
 		}
 	}
+
+	// 私有名前缀: 类名 + 全局序号保证唯一 (同名类/嵌套类互不串槽)。
+	// 序号只用于键混编, 不影响任何可观察行为。整块前移——计算属性名里的
+	// 私有名 (`[self.#f] = 1`) 在类定义期求值, 需要此时 privateEnvs 已就位。
+	c.privateClassSeq++
+
+	prevPrefix := c.currentPrivatePrefix
+	c.currentPrivatePrefix = fmt.Sprintf("%s\x01%d", className, c.privateClassSeq)
+
+	// 每次 class 求值生成专属私有键前缀 (运行期唯一 brand), 并存进隐藏局部
+	// 槽; 本类声明的私有名解析到该槽。嵌套类私有名解析沿 privateEnvs 栈
+	// 向外查找声明帧。
+	privNames := collectPrivateNames(methods, statics, fields)
+	prevEnvLen := len(c.privateEnvs)
+	if len(privNames) > 0 {
+		privSlot := c.allocHiddenSlot()
+		c.emitter.EmitNoOperand(bytecode.OP_NEW_PRIVATE_BASE)
+		c.emitter.Emit(bytecode.OP_STORE, uint16(privSlot))
+		c.privateEnvs = append(c.privateEnvs, privateEnvFrame{slot: privSlot, names: privNames})
+	}
+	defer func() { c.privateEnvs = c.privateEnvs[:prevEnvLen] }()
 
 	// 实例字段计算键预求值 (r85): 规范 ClassDefinitionEvaluation 按
 	// ClassElementList 逐个执行 ClassElementEvaluation, FieldDefinition 的
@@ -250,22 +287,7 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 
 	// 私有名前缀: 类名 + 全局序号保证唯一 (同名类/嵌套类互不串槽)。
 	// 序号只用于键混编, 不影响任何可观察行为。
-	c.privateClassSeq++
-	prevPrefix := c.currentPrivatePrefix
-	c.currentPrivatePrefix = fmt.Sprintf("%s\x01%d", className, c.privateClassSeq)
-
-	// 每次 class 求值生成专属私有键前缀 (运行期唯一 brand), 并存进隐藏局部
-	// 槽; 本类声明的私有名解析到该槽。嵌套类私有名解析沿 privateEnvs 栈
-	// 向外查找声明帧。
-	privNames := collectPrivateNames(methods, statics, fields)
-	prevEnvLen := len(c.privateEnvs)
-	if len(privNames) > 0 {
-		privSlot := c.allocHiddenSlot()
-		c.emitter.EmitNoOperand(bytecode.OP_NEW_PRIVATE_BASE)
-		c.emitter.Emit(bytecode.OP_STORE, uint16(privSlot))
-		c.privateEnvs = append(c.privateEnvs, privateEnvFrame{slot: privSlot, names: privNames})
-	}
-	defer func() { c.privateEnvs = c.privateEnvs[:prevEnvLen] }()
+	// (c.privateClassSeq++ 已随前缀块前移到计算键预求值之前)
 
 	// 实例语境 home (roiE5Z): constructor / 实例方法 / 字段初始化器的
 	// [[HomeObject]] = <className>.prototype。匿名类表达式没有可加载的
@@ -294,6 +316,12 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 	c.currentSuperClass = prevSuper
 	ctorIdx := c.constants.AddConstant(ctorMeta)
 	c.emitter.Emit(bytecode.OP_FUNCTION, ctorIdx) // [ctor]
+	// 类内部名字绑定 = 构造器: 先于方法/静态成员编译落槽, 供其体内的类名
+	// 解析 (OP_LOAD 该槽) 读到类自身。
+	if classBindSlot >= 0 {
+		c.emitter.EmitNoOperand(bytecode.OP_DUP)
+		c.emitter.Emit(bytecode.OP_STORE, uint16(classBindSlot))
+	}
 
 	// 创建 prototype 对象
 	c.emitter.EmitNoOperand(bytecode.OP_NEW_OBJECT) // [ctor, proto]
@@ -501,7 +529,7 @@ func (c *Compiler) compileStaticInitFn(className, superName string, statics []*a
 	meta.BaseSlot = baseSlot
 	meta.CapturePrefixLen = computeCapturePrefixLen(fnIns, baseSlot, c.constants)
 	meta.ArgumentsSlot = argumentsSlot
-	meta.SkipArguments = !argumentsObserved(fnIns, argumentsSlot)
+	meta.SkipArguments = !argumentsObserved(fnIns, argumentsSlot, c.constants)
 	meta.IsStrict = true
 	meta.Positions = toSrcPosList(fnSrcPositions)
 	meta.PrivateEnvs = c.snapshotPrivateEnvs()
@@ -873,7 +901,7 @@ func (c *Compiler) compileClassConstructor(fields []*ast.ClassField, ctor *ast.C
 	meta.BaseSlot = baseSlot
 	meta.CapturePrefixLen = computeCapturePrefixLen(fnIns, baseSlot, c.constants)
 	meta.ArgumentsSlot = argumentsSlot
-	meta.SkipArguments = !argumentsObserved(fnIns, argumentsSlot)
+	meta.SkipArguments = !argumentsObserved(fnIns, argumentsSlot, c.constants)
 	meta.HasNonSimpleParams = ctor != nil && hasNonSimpleParams(ctor.Parameters)
 	meta.IsStrict = c.strict
 	// 带 extends 的类构造器是派生构造器: super() 前 this 处于 TDZ, 正常返回

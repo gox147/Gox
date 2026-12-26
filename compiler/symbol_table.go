@@ -37,25 +37,45 @@ type SymbolScope struct {
 	parent   *SymbolScope       // 外层作用域
 	depth    int                // 作用域深度
 	nextSlot int                // 下一个可用槽位
+	// peak 记录同一函数层内曾分配到的最大槽位数 (高水位)。
+	// 块作用域退出后父层 nextSlot 会回退, 但块内已编译的 OP_LOAD/STORE
+	// 仍引用那些更高的槽号; 帧的 NumLocals 必须按峰值分配, 否则块内
+	// TDZ 自引用 (如 `{ let x = x + 1; }`) 会触发 "LOAD slot N out of range"
+	// 而不是规范的 ReferenceError。同一函数层的块共享这颗高水位, 函数层
+	// 切换时另起一颗 (初值为 baseSlot = 父层 NumLocals)。
+	peak *int
 
 	// isFunc 标记这是函数作用域层 (函数体/顶层全局)。var 声明沿作用域链
 	// 登记到最近的一层 —— 这就是 var 函数作用域语义在编译期的落点。
 	isFunc bool
+
+	// implicitArguments 指向本函数层隐式 arguments 对象的绑定 ("__arguments__")。
+	// 它**不**登记在 store 里, 因此不会与 `let arguments` / 形参 `arguments`
+	// 的符号解析冲突; 仅用于 var 提升阶段识别 `var arguments` 与 arguments
+	// 对象共用同一可变绑定 (规范 10.2.11 FunctionDeclarationInstantiation)。
+	implicitArguments *Symbol
 }
 
 // NewSymbolScope 创建新的作用域。
 func NewSymbolScope(parent *SymbolScope) *SymbolScope {
 	depth := 0
 	nextSlot := 0
+	var peak *int
 	if parent != nil {
 		depth = parent.depth + 1
 		nextSlot = parent.nextSlot
+		peak = parent.peak
+	}
+	if peak == nil {
+		v := nextSlot
+		peak = &v
 	}
 	return &SymbolScope{
 		store:    make(map[string]*Symbol),
 		parent:   parent,
 		depth:    depth,
 		nextSlot: nextSlot,
+		peak:     peak,
 	}
 }
 
@@ -70,6 +90,9 @@ func (s *SymbolScope) Define(name string, isConst bool) *Symbol {
 	}
 	s.store[name] = sym
 	s.nextSlot++
+	if s.nextSlot > *s.peak {
+		*s.peak = s.nextSlot
+	}
 	return sym
 }
 
@@ -93,9 +116,13 @@ func (s *SymbolScope) ResolveLocal(name string) *Symbol {
 	return nil
 }
 
-// NumLocals 返回当前作用域及其父作用域中的总变量数
-// (实际上返回最深作用域的 nextSlot)。
+// NumLocals 返回当前作用域及其父作用域中的总变量数。
+// 取本函数层高水位与当前 nextSlot 的较大者 —— 块作用域退出后仍须容纳
+// 块内已发射指令引用的槽位 (见 peak 字段注释)。
 func (s *SymbolScope) NumLocals() int {
+	if *s.peak > s.nextSlot {
+		return *s.peak
+	}
 	return s.nextSlot
 }
 
@@ -116,6 +143,15 @@ func (s *SymbolScope) Parent() *SymbolScope { return s.parent }
 func NewFunctionScope(parent *SymbolScope) *SymbolScope {
 	sc := NewSymbolScope(parent)
 	sc.isFunc = true
+	if parent != nil {
+		// 子函数另起高水位, 初值取父层 NumLocals (= baseSlot): 既保证帧
+		// locals 覆盖捕获前缀, 又不把父函数里其它块的槽位算进本函数。
+		v := parent.NumLocals()
+		sc.peak = &v
+		if sc.nextSlot < v {
+			sc.nextSlot = v
+		}
+	}
 	return sc
 }
 
