@@ -74,9 +74,9 @@
 | `@goxjs/goxjs-mobile-ios-iphonesimulator-arm64` | `libgox.a` + `libgox.h` |
 
 子包**定义**（单一真源）在主仓 `packaging/npm-mobile/<dirname>/metadata.json`，经
-`scripts/gen-npm-mobile-pkgs.py` 生成到 `npm/packages/<dirname>/{package.json,README.md}`；
+`scripts/gen-npm-mobile-pkgs.py` 生成到 `npm/packages/<dirname>/{package.json,README.md,LICENSE}`；
 **产物目录** `dist/npm-mobile-pkgs/<dirname>/` 是构建输出（`dist/` 已 gitignore），由
-`build-npm-mobile.sh` 把生成的 `package.json`/`README.md` 拷进去、再落产物与清单。
+`build-npm-mobile.sh` 把生成的 `package.json`/`README.md`/`LICENSE` 拷进去、再落产物与清单。
 
 > 定义为什么放主仓而不是 `npm/`：`npm/` 是独立仓库（`gox-npm`）的 git submodule，
 > 定义放进子模块就脱离主仓版本管理、也没法跟 `scripts/`、`release.yml` 一起 review。
@@ -98,8 +98,8 @@ bash scripts/fetch-mobile-libs.sh --check-only # 只校验，不落盘（CI 可�
 | 文件 | 作用 |
 |---|---|
 | `packaging/npm-mobile/<dirname>/metadata.json`（新增，**单一真源**） | 4 个平台子包的元数据定义（主仓可版本管理） |
-| `scripts/gen-npm-mobile-pkgs.py`（新增） | 从上面的定义生成 `npm/packages/<dirname>/{package.json,README.md}`；`--check` 供 CI 断言已同步 |
-| `npm/packages/goxjs-mobile-*/{package.json,README.md}`（生成物） | 4 个平台子包的 npm 身份与包页面文案 |
+| `scripts/gen-npm-mobile-pkgs.py`（新增） | 从上面的定义生成 `npm/packages/<dirname>/{package.json,README.md,LICENSE}`；`--check` 供 CI 断言已同步 |
+| `npm/packages/goxjs-mobile-*/{package.json,README.md,LICENSE}`（生成物） | 4 个平台子包的 npm 身份、包页面文案与许可文件 |
 | `scripts/build-npm-mobile.sh`（重写） | 编 android/harmony/ios 的 libgox，staging 成 `dist/npm-mobile-pkgs/<dirname>/`（含生成的 `manifest.json`）；子包表从 `packaging/npm-mobile/` 读，不硬编码 |
 | `scripts/fetch-mobile-libs.sh`（重写） | 消费端：从已装的平台子包校验 `goxVersion` + 逐产物 `sha256`，再放进三平台壳工程 |
 | `scripts/check-registries.py` | 检查4 改为主包 `files` **不含 `mobile/`**；新增检查5「移动端子包自洽」（命名/版本/清单；对存在的 staging 逐产物比对 sha256） |

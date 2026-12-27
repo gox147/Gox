@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""从 packaging/npm-mobile/<dirname>/metadata.json 生成子包的 package.json + README.md。
+"""从 packaging/npm-mobile/<dirname>/metadata.json 生成子包定义与许可文件。
 
 单一真源 = **主仓** `packaging/npm-mobile/<dirname>/metadata.json`（可版本管理、不走
-gox-npm 子模块）。本脚本把它展开成 npm 真正需要的两个 committed 文件：
+gox-npm 子模块）。本脚本把它展开成 npm 真正需要的三个 committed 文件：
 
     npm/packages/<dirname>/package.json   ← name/version/files/… （身份，npm publish 认这个）
     npm/packages/<dirname>/README.md      ← 包页面文案（npm 自动收录）
+    npm/packages/<dirname>/LICENSE        ← 主仓 LICENSE 的副本（npm 许可字段指向它）
 
 为什么要有这一层（而不是让 build-npm-mobile.sh 直接读 metadata.json）：
     npm publish 读的是**包目录里的 package.json**，它是 npm 的硬契约，不能省。
@@ -69,7 +70,7 @@ def render_package_json(meta, version):
         "name": meta["name"],
         "version": version,
         "description": meta["description"],
-        "license": "MIT",
+        "license": "SEE LICENSE IN LICENSE",
         "repository": {
             "type": "git",
             "url": "git+https://github.com/gox147/Gox.git",
@@ -108,6 +109,11 @@ bash scripts/fetch-mobile-libs.sh     # 校验 goxVersion + sha256 后拷贝
 
 - 版本必须与引擎一致（壳工程 ↔ 引擎错配是运行时才崩，编译期拦不住）。
 - 完整分发策略见 Gox 仓库的 `app/MOBILE-DISTRIBUTION.md`。
+
+## License
+
+[MIT-NC Non-Commercial License](https://github.com/14752222/Gox/blob/main/LICENSE)。
+仅限非商业使用；完整条款见随包附带的 `LICENSE` 文件。
 """
 
 
@@ -115,6 +121,8 @@ def main():
     check = "--check" in sys.argv
     version = read_version()
     defs = load_defs()
+    with open(os.path.join(ROOT, "LICENSE"), encoding="utf-8") as f:
+        license_text = f.read()
 
     problems = []
     written = []
@@ -124,7 +132,8 @@ def main():
         want_pj = render_package_json(meta, version)
         want_rd = render_readme(meta, version)
 
-        for rel, want in (("package.json", want_pj), ("README.md", want_rd)):
+        for rel, want in (("package.json", want_pj), ("README.md", want_rd),
+                          ("LICENSE", license_text)):
             path = os.path.join(out_dir, rel)
             if check:
                 if not os.path.isfile(path):
@@ -133,11 +142,12 @@ def main():
                     continue
                 with open(path, encoding="utf-8") as f:
                     got = f.read()
-                # README 允许包维护者手改；只有 package.json 是硬生成物，必须逐字一致。
-                if rel == "package.json" and got != want:
+                # README 允许包维护者手改；package.json 与 LICENSE 是硬生成物，必须逐字一致。
+                if rel in ("package.json", "LICENSE") and got != want:
+                    source = src if rel == "package.json" else "LICENSE"
                     problems.append(
-                        "npm/packages/%s/package.json 与 %s 不同步（跑 gen-npm-mobile-pkgs.py 刷新）"
-                        % (dirname, src))
+                        "npm/packages/%s/%s 与 %s 不同步（跑 gen-npm-mobile-pkgs.py 刷新）"
+                        % (dirname, rel, source))
             else:
                 os.makedirs(out_dir, exist_ok=True)
                 with open(path, "w", encoding="utf-8", newline="\n") as f:

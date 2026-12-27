@@ -9,11 +9,12 @@ packaging/npm-mobile/<dirname>/metadata.json     ← 定义（可版本管理，
                         ▼
 npm/packages/<dirname>/package.json              ← npm 真正认的身份（生成物）
 npm/packages/<dirname>/README.md                 ← 包页面文案（生成物）
+npm/packages/<dirname>/LICENSE                   ← 主仓 LICENSE 副本（生成物）
 ```
 
 **为什么不直接改 `npm/packages/`？** 因为 `npm/` 是独立仓库（`gox-npm`）的 git submodule，
 定义放在子模块里就脱离主仓版本管理、也没法跟 `scripts/`、`release.yml` 一起 review。
-所以定义**上移到主仓** `packaging/npm-mobile/`，`npm/packages/` 下的两个文件只当**生成产物**。
+所以定义**上移到主仓** `packaging/npm-mobile/`，`npm/packages/` 下的文件只当**生成产物**。
 
 ## 子包是什么
 
@@ -62,7 +63,7 @@ npm i @goxjs/goxjs-mobile-android-arm64-v8a   # 按需，一条命令
 ## 加/改一个子包
 
 1. 在 `packaging/npm-mobile/` 下新建 `<dirname>/metadata.json`（`dirname` 必须 `goxjs-mobile-<platform>-<abi>`）。
-2. 跑 `python3 scripts/gen-npm-mobile-pkgs.py` 生成 `npm/packages/<dirname>/{package.json,README.md}`。
+2. 跑 `python3 scripts/gen-npm-mobile-pkgs.py` 生成 `npm/packages/<dirname>/{package.json,README.md,LICENSE}`。
 3. 在 `npm/packages/` 所在的 gox-npm 子模块里 commit 生成物，并在主仓更新 submodule 指针。
 4. `scripts/build-npm-mobile.sh` 会自动认到新子包（它从 `packaging/npm-mobile/` 读表，不硬编码）。
 5. `scripts/check-registries.py` 检查5 会校验命名/版本/清单自洽，漏了同步会红。

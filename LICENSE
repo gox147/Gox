@@ -1,16 +1,31 @@
-MIT License
+MIT-NC License (Non-Commercial)
 
 Copyright (c) 2026 14752222 (Gox)
 
+This license is based on the MIT License and adds a non-commercial-use
+restriction. It is a custom license and is not an OSI-approved license.
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+in the Software without restriction for non-commercial purposes only, including
+without limitation the rights to use, copy, modify, merge, publish, distribute,
+and sublicense copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+2. Non-commercial use only. You may not use the Software, in whole or in part,
+   for commercial advantage, monetary compensation, or any other commercial
+   purpose without the prior written permission of the copyright holder. This
+   includes, but is not limited to, selling the Software or modified versions,
+   using the Software to develop or provide a product or service that is sold,
+   licensed, or otherwise offered for commercial advantage, and using the
+   Software in a business operation primarily intended to generate revenue.
+
+3. Any sublicense or distribution of the Software must include this license
+   and preserve the non-commercial-use restriction above. You may not remove,
+   disable, or bypass that restriction.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

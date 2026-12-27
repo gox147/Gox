@@ -12,11 +12,11 @@
 #      顶到 ~72MB —— 所以按「平台 × ABI」拆成独立子包，谁用谁装。
 #
 # 子包目录 = `npm/packages/<dirname>/package.json`（**committed 生成物**，本脚本只读它、
-# 不改它）+ 本脚本拷进去的产物 + 生成的 manifest.json。所有产物落到
+# 不改它）+ README.md/LICENSE + 本脚本拷进去的产物 + 生成的 manifest.json。所有产物落到
 # `dist/npm-mobile-pkgs/<dirname>/`，CI 直接从这些目录 `npm publish`。
 #
 # ⚠️ 子包定义的**单一真源**在主仓 `packaging/npm-mobile/<dirname>/metadata.json`
-#    （可版本管理，不进 gox-npm 子模块）。`npm/packages/<dirname>/{package.json,README.md}`
+#    （可版本管理，不进 gox-npm 子模块）。`npm/packages/<dirname>/{package.json,README.md,LICENSE}`
 #    是 `scripts/gen-npm-mobile-pkgs.py` 从它生成的产物 —— 要加/改子包，改主仓的
 #    metadata.json 再跑一次生成器，**不要手改 npm/packages/ 下的文件**（会被覆盖）。
 #    本脚本的 subpkg_dirname 表也从这些定义读（见下面 load_subpkg_table），不再硬编码。
@@ -132,10 +132,10 @@ subpkg_dirname() { # subpkg_dirname <platform> <abi>  → 打印 dirname，未�
   return 1
 }
 
-# 在 $OUT 下建一个干净的子包目录，并把 committed 的 package.json / README.md 拷进去。
+# 在 $OUT 下建一个干净的子包目录，并把 committed 的 package.json / README.md / LICENSE 拷进去。
 # package.json 是子包的"身份"（name/version/files/access），必须先在
 # npm/packages/<dirname>/ 里存在 —— 否则这个平台就是没定义，直接报错而不是凑一个。
-# README.md 不是 files 白名单项，但 npm 会自动收录包目录里的 README（包页面要用）。
+# README.md 与 LICENSE 不是 files 白名单项，但 npm 会自动收录（包页面与许可展示要用）。
 init_subpkg() { # init_subpkg <dirname>
   local dir="$OUT/$1"
   local src="npm/packages/$1/package.json"
@@ -151,6 +151,11 @@ init_subpkg() { # init_subpkg <dirname>
   mkdir -p "$dir"
   cp "$src" "$dir/package.json"
   [ -f "npm/packages/$1/README.md" ] && cp "npm/packages/$1/README.md" "$dir/README.md"
+  if [ ! -f "npm/packages/$1/LICENSE" ]; then
+    echo "error: 子包许可证缺失：npm/packages/$1/LICENSE（跑 gen-npm-mobile-pkgs.py 生成）" >&2
+    return 1
+  fi
+  cp "npm/packages/$1/LICENSE" "$dir/LICENSE"
 }
 
 # 扫描一个子包目录，生成 manifest.json。只认这三种文件名，顺序固定 ⇒ 可复现。
