@@ -4,6 +4,6 @@
   "description": "Gox 运行时在 HarmonyOS 上的 NAPI 导出面 (libgox.so / buildmode=c-shared)",
   "main": "",
   "author": "Gox",
-  "license": "MIT-NC",
+  "license": "MITNC-1.0",
   "types": "./index.d.ts"
 }

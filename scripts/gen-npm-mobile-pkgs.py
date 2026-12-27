@@ -112,8 +112,8 @@ bash scripts/fetch-mobile-libs.sh     # 校验 goxVersion + sha256 后拷贝
 
 ## License
 
-[MIT-NC Non-Commercial License](https://github.com/14752222/Gox/blob/main/LICENSE)。
-仅限非商业使用；完整条款见随包附带的 `LICENSE` 文件。
+[MITNC-1.0 License (No Claude / No Anthropic)](https://github.com/14752222/Gox/blob/main/LICENSE)。
+完整条款见随包附带的 `LICENSE` 文件。
 """
 
 

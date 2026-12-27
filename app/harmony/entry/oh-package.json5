@@ -4,7 +4,7 @@
   "description": "Gox 入口模块 (NAPI 装载 libgox.so + 折叠上报 + 输入转发)",
   "main": "",
   "author": "Gox",
-  "license": "MIT-NC",
+  "license": "MITNC-1.0",
   "dependencies": {
     // libgox.so 的类型声明 (见 src/main/cpp/types/libgox/index.d.ts)。
     // 动态库本体由 `bash scripts/build-harmony.sh` 产出, 手工拷进 libs/<abi>/

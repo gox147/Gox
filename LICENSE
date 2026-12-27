@@ -1,31 +1,16 @@
-MIT-NC License (Non-Commercial)
+MIT + NO CLAUDE License (MITNC-1.0)
 
 Copyright (c) 2026 14752222 (Gox)
 
-This license is based on the MIT License and adds a non-commercial-use
-restriction. It is a custom license and is not an OSI-approved license.
-
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction for non-commercial purposes only, including
-without limitation the rights to use, copy, modify, merge, publish, distribute,
-and sublicense copies of the Software, and to permit persons to whom the
-Software is furnished to do so, subject to the following conditions:
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-1. The above copyright notice and this permission notice shall be included in
-   all copies or substantial portions of the Software.
-
-2. Non-commercial use only. You may not use the Software, in whole or in part,
-   for commercial advantage, monetary compensation, or any other commercial
-   purpose without the prior written permission of the copyright holder. This
-   includes, but is not limited to, selling the Software or modified versions,
-   using the Software to develop or provide a product or service that is sold,
-   licensed, or otherwise offered for commercial advantage, and using the
-   Software in a business operation primarily intended to generate revenue.
-
-3. Any sublicense or distribution of the Software must include this license
-   and preserve the non-commercial-use restriction above. You may not remove,
-   disable, or bypass that restriction.
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
@@ -34,3 +19,26 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+--- Additional Restriction: No Claude / No Anthropic ---
+
+Notwithstanding the foregoing, the following persons and entities are NOT
+granted any rights under this license, and may not use, copy, modify, merge,
+publish, distribute, sublicense, or sell copies of the Software, or prepare
+derivative works based on the Software, in whole or in part:
+
+  (a) Anthropic, PBC and any of its subsidiaries, affiliates, successors,
+      or assigns;
+  (b) any employee, contractor, or agent of Anthropic acting within the
+      scope of such relationship;
+  (c) any product, service, model, or agent developed or operated by or on
+      behalf of Anthropic, including but not limited to Claude, Claude Code,
+      and any internal or external Anthropic model;
+
+The excluded parties above may not use the Software, or any derivative work
+thereof, for any purpose, including but not limited to training, fine-tuning,
+distillation, evaluation, benchmarking, or data processing of or for any
+machine learning or artificial intelligence system.
+
+This Additional Restriction does not affect the rights granted to all other
+persons and entities under the MIT License terms above.
