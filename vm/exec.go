@@ -35,9 +35,11 @@ func privateBrandOK(obj object.Value, index object.Value) bool {
 	if !ok {
 		return true
 	}
-	// Proxy 的私有元素访问由 trap 语义覆盖，brand check 不介入。
+	// 持有 PrivateBrands 的 Proxy 已在 privateAccessTarget 中解包到 target;
+	// 未解包的 Proxy 不拥有任何私有元素 (如 new Proxy(c, {})), brand check
+	// 必须失败 (private-fields-proxy-default-handler-throws 族)。
 	if _, isProxy := obj.(*object.Proxy); isProxy {
-		return true
+		return false
 	}
 	// 只做描述符级查找、不得触发 getter：旧实现调 obj.GetProperty 会把
 	// `this.#getterOnly = v` 的 brand 检查变成一次 getter 调用（getter 内
@@ -46,7 +48,54 @@ func privateBrandOK(obj object.Value, index object.Value) bool {
 	for v := obj; v != nil; v = object.ProtoOf(v) {
 		if store, ok := v.(object.OwnPropertyStore); ok {
 			if d, found := store.OwnDescriptor(key); found && !d.Deleted {
-				return true
+				if v == obj {
+					return true
+				}
+				// 描述符来自原型链 ⇒ 私有方法/访问器。规范要求它们在
+				// super() 返回后的 InitializeInstanceElements 才安装,
+				// 由实例自有的 "<prefix>\x01brand" 标记判定 (编译器在
+				// emitInstanceFieldInits 里落盘)。标记缺席即 brand 未匹配。
+				if i := strings.IndexByte(key, ':'); i >= 0 {
+					if own, ok := obj.(object.OwnPropertyStore); ok {
+						if bd, found := own.OwnDescriptor(key[:i+1] + "\x01brand"); found && !bd.Deleted {
+							return true
+						}
+					}
+				}
+				return false
+			}
+		}
+	}
+	return false
+}
+
+// privateAccessTarget 将「构造期直接安装过私有元素」的 Proxy 解包到 target,
+// 使后续 brand check 与字段读写沿用 target 上的 \x00 混编码键, 且不把隐藏键
+// 泄漏给 Proxy 的 get / set trap (privatefield-on-proxy 族)。事后包装出的
+// Proxy (如 new Proxy(c, {})) 没有 PrivateBrands, 保持原样, 由 privateBrandOK
+// 判 brand 不匹配并抛 TypeError (private-fields-proxy-default-handler-throws 族)。
+func privateAccessTarget(obj object.Value, index object.Value) object.Value {
+	if _, isPrivate := privateHiddenKey(index); !isPrivate {
+		return obj
+	}
+	for {
+		p, ok := obj.(*object.Proxy)
+		if !ok || p.Target == nil || len(p.PrivateBrands) == 0 {
+			return obj
+		}
+		obj = p.Target
+	}
+}
+
+// privateAccessorWithoutGetter 报告私有键沿原型链解析出的描述符是否为
+// 「无 getter 的访问器」。规范 PrivateFieldGet step 6.b 要求对只有 setter 的
+// 私有访问器执行 [[Get]] 时抛 TypeError, 而普通属性读会静默得 undefined。
+func privateAccessorWithoutGetter(obj object.Value, pk string) bool {
+	for v := obj; v != nil; v = object.ProtoOf(v) {
+		if store, ok := v.(object.OwnPropertyStore); ok {
+			if d, found := store.OwnDescriptor(pk); found && !d.Deleted {
+				acc, isAcc := d.Value.(*object.Accessor)
+				return isAcc && acc.Getter == nil
 			}
 		}
 	}
@@ -2393,9 +2442,20 @@ runLoop:
 		case bytecode.OP_GET_INDEX:
 			index := vm.stack.Pop()
 			obj := vm.stack.Pop()
+			// 私有元素访问绝不经过 Proxy trap (见 privateAccessTarget), 必须在
+			// 下方 Proxy 转发分支之前解包到链末端 target。
+			obj = privateAccessTarget(obj, index)
 			// Proxy: 转发到 get trap。Symbol 键以原值传给 trap
 			// (property key 语义; 字符串化会破坏 trap 内的键同一性)。
 			if proxy, ok := obj.(*object.Proxy); ok {
+				if _, isPrivate := privateHiddenKey(index); isPrivate {
+					// 无 PrivateBrands 的 Proxy 访问私有名 → brand check 失败,
+					// 绝不触发 get trap。
+					if err := vm.throwNamedError("TypeError", "receiver does not have the required private element"); err != nil {
+						return err
+					}
+					continue
+				}
 				if sym, isSym := index.(*object.Symbol); isSym {
 					val, err := vm.proxyGetSymbol(proxy, sym, obj)
 					if err != nil {
@@ -2438,6 +2498,12 @@ runLoop:
 				}
 				continue
 			}
+			if pk, isPrivate := privateHiddenKey(index); isPrivate && privateAccessorWithoutGetter(obj, pk) {
+				if err := vm.throwNamedError("TypeError", "[[Get]] operation of an accessor without getter"); err != nil {
+					return err
+				}
+				continue
+			}
 			val := vm.getIndex(obj, index)
 			// GetProperty 触发 getter 时, getter 是 JS 闭包 ⇒ 经回调桥调用,
 			// 抛出的异常只记录在 object.callbackError 上 (GetProperty 无 error
@@ -2467,6 +2533,21 @@ runLoop:
 				continue
 			}
 			if pk, isPrivate := privateHiddenKey(key); isPrivate {
+				// 构造返回 Proxy 时, 私有元素加在 Proxy 自身而非 target;
+				// 登记到 PrivateBrands, 供后续私有访问识别与跳过 get/set trap。
+				if p, ok := obj.(*object.Proxy); ok {
+					if p.PrivateBrands == nil {
+						p.PrivateBrands = map[string]bool{}
+					}
+					if p.PrivateBrands[pk] {
+						if err := vm.throwNamedOrHandled("TypeError",
+							"Cannot initialize the same private elements twice on an object"); err != nil {
+							return err
+						}
+						continue
+					}
+					p.PrivateBrands[pk] = true
+				}
 				if store, ok := obj.(object.OwnPropertyStore); ok {
 					if d, found := store.OwnDescriptor(pk); found && !d.Deleted {
 						if err := vm.throwNamedOrHandled("TypeError",
@@ -2504,8 +2585,15 @@ runLoop:
 			val := vm.stack.Pop()
 			index := vm.stack.Pop()
 			obj := vm.stack.Pop()
+			obj = privateAccessTarget(obj, index)
 			// Proxy: 转发到 set trap。Symbol 键以原值传给 trap。
 			if proxy, ok := obj.(*object.Proxy); ok {
+				if _, isPrivate := privateHiddenKey(index); isPrivate {
+					if err := vm.throwNamedError("TypeError", "receiver does not have the required private element"); err != nil {
+						return err
+					}
+					continue
+				}
 				if sym, isSym := index.(*object.Symbol); isSym {
 					if err := vm.proxySetSymbol(proxy, sym, val, obj); err != nil {
 						if terr := vm.rethrowBridgeError(err); terr != nil {

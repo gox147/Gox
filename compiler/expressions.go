@@ -2610,5 +2610,5 @@ func (c *Compiler) emitDerivedFieldInitsAfterSuper() error {
 	if c.derivedCtorFields == nil {
 		return nil
 	}
-	return c.emitInstanceFieldInits(c.derivedCtorFields)
+	return c.emitInstanceFieldInits(c.derivedCtorFields, c.derivedCtorPrivateSlot)
 }

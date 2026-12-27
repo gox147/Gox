@@ -25,6 +25,12 @@ type Proxy struct {
 	// Function/internals/Construct/base-ctor-revoked-proxy, T5 r8dXes)。
 	WasCallable    bool
 	WasConstructor bool
+	// PrivateBrands 记录直接安装在本 Proxy 对象上的私有元素键 (含 brand 标记)。
+	// 规范里 PrivateFieldAdd / PrivateMethodOrAccessorAdd 作用于构造器返回的
+	// Proxy 对象自身, 不经过 trap; Gox 以 \x00 混编码字符串键实现私有名,
+	// 需据此区分"构造返回的代理实例"(持有私有元素) 与事后 new Proxy(c,{})
+	// 包装出的代理(不持有私有元素, 访问必须 TypeError)。
+	PrivateBrands map[string]bool
 }
 
 func (p *Proxy) Type() ObjectType { return PROXY_OBJ }

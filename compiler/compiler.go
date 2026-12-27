@@ -131,6 +131,11 @@ type Compiler struct {
 	// super() 分支读它, 在调用指令之后插入字段初始化序列。
 	// 嵌套类构造器在自己的编译入口保存/恢复 (defer), 不会串。
 	derivedCtorFields []*ast.ClassField
+	// derivedCtorPrivateSlot 是当前正在编译的类构造器所属类的私有前缀槽
+	// (-1 = 本类无私有成员), 供 emitInstanceFieldInits 落实例 brand 标记;
+	// 嵌套类不得复用外层类的槽 (否则 Outer 构造与 Inner 的 super() 会重复
+	// 写同一 brand 键, privatefieldget-* 族退潮)。
+	derivedCtorPrivateSlot int
 
 	// superHome 是「SuperProperty (super.x / super[x] / super.m()) 的 home
 	// 语境」——规范 MakeSuperPropertyReference 里 base = home.[[GetPrototypeOf]]()。

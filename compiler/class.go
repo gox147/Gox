@@ -220,9 +220,10 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 	// 槽; 本类声明的私有名解析到该槽。嵌套类私有名解析沿 privateEnvs 栈
 	// 向外查找声明帧。
 	privNames := collectPrivateNames(methods, statics, fields)
+	privSlot := -1
 	prevEnvLen := len(c.privateEnvs)
 	if len(privNames) > 0 {
-		privSlot := c.allocHiddenSlot()
+		privSlot = c.allocHiddenSlot()
 		c.emitter.EmitNoOperand(bytecode.OP_NEW_PRIVATE_BASE)
 		c.emitter.Emit(bytecode.OP_STORE, uint16(privSlot))
 		c.privateEnvs = append(c.privateEnvs, privateEnvFrame{slot: privSlot, names: privNames})
@@ -304,7 +305,7 @@ func (c *Compiler) compileClassBody(className string, superClass ast.Expression,
 	c.currentSuperClass = superName
 	prevSH := c.superHome
 	c.superHome = superHomeCtx{Kind: superHomeClassInstance, Name: className, SuperName: superName}
-	ctorMeta, err := c.compileClassConstructor(fields, ctor, className, superName, instKeysName)
+	ctorMeta, err := c.compileClassConstructor(fields, ctor, className, superName, instKeysName, privSlot)
 	c.superHome = prevSH
 	if err == nil {
 		// 类构造器的 [[SourceText]] 是整个 class 定义 (显式与隐式构造器一致)。
@@ -753,7 +754,10 @@ func (c *Compiler) compileFieldInitValue(v ast.Expression) error {
 // 若无显式 constructor 则生成默认构造。
 // 实例字段赋值指令插入 constructor 开头。
 
-func (c *Compiler) compileClassConstructor(fields []*ast.ClassField, ctor *ast.ClassMethod, className, superName, instKeysName string) (*bytecode.FunctionMetadata, error) {
+func (c *Compiler) compileClassConstructor(fields []*ast.ClassField, ctor *ast.ClassMethod, className, superName, instKeysName string, classPrivSlot int) (*bytecode.FunctionMetadata, error) {
+	prevDerivedPrivSlot := c.derivedCtorPrivateSlot
+	c.derivedCtorPrivateSlot = classPrivSlot
+	defer func() { c.derivedCtorPrivateSlot = prevDerivedPrivSlot }()
 	prevInstKeysName, prevInstKeysUsed := c.instKeysName, c.instKeysUsed
 	c.instKeysName, c.instKeysUsed = instKeysName, 0
 	defer func() {
@@ -843,7 +847,7 @@ func (c *Compiler) compileClassConstructor(fields []*ast.ClassField, ctor *ast.C
 		c.emitter.EmitNoOperand(bytecode.OP_POP)
 		// 隐式派生构造器没有构造体可挂 super() 调用点, 字段在这里就地初始化
 		// (super() 返回后 this 已绑定; 与显式构造器的 super() 调用点后发射等价)。
-		if err := c.emitInstanceFieldInits(fields); err != nil {
+		if err := c.emitInstanceFieldInits(fields, classPrivSlot); err != nil {
 			return nil, err
 		}
 	}
@@ -857,7 +861,7 @@ func (c *Compiler) compileClassConstructor(fields []*ast.ClassField, ctor *ast.C
 	//     故把字段发射移到 super() 调用点之后 (见 compileCallExpression)。
 	//     重复 super() 由 VM 抛 ReferenceError, 字段也只初始化一次。
 	if superName == "" {
-		if err := c.emitInstanceFieldInits(fields); err != nil {
+		if err := c.emitInstanceFieldInits(fields, classPrivSlot); err != nil {
 			return nil, err
 		}
 	} else {
@@ -1031,7 +1035,29 @@ func (c *Compiler) emitInstanceKey(key ast.Expression) error {
 // emitInstanceFieldInits 发射实例字段初始化序列 (this.field = value /
 // this[#x] = value / computed key), 栈上不留值 (每个字段自取 OP_THIS、
 // 自弹操作数)。基类构造器入口与派生类 super() 返回后共用此序列。
-func (c *Compiler) emitInstanceFieldInits(fields []*ast.ClassField) error {
+func (c *Compiler) emitInstanceFieldInits(fields []*ast.ClassField, classPrivSlot int) error {
+	// 规范 SuperCall step 10 / InitializeInstanceElements: 实例私有方法与
+	// 访问器只在 super() 返回后才安装到实例 (基类则在构造体开始前)。Gox 把
+	// 私有方法/访问器挂在原型上, 这里在实例上落一枚 "\x00privN:\x01brand"
+	// 隐藏标记表示"本类私有方法/访问器已安装"; 标记落盘前, vm.privateBrandOK
+	// 对原型链上的私有描述符一律判 brand 不匹配, 于是 super() 返回前的
+	// this.#m / this.#getter 按规范抛 TypeError
+	// (prod-private-{method,getter,setter}-before-super-return-* 族)。
+	// classPrivSlot 仅指向**本类**的私有前缀槽 (-1 = 本类无私有成员): 嵌套类
+	// 不得复用外层类的槽, 否则 Outer 构造与 Inner 的 super() 会重复写同一
+	// brand 键 (privatefieldget-* 族)。该键以 NUL 开头, 与私有字段一样被
+	// 常规枚举 API 过滤。
+	if classPrivSlot >= 0 {
+		slot := classPrivSlot
+		brandIdx := c.constants.AddConstant(object.NewString("\x01brand"))
+		c.emitter.EmitNoOperand(bytecode.OP_THIS)
+		c.emitter.Emit(bytecode.OP_LOAD, uint16(slot))
+		c.emitter.Emit(bytecode.OP_CONST, brandIdx)
+		c.emitter.EmitNoOperand(bytecode.OP_ADD)
+		c.emitter.EmitNoOperand(bytecode.OP_TRUE)
+		c.emitter.EmitNoOperand(bytecode.OP_SWAP)
+		c.emitter.EmitNoOperand(bytecode.OP_DEFINE_PRIVATE_FIELD)
+	}
 	for _, field := range fields {
 		c.emitter.EmitNoOperand(bytecode.OP_THIS)
 		if field.IsPrivate {

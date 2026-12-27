@@ -1015,6 +1015,7 @@ func (vm *VM) setIndex(obj, index, val object.Value, inStaticInit bool) error {
 	// target-member-computed-reference.js)。复合赋值等已在编译期转过一次,
 	// 这里是幂等的。
 	index = vm.normalizeIndexKey(index)
+	obj = privateAccessTarget(obj, index)
 	// class 静态计算键字段名为 prototype: 构造器的 prototype 不可配置,
 	// DefinePropertyOrThrow 重定义必失败 → TypeError (test262
 	// fields-computed-name-static-propname-prototype 族)。
