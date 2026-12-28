@@ -2162,7 +2162,14 @@ func (c *Compiler) compileOptionalMember(node *ast.OptionalMemberExpression) err
 	jumpEnd := c.emitter.EmitJump(bytecode.OP_JUMP)
 	// 非 nullish 路径
 	c.emitter.PatchJump(notNull) // 栈: [a]
-	if node.Computed {
+	if node.Private != "" {
+		// obj?.#priv: 私有键按外围类前缀混编码, 缺失/未持 brand 时
+		// OP_GET_INDEX 抛 TypeError (nullish 已在上面短路为 undefined)。
+		if err := c.emitPrivateKey(node.Private); err != nil {
+			return err
+		}
+		c.emitter.EmitNoOperand(bytecode.OP_GET_INDEX)
+	} else if node.Computed {
 		if err := c.compileExpression(node.Property); err != nil {
 			return err
 		}

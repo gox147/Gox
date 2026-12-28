@@ -1192,10 +1192,14 @@ type OptionalMemberExpression struct {
 	Object   Expression
 	Property Expression // Identifier (点访问) 或 Expression (方括号访问)
 	Computed bool
+	Private  string // 非空时为 `?.#priv` (PrivateIdentifier)
 }
 
 func (ome *OptionalMemberExpression) TokenLiteral() string { return ome.Token.Literal }
 func (ome *OptionalMemberExpression) String() string {
+	if ome.Private != "" {
+		return ome.Object.String() + "?." + ome.Private
+	}
 	if ome.Computed {
 		return ome.Object.String() + "?.[" + ome.Property.String() + "]"
 	}

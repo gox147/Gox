@@ -33,6 +33,8 @@ import (
 // 返回时 curToken 前进到块结束 '}' 之后的下一个 token（与其它成员解析一致）。
 func (p *Parser) parseStaticBlock(member *ast.ClassMethod) *ast.ClassMethod {
 	member.IsStaticBlock = true
+	p.staticBlockDepth++
+	defer func() { p.staticBlockDepth-- }()
 
 	// 块内 +Await 语境: 按规范 await 在此是关键字, 但 ContainsAwait 本身即早错
 	// ⇒ 直接置 allowAwait=false, 使 `await <操作数>` 在解析点报 SyntaxError。

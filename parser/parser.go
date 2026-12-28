@@ -161,6 +161,11 @@ type Parser struct {
 	// +1)。顶层为 0 —— 模块顶层的 `return` / `yield` 据此判定为早错。
 	fnDepth int
 
+	// staticBlockDepth 是当前所处的 class static { } 初始化块层数。
+	// 静态块内 await 是保留字 (含 BindingIdentifier), 解析期据此收紧函数名等
+	// 上下文关键字判定 (test262 static-init-await-binding-invalid.js)。
+	staticBlockDepth int
+
 	// blockOrFnDepth 统计当前解析位置位于多深的 Block/FunctionBody 之内
 	// (script/eval 顶层为 0)。parseBlockImpl / parseBlockWithDirectives 进出时
 	// 加减。仅用于 eval 顶层的 using 判定 (见 usingDeclAllowed): Gox 的 eval 把
@@ -522,6 +527,7 @@ func New(l *lexer.Lexer) *Parser {
 	p.registerPrefix(lexer.PRIVATE_NAME, p.parsePrivateIdentifier)
 	p.registerPrefix(lexer.ASYNC, p.parseAsyncExpression)
 	p.registerPrefix(lexer.CLASS, p.parseClassExpression)
+	p.registerPrefix(lexer.AT, p.parseDecoratedClassExpression)
 	p.registerPrefix(lexer.JSX_LT, p.parseJSXElement)
 
 	// 注册中缀解析函数
@@ -994,6 +1000,14 @@ func (p *Parser) parseStatementBody() ast.Statement {
 		return &ast.ExpressionStatement{Token: p.curToken()}
 	case lexer.CLASS:
 		return p.parseClassDeclaration()
+	case lexer.AT:
+		// 装饰器修饰的 class 声明 (`@dec class C {}`)。
+		p.parseDecoratorList()
+		if !p.curTokenIs(lexer.CLASS) {
+			p.addError("SyntaxError: decorators are only valid on class declarations or expressions")
+			return nil
+		}
+		return p.parseClassDeclaration()
 	case lexer.IDENTIFIER:
 		if p.peekTokenIs(lexer.COLON) {
 			return p.parseLabeledStatement()
@@ -1246,7 +1260,10 @@ func (p *Parser) SetSuperPropertyAllowed(v bool) {
 // 传统 for 头部写作 `for (using of = null;;)` (using-for-statement.js);
 // 要求 of 之后是 `=` 才认, 避免把 `for (using of of xs)` 误判成声明。
 func (p *Parser) isUsingDeclStart() bool {
-	if !p.curTokenIs(lexer.IDENTIFIER) || p.curToken().Literal != "using" {
+	// 上下文关键字 using 不得含 unicode 转义: `\u0075sing x = null` 是
+	// 标识符表达式而非声明 (test262 statements/using/syntax/escaped-using.js、
+	// statements/for/head-using-escaped.js)。
+	if !p.curTokenIs(lexer.IDENTIFIER) || p.curToken().Literal != "using" || p.curToken().IdentHasEscape {
 		return false
 	}
 	peek := p.peekToken()
@@ -1269,7 +1286,7 @@ func (p *Parser) isAwaitUsingDeclStart() bool {
 		return false
 	}
 	usingTok := p.peekToken()
-	if usingTok.Type != lexer.IDENTIFIER || usingTok.Literal != "using" {
+	if usingTok.Type != lexer.IDENTIFIER || usingTok.Literal != "using" || usingTok.IdentHasEscape {
 		return false
 	}
 	if usingTok.Line != p.curToken().Line {
@@ -1948,6 +1965,9 @@ func (p *Parser) parseTraditionalFor() *ast.ForStatement {
 		}
 		stmt.Init = varStmt
 		// parseLetStatement 内 consumeSemicolon 后 curToken 停在 ';' 上,
+		if !p.requireForSemicolon() {
+			return nil
+		}
 		// 前进一步使其落在 condition 开头。
 		p.nextToken()
 	} else if p.curTokenIs(lexer.VAR) {
@@ -1958,13 +1978,18 @@ func (p *Parser) parseTraditionalFor() *ast.ForStatement {
 			return nil
 		}
 		stmt.Init = varStmt
+		if !p.requireForSemicolon() {
+			return nil
+		}
 		// parseVarStatement 内 consumeSemicolon 后 curToken 停在 ';' 上,
 		// 前进一步使其落在 condition 开头。
 		p.nextToken()
 	} else if !p.curTokenIs(lexer.SEMICOLON) {
 		expr := p.parseCommaSequence()
 		stmt.Init = &ast.ExpressionStatement{Token: p.curToken(), Expression: expr}
-		p.consumeSemicolon()
+		if !p.requireForSemicolon() {
+			return nil
+		}
 		// 同上: curToken 停在 ';' 上, 前进一步到 condition 开头。
 		p.nextToken()
 	} else {
@@ -1974,21 +1999,36 @@ func (p *Parser) parseTraditionalFor() *ast.ForStatement {
 	return p.finishTraditionalFor(stmt)
 }
 
+// requireForSemicolon 要求传统 for 头部出现**字面** ';' 分隔符 (ASI 不在
+// for 头部插入分号, 见 test262 asi/S7.9_A6.2_T5..T9 / A6.3_T5..T6)。
+// 返回时 curToken 停在该 ';' 上。
+func (p *Parser) requireForSemicolon() bool {
+	if p.curTokenIs(lexer.SEMICOLON) {
+		return true
+	}
+	if p.peekTokenIs(lexer.SEMICOLON) {
+		p.nextToken()
+		return true
+	}
+	p.addError("SyntaxError: expected ';' in for statement header")
+	return false
+}
+
 // finishTraditionalFor 解析传统 for 的 condition / update / 循环体。
 // 进入时 stmt.Init 已就绪, curToken 停在 init 之后的 condition 开头。
 func (p *Parser) finishTraditionalFor(stmt *ast.ForStatement) *ast.ForStatement {
 	// ---- condition ----
 	// 解析后 curToken 停在最后一个 condition token 上, peek 是 ';',
-	// consumeSemicolon 把 curToken 移到 ';' 上。
+	// requireForSemicolon 把 curToken 移到 ';' 上。
 	if !p.curTokenIs(lexer.SEMICOLON) {
 		stmt.Condition = p.parseExpression(LOWEST)
-		p.consumeSemicolon()
+		if !p.requireForSemicolon() {
+			return nil
+		}
 	}
 
-	// 此时 curToken 要么在 ';' 上 (有 condition 或空 condition), 要么已在 update 开头。
-	if p.curTokenIs(lexer.SEMICOLON) {
-		p.nextToken() // 越过 ';' 到 update 开头 (或 ')' 表示无 update)
-	}
+	// 越过 ';' 到 update 开头 (或 ')' 表示无 update)
+	p.nextToken()
 
 	// ---- update ----
 	// 解析后 curToken 停在 update 最后一个 token 上, peek 是 ')'。
@@ -2599,8 +2639,15 @@ func (p *Parser) parseFunctionDeclaration(isAsync bool) *ast.FunctionDeclaration
 		fn.IsGenerator = true
 		p.nextToken() // 移到 *
 		p.nextToken() // 移到函数名
-	} else if !p.expectPeek(lexer.IDENTIFIER) {
-		return nil
+	} else {
+		if fn.IsGenerator {
+			if !p.isGeneratorFunctionNameAhead(isAsync) {
+				return nil
+			}
+		} else if !p.isFunctionNameAhead() {
+			return nil
+		}
+		p.nextToken() // 移到函数名
 	}
 	fn.Name = &ast.Identifier{Token: p.curToken(), Value: p.curToken().Literal}
 	if !p.expectPeek(lexer.LPAREN) {
@@ -3269,6 +3316,14 @@ func (p *Parser) parseArrowFunction(isAsync bool) ast.Expression {
 // isAsync 决定体内的 async 上下文: async 箭头允许 await, 同步箭头体内
 // 裸 await 是早错。
 func (p *Parser) parseArrowFunctionBody(params []*ast.Parameter, isAsync bool, srcStart int) *ast.ArrowFunctionExpression {
+	// ArrowFunction 的 `=>` 前有 [no LineTerminator here] 限制
+	// (test262 expressions/arrow-function/syntax/early-errors/asi-restriction-invalid*.js)。
+	// 调用方均先 p.nextToken() 把 curToken 移到 `=>` 再进入本函数,
+	// 故 tokens[pos] 为 '=>', tokens[pos-1] 为形参末 token。
+	if p.pos >= 1 && p.tokens[p.pos].Type == lexer.ARROW &&
+		p.tokens[p.pos-1].Line != p.tokens[p.pos].Line {
+		p.addError("SyntaxError: LineTerminator is not allowed before '=>'")
+	}
 	// async 箭头的源码要含 async 关键字: 进入本函数时 cur 已越过 =>,
 	// async 在参数列表之前 —— 从当前位置向后扫几个 token, 找 EndOffset
 	// 不越过参数起点 (srcStart) 的 ASYNC token (rFXXbq batch24)。
@@ -3330,7 +3385,12 @@ func (p *Parser) parseFunctionExpression() ast.Expression {
 		fn.IsGenerator = true
 		p.nextToken() // 移到 *
 	}
-	if p.peekTokenIs(lexer.IDENTIFIER) {
+	if !fn.IsGenerator {
+		if p.isFunctionNameAhead() {
+			p.nextToken()
+			fn.Name = &ast.Identifier{Token: p.curToken(), Value: p.curToken().Literal}
+		}
+	} else if p.isGeneratorFunctionNameAhead(false) {
 		p.nextToken()
 		fn.Name = &ast.Identifier{Token: p.curToken(), Value: p.curToken().Literal}
 	}
@@ -3375,7 +3435,12 @@ func (p *Parser) parseAsyncExpression() ast.Expression {
 			fn.IsGenerator = true
 			p.nextToken()
 		}
-		if p.peekTokenIs(lexer.IDENTIFIER) {
+		if !fn.IsGenerator {
+			if p.isFunctionNameAhead() {
+				p.nextToken()
+				fn.Name = &ast.Identifier{Token: p.curToken(), Value: p.curToken().Literal}
+			}
+		} else if p.isGeneratorFunctionNameAhead(true) {
 			p.nextToken()
 			fn.Name = &ast.Identifier{Token: p.curToken(), Value: p.curToken().Literal}
 		}
@@ -3412,6 +3477,11 @@ func (p *Parser) parseAsyncExpression() ast.Expression {
 			return nil
 		}
 		p.nextToken() // cur = (
+		// AsyncArrowFunction: [no LineTerminator here] after `async`
+		// (test262 async-arrow-function/early-errors-arrow-formals-lineterminator.js)。
+		if p.curToken().Line != p.tokens[p.pos-1].Line {
+			p.addError("SyntaxError: LineTerminator is not allowed after 'async'")
+		}
 		return p.finishAsyncArrow(p.parseArrowFunction(true))
 	}
 
@@ -4308,6 +4378,27 @@ func (p *Parser) parsePrivateIdentifier() ast.Expression {
 	return &ast.PrivateIdentifier{Token: p.curToken(), Name: name}
 }
 
+// checkAccessorParams 校验 get/set 访问器的形参静态语义:
+// getter 必须零形参, setter 必须有且仅有一个形参且不得为 rest 参数
+// (setter 允许默认值/解构形参, 仅 `set a(...x)` 是早错)。
+// 必须在解析完参数体后立即报语法早错 (test262 statements/class/getter-param-dflt.js、
+// expressions/class/getter-param-dflt.js 等 negative:phase:parse 用例)。
+func (p *Parser) checkAccessorParams(member *ast.ClassMethod) {
+	if member.IsGetter && len(member.Parameters) != 0 {
+		p.addError("SyntaxError: getter must not have any formal parameters")
+		return
+	}
+	if member.IsSetter {
+		if len(member.Parameters) != 1 {
+			p.addError("SyntaxError: setter must have exactly one formal parameter")
+			return
+		}
+		if member.Parameters[0].Rest {
+			p.addError("SyntaxError: setter parameter must not be a rest parameter")
+		}
+	}
+}
+
 // parsePrivateAccessor 解析 get #name() / set #name(v) 私有访问器。
 // curToken 在 PRIVATE_NAME 上; IsGetter/IsSetter 已由调用方设置。
 func (p *Parser) parsePrivateAccessor(member *ast.ClassMethod) *ast.ClassMethod {
@@ -4330,6 +4421,7 @@ func (p *Parser) parsePrivateAccessor(member *ast.ClassMethod) *ast.ClassMethod 
 		restoreSuper()
 		restore()
 		p.nextToken() // 前进到下一成员/分隔符
+		p.checkAccessorParams(member)
 		return member
 	}
 	p.addError("private accessor must be followed by '('")
@@ -4411,7 +4503,14 @@ func (p *Parser) parsePrivateMemberExpression(left ast.Expression) ast.Expressio
 // parseOptionalChainExpression 处理可选链 a?.b, a?.[b], a?.()。
 func (p *Parser) parseOptionalChainExpression(left ast.Expression) ast.Expression {
 	// curToken 是 ?.
+	dotToken := p.curToken()
 	switch {
+	case p.peekTokenIs(lexer.PRIVATE_NAME):
+		// obj?.#priv: OptionalChain :: ?. PrivateIdentifier
+		p.nextToken() // 移到 #priv
+		mexp := &ast.OptionalMemberExpression{Token: dotToken, Object: left, Private: p.curToken().Literal}
+		p.notePrivateRef(mexp.Private)
+		return mexp
 	case p.peekTokenIs(lexer.IDENTIFIER) || isKeywordProperty(p.peekToken().Type):
 		// a?.b 或 a?.b()
 		mexp := &ast.OptionalMemberExpression{Token: p.curToken(), Object: left, Computed: false}
@@ -4959,6 +5058,82 @@ func (p *Parser) parseThrowStatement() *ast.ThrowStatement {
 	return stmt
 }
 
+// checkCatchParamRedeclaration 检查 catch 形参绑定与 catch 块顶层词法声明冲突。
+func (p *Parser) checkCatchParamRedeclaration(param ast.Expression, body *ast.BlockStatement) {
+	if param == nil || body == nil || len(p.errors.Errors) > 0 {
+		return
+	}
+	var params []string
+	collectCatchBoundNames(param, &params)
+	if len(params) == 0 {
+		return
+	}
+	paramSet := make(map[string]bool, len(params))
+	for _, n := range params {
+		paramSet[n] = true
+	}
+	var lexical []string
+	for _, s := range body.Statements {
+		switch v := s.(type) {
+		case *ast.LetStatement:
+			if v.Name != nil {
+				lexical = append(lexical, v.Name.Value)
+			}
+			for _, d := range v.More {
+				if d.Name != nil {
+					lexical = append(lexical, d.Name.Value)
+				}
+			}
+		case *ast.ConstStatement:
+			if v.Name != nil {
+				lexical = append(lexical, v.Name.Value)
+			}
+			for _, d := range v.More {
+				if d.Name != nil {
+					lexical = append(lexical, d.Name.Value)
+				}
+			}
+		case *ast.ClassDeclaration:
+			if v.Name != nil {
+				lexical = append(lexical, v.Name.Value)
+			}
+		case *ast.FunctionDeclaration:
+			if v.Name != nil {
+				lexical = append(lexical, v.Name.Value)
+			}
+		}
+	}
+	for _, n := range lexical {
+		if paramSet[n] {
+			p.errors.Add("SyntaxError: catch parameter '"+n+"' has already been declared",
+				body.Token.Line, body.Token.Column)
+			return
+		}
+	}
+}
+
+func collectCatchBoundNames(e ast.Expression, out *[]string) {
+	switch v := e.(type) {
+	case *ast.Identifier:
+		*out = append(*out, v.Value)
+	case *ast.ArrayPattern:
+		for _, el := range v.Elements {
+			if el != nil {
+				collectCatchBoundNames(el.Target, out)
+			}
+		}
+	case *ast.ObjectPattern:
+		for _, prop := range v.Properties {
+			if prop != nil {
+				collectCatchBoundNames(prop.Value, out)
+			}
+		}
+		if v.RestTarget != nil {
+			collectCatchBoundNames(v.RestTarget, out)
+		}
+	}
+}
+
 func (p *Parser) parseTryStatement() *ast.TryStatement {
 	stmt := &ast.TryStatement{Token: p.curToken()}
 	p.nextToken() // skip 'try'
@@ -5002,6 +5177,10 @@ func (p *Parser) parseTryStatement() *ast.TryStatement {
 			p.nextToken()
 		}
 		stmt.CatchBody = p.parseBlockStatement()
+		// 规范 Catch Static Semantics: catch 参数 BoundNames 与 CatchBlock 的
+		// LexicallyDeclaredNames (let/const/class/function) 不得相交
+		// (test262 statements/try/early-catch-{lex,function}.js)。
+		p.checkCatchParamRedeclaration(stmt.CatchParam, stmt.CatchBody)
 	}
 
 	// finally
@@ -5037,9 +5216,16 @@ func (p *Parser) parseSwitchStatement() *ast.SwitchStatement {
 	p.moduleTopLevel = false
 	defer func() { p.moduleTopLevel = prevTop }()
 
+	// 规范 CaseBlock 至多一个 default 子句 (test262 statements/switch/S12.11_A2_T1.js)。
+	defaultSeen := false
+
 	for !p.curTokenIs(lexer.RBRACE) && !p.curTokenIs(lexer.EOF) {
 		sc := &ast.SwitchCase{Token: p.curToken()}
 		if p.curTokenIs(lexer.DEFAULT) {
+			if defaultSeen {
+				p.addError("SyntaxError: more than one default clause in switch statement")
+			}
+			defaultSeen = true
 			sc.Test = nil
 		} else if p.curTokenIs(lexer.CASE) {
 			p.nextToken()
@@ -5185,6 +5371,9 @@ func (p *Parser) parseDynamicImport() ast.Expression {
 // parseClassDeclaration 解析 class 声明。
 // class Name [extends Super] { ... }
 func (p *Parser) parseClassDeclaration() *ast.ClassDeclaration {
+	// 装饰器列表 (@dec ...): 语句层 / export 层可能已消费, 也可能把
+	// `@dec class` 整体交到这里; 幂等处理, 无 AT 时是空操作。
+	p.parseDecoratorList()
 	cls := &ast.ClassDeclaration{Token: p.curToken()}
 
 	if !p.expectPeek(lexer.IDENTIFIER) {
@@ -5197,6 +5386,11 @@ func (p *Parser) parseClassDeclaration() *ast.ClassDeclaration {
 	// (test262 class-name-ident-{let,static,yield,await-module}-escaped.js)。
 	if cls.Name.Token.IdentHasEscape {
 		p.rejectEscapedReservedNameIn(cls.Name.Value, true)
+	}
+	// 规范 ClassDeclaration/ClassExpression 的 BindingIdentifier 不得为
+	// "static" (test262 class-name-ident-static.js)。
+	if cls.Name.Value == "static" {
+		p.addError("SyntaxError: 'static' is not allowed as a class name")
 	}
 
 	// 可选 extends 子句 (extends 作为标识符处理, 无专用 token)
@@ -5294,6 +5488,9 @@ func (p *Parser) parseClassExpression() ast.Expression {
 		// 类名恒严格, 见 parseClassDeclaration 同款说明。
 		if cls.Name.Token.IdentHasEscape {
 			p.rejectEscapedReservedNameIn(cls.Name.Value, true)
+		}
+		if cls.Name.Value == "static" {
+			p.addError("SyntaxError: 'static' is not allowed as a class name")
 		}
 	}
 
@@ -5394,6 +5591,9 @@ func (p *Parser) parseClassMember() *ast.ClassMethod {
 }
 
 func (p *Parser) parseClassMemberInner() *ast.ClassMethod {
+	// ClassElement 前置装饰器列表 (`@dec method(){}` / `@dec x = 1`)。
+	// 入口 curToken 可能是 AT; 消费后停在真正的元素首 token。
+	p.parseDecoratorList()
 	member := &ast.ClassMethod{Token: p.curToken()}
 
 	// 私有成员: #name (字段/方法/访问器都支持)。# 是名字的一部分,
@@ -5539,6 +5739,7 @@ func (p *Parser) parseClassMemberInner() *ast.ClassMethod {
 		restoreSuper()
 		restore()
 		p.nextToken() // 前进到下一个成员/分隔符
+		p.checkAccessorParams(member)
 		return member
 	}
 
@@ -5808,6 +6009,11 @@ func (p *Parser) parseExportDeclaration() *ast.ExportDeclaration {
 	stmt := &ast.ExportDeclaration{Token: p.curToken()}
 	p.nextToken()
 
+	// export @dec class C {}: 装饰器列表出现在 export 与 class 之间。
+	if p.curTokenIs(lexer.AT) {
+		p.parseDecoratorList()
+	}
+
 	// export default ...
 	if p.curTokenIs(lexer.DEFAULT) {
 		return p.parseExportDefault(stmt)
@@ -5902,6 +6108,11 @@ func (p *Parser) parseExportDefault(stmt *ast.ExportDeclaration) *ast.ExportDecl
 	p.nextToken() // 越过 default
 
 	switch p.curToken().Type {
+	case lexer.AT:
+		// export default @dec class C {}
+		stmt.Declaration = p.parseExpressionStatement()
+		p.consumeSemicolon()
+		return stmt
 	case lexer.FUNCTION:
 		if p.defaultFunctionIsNamed() {
 			fn := p.parseFunctionDeclaration(false)
@@ -5972,7 +6183,7 @@ func (p *Parser) parseExportDefault(stmt *ast.ExportDeclaration) *ast.ExportDecl
 // defaultFunctionIsNamed 判断 export default 后的 function 是否具名。
 // 具名: function f / function* f; 匿名: function() / function*()。
 func (p *Parser) defaultFunctionIsNamed() bool {
-	if p.peekTokenIs(lexer.IDENTIFIER) {
+	if p.isFunctionNameAhead() {
 		return true
 	}
 	return p.peekTokenIs(lexer.ASTERISK) && p.peek2TokenIs(lexer.IDENTIFIER)
@@ -5988,7 +6199,12 @@ func (p *Parser) parseAnonymousFunctionExpression(isAsync bool) *ast.FunctionExp
 		fn.IsGenerator = true
 		p.nextToken() // cur = *
 	}
-	if p.peekTokenIs(lexer.IDENTIFIER) {
+	if fn.IsGenerator {
+		if p.isGeneratorFunctionNameAhead(isAsync) {
+			p.nextToken()
+			fn.Name = &ast.Identifier{Token: p.curToken(), Value: p.curToken().Literal}
+		}
+	} else if p.isFunctionNameAhead() {
 		p.nextToken()
 		fn.Name = &ast.Identifier{Token: p.curToken(), Value: p.curToken().Literal}
 	}

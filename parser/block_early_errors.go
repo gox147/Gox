@@ -207,7 +207,8 @@ func stmtLexicalEntries(s ast.Statement) []blockLexicalEntry {
 		}
 	case *ast.FunctionDeclaration:
 		if v.Name != nil {
-			// 仅普通同步非 generator 的函数声明享受 annex B 豁免。
+			// 仅普通同步非 generator 的函数声明享受 annex B 豁免 (严格模式在
+			// checkBlockRedeclaration 中另行收紧, 见下)。
 			add([]string{v.Name.Value}, !v.IsAsync && !v.IsGenerator)
 		}
 	}
@@ -264,7 +265,11 @@ func (p *Parser) checkBlockRedeclaration(block *ast.BlockStatement) {
 	nonExempt := make(map[string]bool, len(entries))
 	exemptFn := make(map[string]bool, len(entries))
 	for _, e := range entries {
-		if e.sloppyFnDupOK {
+		// 严格模式不享受 annex B B.3.3 的 sloppy 函数重复豁免:
+		// `{ "use strict"; function f(){} function f(){} }` 是 SyntaxError
+		// (test262 function-name-redeclaration-attempt-with-function.js)。
+		isExemptFn := e.sloppyFnDupOK && !p.strict
+		if isExemptFn {
 			// 普通函数: 与已有非豁免同名即冲突。
 			if nonExempt[e.name] {
 				p.errors.Add("Identifier '"+e.name+"' has already been declared",
