@@ -2571,6 +2571,15 @@ func (c *Compiler) compileDynamicImport(node *ast.DynamicImportExpression) error
 		c.emitter.EmitNoOperand(bytecode.OP_DYNAMIC_IMPORT_DEFER)
 		return nil
 	}
+	if node.HasAttributes && node.Attributes != nil {
+		// import(spec, options): 第二实参在 specifier 之后求值 (规范步骤 4),
+		// 结果随栈一并交给 OP_DYNAMIC_IMPORT_ATTRS 做属性校验与模块加载。
+		if err := c.compileExpression(node.Attributes); err != nil {
+			return err
+		}
+		c.emitter.EmitNoOperand(bytecode.OP_DYNAMIC_IMPORT_ATTRS)
+		return nil
+	}
 	c.emitter.EmitNoOperand(bytecode.OP_DYNAMIC_IMPORT)
 	return nil
 }

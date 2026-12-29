@@ -953,8 +953,12 @@ func (p *Parser) parseStatementBody() ast.Statement {
 	case lexer.CONTINUE:
 		return p.parseContinueStatement()
 	case lexer.FUNCTION:
-		// function name / function* name → 函数声明
-		if p.peekTokenIs(lexer.IDENTIFIER) || p.peekTokenIs(lexer.ASTERISK) {
+		// function name / function* name → 函数声明。
+		// sloppy 脚本里 `function await(){}` / `function yield(){}` 的上下文
+		// 关键字函数名同样走声明路径 (此前只看 IDENTIFIER, 把它们当函数表达式
+		// 语句解析, 函数名绑定不进外层作用域)。严格/模块下 isFunctionNameAhead
+		// 返回 false, 由 parseFunctionDeclaration/早错按保留字处理。
+		if p.peekTokenIs(lexer.ASTERISK) || p.isFunctionNameAhead() {
 			return p.parseFunctionDeclaration(false)
 		}
 		stmt := &ast.ExpressionStatement{Token: p.curToken()}
@@ -5307,13 +5311,18 @@ func (p *Parser) parseImportCallAttributes(di *ast.DynamicImportExpression) bool
 			if p.peekTokenIs(lexer.COMMA) {
 				p.nextToken() // cur=COMMA(尾逗号)
 			}
-		}
-		// 空段形态 (import(spec,)): cur 已在 import 的 ')' 上, 直接收口。
-		// 注意此判断必须限制在本分支内 —— 无逗号形态里 cur 也可能是内层调用的
-		// ')' (如 import(foo())), 那时收口的 ')' 在 peek, 不能提前返回。
-		if p.curTokenIs(lexer.RPAREN) {
+			// 收口必须在此分支内无条件做: 第二实参可能是括号表达式或函数调用
+			// (`import(spec, (a, b))`), parseExpression 后 cur 停在**内层** ')',
+			// 而 import 的 ')' 在 peek —— 若直接用 curTokenIs(RPAREN) 收口会
+			// 漏吃外层 ')' 并使后续 `.then` 链断裂。
+			if !p.expectPeek(lexer.RPAREN) {
+				p.addError("expected ')' after import attributes")
+				return false
+			}
 			return true
 		}
+		// 空段形态 (import(spec,)): cur 已在 import 的 ')' 上, 直接收口。
+		return true
 	}
 	// 收口: expectPeek 把 cur 停在 import 的 ')' 上。
 	if !p.expectPeek(lexer.RPAREN) {
@@ -5883,6 +5892,69 @@ func (p *Parser) parseSuperExpression() ast.Expression {
 	return nil
 }
 
+// parseWithClause 解析模块声明末尾的 WithClause: `with { key: "value", ... }`
+// (ES2025 Import Attributes)。调用前提: cur 停在 WithClause 之前的末 token
+// (通常是模块路径字符串), peek 为 WITH。无 WITH 时原样返回 nil 且不移动 token;
+// 有 WITH 时正常返回时 cur 停在属性表的 '}' 上。
+//
+// 早错: 重复键 (含标识符/字符串字面量与 Unicode 转义解出同键) 与
+// 非字符串字面量属性值, 均报 SyntaxError。
+func (p *Parser) parseWithClause() []ast.ImportAttribute {
+	if !p.peekTokenIs(lexer.WITH) {
+		return nil
+	}
+	p.nextToken() // cur = with
+	p.nextToken() // cur = '{' (或非法 token)
+	if !p.curTokenIs(lexer.LBRACE) {
+		p.addError("SyntaxError: expected '{' after 'with' in import attributes")
+		return nil
+	}
+	p.nextToken()
+	var attrs []ast.ImportAttribute
+	seen := map[string]bool{}
+	for !p.curTokenIs(lexer.RBRACE) && !p.curTokenIs(lexer.EOF) {
+		var key string
+		switch {
+		case p.curTokenIs(lexer.IDENTIFIER), p.curTokenIs(lexer.STRING_LITERAL):
+			key = p.curToken().Literal
+		default:
+			p.addError("SyntaxError: expected attribute key in import attributes")
+			return nil
+		}
+		if !p.peekTokenIs(lexer.COLON) {
+			p.addError("SyntaxError: expected ':' after attribute key in import attributes")
+			return nil
+		}
+		p.nextToken() // cur = ':'
+		p.nextToken() // cur = value
+		if !p.curTokenIs(lexer.STRING_LITERAL) {
+			p.addError("SyntaxError: import attribute value must be a string literal")
+			return nil
+		}
+		if seen[key] {
+			p.addError("SyntaxError: duplicate import attribute key " + key)
+			return nil
+		}
+		seen[key] = true
+		attrs = append(attrs, ast.ImportAttribute{Key: key, Value: p.curToken().Literal})
+		p.nextToken()
+		if p.curTokenIs(lexer.COMMA) {
+			p.nextToken()
+			continue
+		}
+		if p.curTokenIs(lexer.RBRACE) {
+			break
+		}
+		p.addError("SyntaxError: expected ',' or '}' in import attributes")
+		return nil
+	}
+	if !p.curTokenIs(lexer.RBRACE) {
+		p.addError("SyntaxError: expected '}' in import attributes")
+		return nil
+	}
+	return attrs
+}
+
 func (p *Parser) parseImportDeclaration() *ast.ImportDeclaration {
 	stmt := &ast.ImportDeclaration{Token: p.curToken()}
 	p.nextToken()
@@ -5901,6 +5973,7 @@ func (p *Parser) parseImportDeclaration() *ast.ImportDeclaration {
 	// import "module.js" (副作用导入)
 	if p.curTokenIs(lexer.STRING_LITERAL) {
 		stmt.Source = p.curToken().Literal
+		stmt.Attributes = p.parseWithClause()
 		p.checkSameLineASI()
 		p.consumeSemicolon()
 		return stmt
@@ -5934,7 +6007,8 @@ func (p *Parser) parseImportDeclaration() *ast.ImportDeclaration {
 		// import { a, b as c } from "..."
 		p.nextToken()
 		for !p.curTokenIs(lexer.RBRACE) && !p.curTokenIs(lexer.EOF) {
-			if !p.curTokenIs(lexer.IDENTIFIER) {
+			// `default` 是保留的导出名, `import { default as d } from "m"` 合法。
+			if !p.curTokenIs(lexer.IDENTIFIER) && !p.curTokenIs(lexer.DEFAULT) {
 				p.addError("expected identifier in import")
 				return nil
 			}
@@ -5988,6 +6062,7 @@ func (p *Parser) parseImportDeclaration() *ast.ImportDeclaration {
 		return nil
 	}
 	stmt.Source = p.curToken().Literal
+	stmt.Attributes = p.parseWithClause()
 	p.checkSameLineASI()
 	p.consumeSemicolon()
 	return stmt
@@ -6259,6 +6334,7 @@ func (p *Parser) parseExportStar(stmt *ast.ExportDeclaration) *ast.ExportDeclara
 		return nil
 	}
 	stmt.Source = p.curToken().Literal
+	stmt.Attributes = p.parseWithClause()
 	p.checkSameLineASI()
 	p.consumeSemicolon()
 	return stmt
@@ -6319,7 +6395,12 @@ func (p *Parser) parseExportNamed(stmt *ast.ExportDeclaration) *ast.ExportDeclar
 			return nil
 		}
 		stmt.Source = p.curToken().Literal
-		endLine = p.curToken().Line // 有 from 时以源串所在行为基准
+		stmt.Attributes = p.parseWithClause()
+		if stmt.Attributes != nil {
+			endLine = p.curToken().Line // 有 WithClause 时以 '}' 所在行为基准
+		} else {
+			endLine = p.curToken().Line // 有 from 时以源串所在行为基准
+		}
 		p.nextToken()
 	}
 

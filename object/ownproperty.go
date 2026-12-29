@@ -345,6 +345,19 @@ func (a *Array) DeleteOwn(name string) bool {
 		a.Elements[idx] = nil // delete 产生洞, 不是 undefined 元素
 		return true
 	}
+	// ExtraProps 上普通赋值产生的非索引自有属性 (如 arr.foo = 1) 是可配置
+	// 数据属性, 必须可被 delete —— 否则 Object.getOwnPropertyDescriptor 报
+	// configurable:true 但 delete 返回 false (propertyHelper.isConfigurable)。
+	if _, ok := a.ExtraProps[name]; ok {
+		delete(a.ExtraProps, name)
+		for i, k := range a.extraKeyOrder {
+			if k == name {
+				a.extraKeyOrder = append(a.extraKeyOrder[:i], a.extraKeyOrder[i+1:]...)
+				break
+			}
+		}
+		return true
+	}
 	return false
 }
 

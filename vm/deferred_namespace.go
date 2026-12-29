@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/14752222/Gox/ast"
 	"github.com/14752222/Gox/object"
 	"github.com/14752222/Gox/tools/tstransform"
 )
@@ -19,6 +20,7 @@ type deferredNamespaceState struct {
 	vm         *VM
 	spec       string // 原始说明符, 仅用于报错
 	absPath    string // 解析后的绝对路径, 触发时直接用它命中模块缓存
+	attrs      []ast.ImportAttribute
 	target     *object.Object
 	evaluated  bool
 	evaluating bool
@@ -35,14 +37,23 @@ type deferredNamespaceState struct {
 // 加载期求值。这里保守处理直接带 TLA 的模块 —— 立刻走原 loadModuleFile,
 // 返回普通命名空间, 保持既有 TLA 用例通过。
 func (vm *VM) newDeferredNamespace(spec string) (object.Value, error) {
-	absPath, err := vm.resolveModule(spec)
+	realSpec, attrs := ast.DecodeModuleSpecifier(spec)
+	if err := validateModuleAttributes(attrs); err != nil {
+		return nil, err
+	}
+	absPath, err := vm.resolveModule(realSpec)
 	if err != nil {
 		return nil, err
 	}
+	attrSuffix := ""
+	if i := strings.IndexByte(spec, ast.ModuleSpecAttrSep[0]); i >= 0 {
+		attrSuffix = spec[i:]
+	}
+	nsKey := absPath + attrSuffix
 	// 同一模块的延迟命名空间恒等 (静态 import defer / 动态 import.defer /
 	// 跨模块 re-export): 首次创建后缓存, 后续直接返回同一 Proxy。
 	if vm.deferredNamespaces != nil {
-		if cached, ok := vm.deferredNamespaces[absPath]; ok {
+		if cached, ok := vm.deferredNamespaces[nsKey]; ok {
 			return cached, nil
 		}
 	} else {
@@ -61,12 +72,12 @@ func (vm *VM) newDeferredNamespace(spec string) (object.Value, error) {
 		return nil, probeErr
 	}
 	if hasTLA {
-		mod, err := vm.loadModuleFile(spec, absPath)
+		mod, err := vm.loadModuleFile(spec, absPath, attrs)
 		if err != nil {
 			return nil, err
 		}
 		ns := mod.buildNamespace(nil)
-		vm.deferredNamespaces[absPath] = ns
+		vm.deferredNamespaces[nsKey] = ns
 		return ns, nil
 	}
 
@@ -84,6 +95,7 @@ func (vm *VM) newDeferredNamespace(spec string) (object.Value, error) {
 		vm:      vm,
 		spec:    spec,
 		absPath: absPath,
+		attrs:   attrs,
 		target:  target,
 	}
 	handler := object.NewObject()
@@ -206,7 +218,7 @@ func (vm *VM) newDeferredNamespace(spec string) (object.Value, error) {
 	if perr != nil {
 		return nil, fmt.Errorf("import defer: 创建延迟命名空间失败: %v", perr)
 	}
-	vm.deferredNamespaces[absPath] = proxy
+	vm.deferredNamespaces[nsKey] = proxy
 	return proxy, nil
 }
 
@@ -250,7 +262,8 @@ func (vm *VM) probeDeferredGraph(absPath, code string, seen map[string]bool) (bo
 	savedBase := vm.moduleBase
 	vm.moduleBase = dirOf(absPath)
 	defer func() { vm.moduleBase = savedBase }()
-	for _, spec := range c.StaticImports() {
+	for _, key := range c.StaticImports() {
+		spec, _ := ast.DecodeModuleSpecifier(key)
 		if _, ok := object.LookupBuiltinModule(spec); ok {
 			continue
 		}
@@ -291,7 +304,7 @@ func (st *deferredNamespaceState) ensure() object.Value {
 	st.evaluating = true
 	defer func() { st.evaluating = false }()
 
-	mod, err := st.vm.loadModuleFile(st.spec, st.absPath)
+	mod, err := st.vm.loadModuleFile(st.spec, st.absPath, st.attrs)
 	if err != nil {
 		st.failure = object.NewErrorWithName("Error", err.Error())
 		return st.failure

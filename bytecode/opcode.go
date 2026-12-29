@@ -408,7 +408,10 @@ const (
 	// 拷入本地绑定。模块实例化先于求值, 自导入/循环导入时目标绑定尚未初始化
 	// (TDZ) 不在此处抛 ReferenceError —— 记 undefined, TDZ 由绑定自身访问时报。
 	OP_IMPORT_GET Opcode = 0xE9
-	OP_EXPORT     Opcode = 0xE1 // export value (operand = export name constant index)
+	// OP_DYNAMIC_IMPORT_ATTRS: `import(spec, options)` —— 栈序 [spec, options]
+	// → 推入 Promise。先按规范求值/校验 options 的 `with` 属性, 再加载模块。
+	OP_DYNAMIC_IMPORT_ATTRS Opcode = 0xEA
+	OP_EXPORT               Opcode = 0xE1 // export value (operand = export name constant index)
 	// OP_EXPORT_BINDING: 导出一个模块顶层的词法绑定 (活绑定)。
 	// 不弹栈; operand = 常量池索引, 指向 [导出名(str), 槽位(int)] 数组。
 	// VM 记录"导出名 → 顶层帧 Locals[slot]"的读取器, 导入方取用时才读值,
@@ -622,6 +625,7 @@ var opcodeNames = map[Opcode]string{
 	OP_PUSH_RET_TRY: "PUSH_RET_TRY",
 	OP_IMPORT:       "IMPORT", OP_IMPORT_DEFER: "IMPORT_DEFER", OP_IMPORT_GET: "IMPORT_GET", OP_EXPORT: "EXPORT",
 	OP_DYNAMIC_IMPORT_DEFER: "DYNAMIC_IMPORT_DEFER",
+	OP_DYNAMIC_IMPORT_ATTRS: "DYNAMIC_IMPORT_ATTRS",
 	OP_EXPORT_BINDING:       "EXPORT_BINDING", OP_EXPORT_FROM: "EXPORT_FROM", OP_EXPORT_STAR: "EXPORT_STAR",
 	OP_DISPOSE_ADD:       "DISPOSE_ADD",
 	OP_DISPOSE_EXIT:      "DISPOSE_EXIT",

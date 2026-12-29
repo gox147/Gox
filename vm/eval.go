@@ -446,6 +446,24 @@ func EvalModuleFileVMWithGlobals(path string, globals *runtime.Environment) (*VM
 	}
 	vm.mainUnit.isModule = true
 	vm.SetStmtPositions(c.StmtPositions())
+	// 模块入口的静态依赖必须先于模块体求值/链接 (spec InnerModuleEvaluation):
+	// 否则 `import ... with {type:'json'}` 里的非法 JSON / 不支持属性 /
+	// 不存在的具名导出会等模块体已经开始执行 ($DONOTEVALUATE) 才暴露。
+	entryRec := &moduleRecord{
+		absPath:     absEntry,
+		status:      moduleEvaluating,
+		completion:  object.NewPromise(),
+		staticSpecs: c.StaticImports(),
+	}
+	vm.currentExports.rec = entryRec
+	vm.currentExports.staticExportNames, vm.currentExports.hasStarExport = c.StaticExportInfo()
+	vm.evalModuleDeps(entryRec)
+	if entryRec.status == moduleRejected {
+		return nil, vm.uncaughtError(&ThrowError{Value: entryRec.errVal})
+	}
+	if berr := vm.checkStaticImportBindings(c, vm.currentExports); berr != nil {
+		return nil, vm.uncaughtError(&ThrowError{Value: moduleLoadErrorValue(berr)})
+	}
 	// 含顶层 await 的模块必须由生成器驱动挂起/恢复 (RunCompiledAsync), 不能
 	// 同步跑完 —— 否则模块体里的 OP_YIELD/OP_AWAIT 撞在非生成器帧上, 报
 	// "TypeError: yield outside generator"。**入口模块**此前恰恰漏了这一步:

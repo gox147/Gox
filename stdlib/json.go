@@ -831,6 +831,16 @@ func (o *orderedObject) set(key string, v *orderedValue) {
 }
 
 // parseOrderedJSON 解析 JSON 文本，返回保持键顺序的中间表示。
+// ParseJSONModuleValue 按 %JSON.parse% 语义把 JSON 模块源码转成 JS 值,
+// 供 vm 的 JSON Import Attributes 合成模块调用 (规范 ParseJSONModule)。
+func ParseJSONModuleValue(text string) (object.Value, error) {
+	v, err := parseOrderedJSON(text)
+	if err != nil {
+		return nil, err
+	}
+	return orderedToValue(v), nil
+}
+
 func parseOrderedJSON(text string) (*orderedValue, error) {
 	dec := json.NewDecoder(strings.NewReader(text))
 	dec.UseNumber()

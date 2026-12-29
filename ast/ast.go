@@ -1532,6 +1532,8 @@ type ImportDeclaration struct {
 	// 与 namespace 导入共用绑定路径, 但运行时拿到的是**延迟命名空间**:
 	// 模块本体不在加载期求值, 而在规范规定的命名空间操作首次触碰时求值。
 	IsDefer bool
+	// Attributes 是 `import ... from "..." with { ... }` 的静态属性子句。
+	Attributes []ImportAttribute
 }
 
 func (id *ImportDeclaration) TokenLiteral() string { return id.Token.Literal }
@@ -1599,6 +1601,8 @@ type ExportDeclaration struct {
 	Declaration Statement         // 被导出的声明 (let/const/var/function/class)
 	Specifiers  []ExportSpecifier // export { ... } 列表 (含别名与再导出)
 	Source      string            // 有 "from" 时非空 ("export ... from <Source>")
+	// Attributes 是 `export ... from "..." with { ... }` 的静态属性子句。
+	Attributes []ImportAttribute
 }
 
 func (ed *ExportDeclaration) TokenLiteral() string { return ed.Token.Literal }

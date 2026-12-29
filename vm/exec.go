@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/14752222/Gox/ast"
 	"github.com/14752222/Gox/bytecode"
 	"github.com/14752222/Gox/object"
 	"github.com/14752222/Gox/runtime"
@@ -2363,37 +2364,27 @@ runLoop:
 				vm.stack.Push(p)
 				continue
 			}
-			modExports, err := vm.loadModule(spec)
-			if err != nil {
-				// 加载失败: reject Promise。模块**语法错误** (解析/编译失败)
-				// 的 reject 名是 SyntaxError, 其余 (解析不到模块等) 为 Error。
-				// 求值期拒绝 (moduleEvalError) 直接透传原始 JS 值, 保住
-				// 模块顶层 throw 的对象类型 (如 TypeError)。
-				name := "Error"
-				if _, ok := err.(*moduleSyntaxError); ok {
-					name = "SyntaxError"
-				}
+			vm.stack.Push(vm.dynamicImportPromise(spec))
+		case bytecode.OP_DYNAMIC_IMPORT_ATTRS:
+			// import(spec, options): 栈序 [spec, options]。先按规范求值 options
+			// 的 `with` 属性 (异常以 Promise reject 形式带回), 再加载模块。
+			optionsVal := vm.stack.Pop()
+			specVal := vm.stack.Pop()
+			spec, thrown := dynamicImportSpecifierString(specVal)
+			if thrown != nil {
 				p := object.NewPromise()
-				if me, ok := err.(*moduleEvalError); ok && me.val != nil {
-					p.Reject(me.val)
-				} else {
-					p.Reject(object.NewErrorWithName(name, err.Error()))
-				}
+				p.Reject(thrown)
 				vm.stack.Push(p)
 				continue
 			}
-			if r := modExports.rec; r != nil && r.status != moduleEvaluated {
-				// 模块仍在异步求值中 (含 TLA 挂起 / 依赖未就绪): 动态 import 的
-				// Promise 等它完成后才 resolve 命名空间 (ContinueDynamicImport)。
-				ns := r.completion.Then(object.NewBuiltin("__dyn_import_ns", func(args ...object.Value) object.Value {
-					return modExports.buildNamespace(nil)
-				}))
-				vm.stack.Push(ns)
+			attrs, thrown := vm.evaluateImportAttributes(optionsVal)
+			if thrown != nil {
+				p := object.NewPromise()
+				p.Reject(thrown)
+				vm.stack.Push(p)
 				continue
 			}
-			p := object.NewPromise()
-			p.Resolve(modExports.buildNamespace(nil))
-			vm.stack.Push(p)
+			vm.stack.Push(vm.dynamicImportPromise(ast.EncodeModuleSpecifier(spec, attrs)))
 		case bytecode.OP_DYNAMIC_IMPORT_DEFER:
 			// import.defer(spec): ToString(specifier) 的 abrupt 以原值 reject,
 			// 其余创建/复用延迟命名空间 Proxy 并 resolve。

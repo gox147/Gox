@@ -9,8 +9,10 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"github.com/14752222/Gox/ast"
 	"github.com/14752222/Gox/compiler"
 	"github.com/14752222/Gox/object"
+	"github.com/14752222/Gox/stdlib"
 	"github.com/14752222/Gox/tools/tstransform"
 )
 
@@ -34,6 +36,10 @@ type ModuleExports struct {
 	// namespaceObj 是本模块唯一的命名空间 exotic 对象 (GetModuleNamespace
 	// 缓存同一性)。懒创建。
 	namespaceObj *object.Object
+
+	// 链接期静态导出名信息 (自导入 / 未求值模块的名字校验)。
+	staticExportNames map[string]bool
+	hasStarExport     bool
 }
 
 // forwardRef 是一次再导出转发。
@@ -391,11 +397,16 @@ func (vm *VM) reexportOperand(frame *Frame, operand uint16) (string, string, str
 }
 
 // loadModule 加载并执行模块，返回导出对象。
-// 使用模块缓存避免重复加载。
+// 使用模块缓存避免重复加载。spec 可以是 ast.EncodeModuleSpecifier 编出的
+// "路径\x00属性" 复合键: 同一文件在不同 Import Attributes 下是不同模块记录。
 
 func (vm *VM) loadModule(spec string) (*ModuleExports, error) {
+	realSpec, attrs := ast.DecodeModuleSpecifier(spec)
+	if err := validateModuleAttributes(attrs); err != nil {
+		return nil, err
+	}
 	// 内置模块 (如 "gx/solid"、"gox") 优先于文件系统解析
-	if exports, ok := object.LookupBuiltinModule(spec); ok {
+	if exports, ok := object.LookupBuiltinModule(realSpec); ok {
 		mod := newModuleExports()
 		mod.Named = exports
 		vm.modules[spec] = mod
@@ -405,18 +416,31 @@ func (vm *VM) loadModule(spec string) (*ModuleExports, error) {
 	// "gox" 与 "gx/..." 是保留的内置模块命名空间: 未命中注册表时直接
 	// 报错并列出可用模块, 不再落到文件系统解析 —— 否则拼写错误会变成
 	// 莫名其妙的 "Cannot find module 'gx/dialg'" 文件读取错误。
-	if spec == "gox" || strings.HasPrefix(spec, "gx/") {
+	if realSpec == "gox" || strings.HasPrefix(realSpec, "gx/") {
 		return nil, fmt.Errorf("Cannot find module '%s' (unknown builtin module; available: %s)",
-			spec, strings.Join(object.RegisteredBuiltinModules(), ", "))
+			realSpec, strings.Join(object.RegisteredBuiltinModules(), ", "))
 	}
 
 	// 解析模块路径: 裸说明符 (node_modules) 与相对/绝对路径分开走
-	absPath, resolveErr := vm.resolveModule(spec)
+	absPath, resolveErr := vm.resolveModule(realSpec)
 	if resolveErr != nil {
 		return nil, resolveErr
 	}
 
-	return vm.loadModuleFile(spec, absPath)
+	return vm.loadModuleFile(spec, absPath, attrs)
+}
+
+// validateModuleAttributes 实现宿主支持的 Import Attributes 白名单
+// (test262 允许宿主自定义支持集, 未识别的属性必须在解析/链接期报 SyntaxError)。
+// Gox 支持空属性集 (普通 JS 模块), 以及 `type: "json"` / `type: "text"`。
+func validateModuleAttributes(attrs []ast.ImportAttribute) error {
+	for _, a := range attrs {
+		if a.Key == "type" && (a.Value == "json" || a.Value == "text") {
+			continue
+		}
+		return &moduleSyntaxError{msg: fmt.Sprintf("SyntaxError: unsupported import attribute '%s': '%s'", a.Key, a.Value)}
+	}
+	return nil
 }
 
 // loadModuleFile 从已解析的磁盘路径加载、编译并执行模块。
@@ -453,12 +477,20 @@ func moduleLoadErrorValue(err error) object.Value {
 	if me, ok := err.(*moduleEvalError); ok && me.val != nil {
 		return me.val
 	}
+	if _, ok := err.(*moduleSyntaxError); ok {
+		return object.NewErrorWithName("SyntaxError", err.Error())
+	}
 	return object.NewErrorWithName("Error", err.Error())
 }
 
-func (vm *VM) loadModuleFile(spec, absPath string) (*ModuleExports, error) {
-	// 检查缓存
-	if mod, ok := vm.modules[absPath]; ok {
+func (vm *VM) loadModuleFile(spec, absPath string, attrs []ast.ImportAttribute) (*ModuleExports, error) {
+	// 缓存键 = 绝对路径 + 属性编码 (同一文件以不同 type 导入须是不同模块记录)。
+	attrSuffix := ""
+	if i := strings.IndexByte(spec, ast.ModuleSpecAttrSep[0]); i >= 0 {
+		attrSuffix = spec[i:]
+	}
+	cacheKey := absPath + attrSuffix
+	if mod, ok := vm.modules[cacheKey]; ok {
 		if r := mod.rec; r != nil && r.status == moduleRejected {
 			return nil, &moduleEvalError{val: r.errVal, text: r.errText}
 		}
@@ -471,6 +503,38 @@ func (vm *VM) loadModuleFile(spec, absPath string) (*ModuleExports, error) {
 	orig, err := osReadFile(absPath)
 	if err != nil {
 		return nil, fmt.Errorf("Cannot find module '%s'", spec)
+	}
+	// JSON / Text 合成模块 (ES2025 Import Attributes): 只有 default 导出,
+	// 前者按 %JSON.parse% 语义解析, 后者直接导出文件原文字符串。
+	if len(attrs) > 0 {
+		var modType string
+		for _, a := range attrs {
+			if a.Key == "type" {
+				modType = a.Value
+			}
+		}
+		var defaultVal object.Value
+		switch modType {
+		case "json":
+			v, jerr := stdlib.ParseJSONModuleValue(string(orig))
+			if jerr != nil {
+				return nil, &moduleSyntaxError{msg: fmt.Sprintf("SyntaxError: invalid JSON module '%s': %v", spec, jerr)}
+			}
+			defaultVal = v
+		case "text":
+			defaultVal = object.NewString(string(orig))
+		}
+		if defaultVal != nil {
+			mod := newModuleExports()
+			mod.Default = defaultVal
+			mod.order = []string{"default"}
+			mod.staticExportNames = map[string]bool{"default": true}
+			comp := object.NewPromise()
+			comp.Resolve(object.UndefinedSingleton)
+			mod.rec = &moduleRecord{absPath: cacheKey, status: moduleEvaluated, completion: comp}
+			vm.modules[cacheKey] = mod
+			return mod, nil
+		}
 	}
 	code := orig
 	var lineMap *tstransform.LineMap
@@ -506,13 +570,14 @@ func (vm *VM) loadModuleFile(spec, absPath string) (*ModuleExports, error) {
 	// 就延后到依赖全部完成后再跑 (规范 InnerModuleEvaluation 的 async 分支)。
 	mod := newModuleExports()
 	rec := &moduleRecord{
-		absPath:     absPath,
+		absPath:     cacheKey,
 		status:      moduleEvaluating,
 		completion:  object.NewPromise(),
 		staticSpecs: c.StaticImports(),
 	}
 	mod.rec = rec
-	vm.modules[absPath] = mod
+	mod.staticExportNames, mod.hasStarExport = c.StaticExportInfo()
+	vm.modules[cacheKey] = mod
 
 	modVM := NewWithGlobals(c.Bytes(), c.Constants(), c.NumLocals(), vm.globals)
 	modVM.modules = vm.modules
@@ -533,14 +598,22 @@ func (vm *VM) loadModuleFile(spec, absPath string) (*ModuleExports, error) {
 	modVM.mainUnit.isModule = true // 标记为模块单元: 其函数登记进 units 注册表
 	modVM.SetStmtPositions(c.StmtPositions())
 
-	// 依赖先求值。求值在加载方 VM 上进行, 但相对说明符必须按**本模块**目录
-	// 解析 (与本体执行同基准), 故临时切换 moduleBase。
+	// 依赖先求值, 随后做链接期具名绑定校验。两者都要按**本模块**目录解析
+	// 相对说明符 (与本体执行同基准), 故共用同一段 moduleBase 临时切换 —— 
+	// 尤其 npm 包内 `import "./base.js"` 若切回入口目录会解析到入口旁边。
 	savedBase := vm.moduleBase
 	vm.moduleBase = dirOf(absPath)
 	vm.evalModuleDeps(rec)
+	if rec.status != moduleRejected {
+		// 链接期校验具名导入/再导出确实存在于目标模块 (spec ResolveExport)。
+		// 自导入与已求值依赖立即校验; 循环中尚未求值的模块跳过以免误报。
+		if berr := vm.checkStaticImportBindings(c, mod); berr != nil {
+			vm.rejectRecord(rec, moduleLoadErrorValue(berr), berr.Error())
+		}
+	}
 	vm.moduleBase = savedBase
 	if rec.status == moduleRejected {
-		// 依赖求值失败 (编译错误 / 依赖被拒): 本体不运行。
+		// 依赖求值失败 (编译错误 / 依赖被拒 / 链接期绑定缺失): 本体不运行。
 		return nil, &moduleEvalError{val: rec.errVal, text: fmt.Sprintf("Module execution error: %v", rec.errText)}
 	}
 	if rec.pendingDeps == 0 {
@@ -608,7 +681,7 @@ func (vm *VM) evalModuleDeps(rec *moduleRecord) {
 	for _, spec := range rec.staticSpecs {
 		dep, err := vm.loadModule(spec)
 		if err != nil {
-			vm.rejectRecord(rec, errorToJSValue(err), err.Error())
+			vm.rejectRecord(rec, moduleLoadErrorValue(err), err.Error())
 			return
 		}
 		depRec := dep.rec
@@ -650,12 +723,17 @@ func (vm *VM) specReaches(from, to *moduleRecord) bool {
 		saved := vm.moduleBase
 		vm.moduleBase = dirOf(r.absPath)
 		var found bool
-		for _, spec := range r.staticSpecs {
+		for _, key := range r.staticSpecs {
+			spec, _ := ast.DecodeModuleSpecifier(key)
 			abs, err := vm.resolveModule(spec)
 			if err != nil {
 				continue
 			}
-			dep := vm.modules[abs]
+			attrSuffix := ""
+			if i := strings.IndexByte(key, ast.ModuleSpecAttrSep[0]); i >= 0 {
+				attrSuffix = key[i:]
+			}
+			dep := vm.modules[abs+attrSuffix]
 			if dep == nil || dep.rec == nil {
 				continue
 			}
@@ -1294,3 +1372,157 @@ func dirOf(path string) string {
 //  2. 已存在的普通绑定: 更新其值。
 //  3. 不存在: 隐式创建 globalThis 的自有可配置属性 (sloppy 语义; 调用方已
 //     保证 strict 路径不会走到这里)。
+
+// ── Import Attributes: 动态 import(spec, options) 属性求值 ──
+
+// importGetProperty 实现 Get(obj, name), 返回 (值, 抛出的 JS 值)。
+// 与 OP_GET_PROP 一样支持 Proxy get trap 与 getter 的回调桥异常。
+func (vm *VM) importGetProperty(obj object.Value, name string) (object.Value, object.Value) {
+	var val object.Value
+	var err error
+	if proxy, ok := obj.(*object.Proxy); ok {
+		val, err = vm.proxyGet(proxy, name, obj)
+	} else {
+		var found bool
+		val, found, err = vm.getPropProtoAware(obj, name)
+		if !found {
+			val = nil
+		}
+	}
+	if thrown, hadErr := object.TakeCallbackErrorValueEx(); hadErr {
+		// 双槽成对消费: 只取值槽会让 callbackError 残留并在下一条指令
+		// 误把已转为 Promise rejection 的异常再抛一次。
+		object.TakeCallbackError()
+		return nil, unwrapImportThrown(thrown)
+	}
+	if err != nil {
+		if te, ok := err.(*ThrowError); ok {
+			return nil, unwrapImportThrown(te.Value)
+		}
+		return nil, unwrapImportThrown(errorToJSValue(err))
+	}
+	if val == nil {
+		return object.UndefinedSingleton, nil
+	}
+	return val, nil
+}
+
+// evaluateImportAttributes 实现 ECMA-262 EvaluateImportCall 的步骤 10:
+// Get(options, "with") → EnumerableOwnPropertyNames → 逐键 Get 并校验字符串值。
+// 任何 abrupt 完成都以第二个返回值 (JS 抛错值) 带回, 由调用方 reject Promise。
+func (vm *VM) evaluateImportAttributes(options object.Value) ([]ast.ImportAttribute, object.Value) {
+	if options == object.UndefinedSingleton {
+		return nil, nil
+	}
+	if !object.IsObjectValue(options) {
+		return nil, object.NewTypeError("import options must be an object")
+	}
+	withVal, thrown := vm.importGetProperty(options, "with")
+	if thrown != nil {
+		return nil, thrown
+	}
+	if withVal == object.UndefinedSingleton || withVal == nil {
+		return nil, nil
+	}
+	if !object.IsObjectValue(withVal) {
+		return nil, object.NewTypeError("import attributes must be an object")
+	}
+	keys, errVal := stdlib.EnumerableOwnPropertyNames(withVal)
+	if errVal != nil {
+		return nil, errVal
+	}
+	attrs := make([]ast.ImportAttribute, 0, len(keys))
+	for _, k := range keys {
+		v, thrown := vm.importGetProperty(withVal, k)
+		if thrown != nil {
+			return nil, thrown
+		}
+		s, ok := v.(*object.String)
+		if !ok {
+			return nil, object.NewTypeError("import attribute value must be a string")
+		}
+		attrs = append(attrs, ast.ImportAttribute{Key: k, Value: s.Value})
+	}
+	if err := validateModuleAttributes(attrs); err != nil {
+		return nil, errorToJSValue(err)
+	}
+	return attrs, nil
+}
+
+// dynamicImportPromise 按模块键加载模块并包装为 Promise, 供 OP_DYNAMIC_IMPORT
+// 与 OP_DYNAMIC_IMPORT_ATTRS 共用。
+func (vm *VM) dynamicImportPromise(modKey string) object.Value {
+	modExports, err := vm.loadModule(modKey)
+	if err != nil {
+		// 加载失败: reject Promise。模块**语法错误** (解析/编译失败)
+		// 的 reject 名是 SyntaxError, 其余 (解析不到模块等) 为 Error。
+		// 求值期拒绝 (moduleEvalError) 直接透传原始 JS 值, 保住
+		// 模块顶层 throw 的对象类型 (如 TypeError)。
+		name := "Error"
+		if _, ok := err.(*moduleSyntaxError); ok {
+			name = "SyntaxError"
+		}
+		p := object.NewPromise()
+		if me, ok := err.(*moduleEvalError); ok && me.val != nil {
+			p.Reject(me.val)
+		} else {
+			p.Reject(object.NewErrorWithName(name, err.Error()))
+		}
+		return p
+	}
+	if r := modExports.rec; r != nil && r.status != moduleEvaluated {
+		// 模块仍在异步求值中 (含 TLA 挂起 / 依赖未就绪): 动态 import 的
+		// Promise 等它完成后才 resolve 命名空间 (ContinueDynamicImport)。
+		return r.completion.Then(object.NewBuiltin("__dyn_import_ns", func(args ...object.Value) object.Value {
+			return modExports.buildNamespace(nil)
+		}))
+	}
+	p := object.NewPromise()
+	p.Resolve(modExports.buildNamespace(nil))
+	return p
+}
+
+// checkStaticImportBindings 在链接期校验静态具名导入/再导出的名字在目标模块
+// 中存在 (ECMA-262 ResolveExport)。优先用目标模块编译期静态导出的名字集合 ——
+// 这样自导入/循环依赖 (本体尚未执行) 也能正确判定, 不会因导出表还没填充
+// 而误报。含 `export * from` 或信息不足时跳过, 保守避免假阳性。
+func (vm *VM) checkStaticImportBindings(c *compiler.Compiler, self *ModuleExports) error {
+	for _, chk := range c.StaticImportChecks() {
+		dep, err := vm.loadModule(chk.ModKey)
+		if err != nil {
+			return err
+		}
+		var names map[string]bool
+		var hasStar bool
+		if dep.staticExportNames != nil {
+			names, hasStar = dep.staticExportNames, dep.hasStarExport
+		} else if dep.rec == nil || dep.rec.status == moduleEvaluated {
+			names = map[string]bool{}
+			for _, n := range dep.NamespaceExportNames() {
+				names[n] = true
+			}
+		} else {
+			continue
+		}
+		for _, name := range chk.Names {
+			// `export * from` 可能补齐普通具名导出, 但规范禁止它通过星号提供
+			// `default` (ResolveExport 第 6 步) —— 故 default 仍须严格校验。
+			if hasStar && name != "default" {
+				continue
+			}
+			if !names[name] {
+				realSpec, _ := ast.DecodeModuleSpecifier(chk.ModKey)
+				return &moduleSyntaxError{msg: fmt.Sprintf("SyntaxError: export '%s' is not defined in module '%s'", name, realSpec)}
+			}
+		}
+	}
+	return nil
+}
+
+// unwrapImportThrown 还原被内建回调桥包装过的原始抛值 (见 object.Error.Original)。
+func unwrapImportThrown(v object.Value) object.Value {
+	if e, ok := v.(*object.Error); ok && e.Original != nil {
+		return e.Original
+	}
+	return v
+}

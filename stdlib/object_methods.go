@@ -2011,6 +2011,19 @@ func ownDescriptorForObject(v object.Value, key string) (object.PropertyDescript
 // (字符串按 UTF-16 码元索引展开)。
 // 对象型一律优先走 OwnPropertyStore 统一接口 —— 与 defineProperty /
 // getOwnPropertyDescriptor / hasOwnProperty 同一收口点, 不再按类型穷举。
+// EnumerableOwnPropertyNames 返回值的自有可枚举字符串键 (规范
+// EnumerableOwnPropertyNames(v, key)); 出错时返回第二个非 nil 的 JS 抛错值。
+// 供 VM 的 Import Attributes 第二实参枚举使用。
+func EnumerableOwnPropertyNames(v object.Value) ([]string, object.Value) {
+	keys, errVal := ownKeys(v)
+	if errVal != nil {
+		if e, ok := errVal.(*object.Error); ok && e.Original != nil {
+			return nil, e.Original
+		}
+	}
+	return keys, errVal
+}
+
 func ownKeys(v object.Value) ([]string, object.Value) {
 	switch v.(type) {
 	case *object.Undefined, *object.Null:

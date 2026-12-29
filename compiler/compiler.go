@@ -231,6 +231,13 @@ type Compiler struct {
 	// 动态导入 (OP_DYNAMIC_IMPORT), 不进这里。
 	staticImports []string
 	staticSeen    map[string]bool
+	// staticImportChecks 记录静态具名导入/再导出的 (模块键, 需要存在的导出名),
+	// 供链接期校验"导出不存在 → SyntaxError" (spec ResolveExport)。
+	staticImportChecks []StaticImportCheck
+	// staticExportNames / hasStarExport 记录本模块静态可见的导出名集合,
+	// 供链接期在模块体尚未执行 (自导入/循环) 时校验具名导入。
+	staticExportNames map[string]bool
+	hasStarExport     bool
 
 	// innerGenRestPreCollected 标记「即将编译的函数是 async / async-generator
 	// 的**内层 generator**」。这类函数的 wrapper 已经把末尾 rest 实参收成数组,
@@ -344,9 +351,24 @@ func (c *Compiler) HasTopLevelAwait() bool { return c.topLevelAwait }
 // 运行期严格性判定 (严格 delete / 严格 [[Set]] 失败 TypeError) 需要这个值。
 func (c *Compiler) MainStrict() bool { return c.mainStrict }
 
+// StaticImportCheck 是一条链接期名字校验请求。
+type StaticImportCheck struct {
+	ModKey string
+	Names  []string
+}
+
 // StaticImports 返回模块顶层静态依赖的模块说明符 (去重、保序)。
 
 func (c *Compiler) StaticImports() []string { return c.staticImports }
+
+// StaticImportChecks 返回链接期需要校验的具名导入/再导出。
+
+func (c *Compiler) StaticImportChecks() []StaticImportCheck { return c.staticImportChecks }
+
+// StaticExportInfo 返回模块静态可见的导出名集合及是否含 `export * from`。
+func (c *Compiler) StaticExportInfo() (map[string]bool, bool) {
+	return c.staticExportNames, c.hasStarExport
+}
 
 // noteStaticImport 登记一条顶层静态依赖说明符 (去重)。
 
@@ -367,6 +389,9 @@ func (c *Compiler) Compile(program *ast.Program) error {
 	c.strict = program.Strict || c.moduleMode
 	c.mainStrict = c.strict
 	stmts := programStatements(program)
+	if c.moduleMode {
+		c.staticExportNames, c.hasStarExport = collectStaticExportNames(stmts)
+	}
 	// 模块顶层可能有 using 声明: 在主单元建立释放作用域 (程序结束/异常时释放)。
 	return c.withDisposeScope(stmts, func() error {
 		return c.compileStatements(stmts)

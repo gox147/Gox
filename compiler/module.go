@@ -40,15 +40,27 @@ func (c *Compiler) compileImportDeclaration(stmt *ast.ImportDeclaration) error {
 			return fmt.Errorf("import defer 只支持 `import defer * as ns from` 形态")
 		}
 	} else {
-		c.noteStaticImport(stmt.Source)
+		c.noteStaticImport(ast.EncodeModuleSpecifier(stmt.Source, stmt.Attributes))
 	}
 	// 编译模块导入: 加载模块并绑定导出
-	// OP_IMPORT / OP_IMPORT_DEFER 操作数 = 模块路径常量索引
-	sourceIdx := c.constants.AddConstant(object.NewString(stmt.Source))
+	// OP_IMPORT / OP_IMPORT_DEFER 操作数 = 模块键常量索引 (含 WithClause 属性,
+	// 同一文件以不同 type 导入时对应不同的模块记录)。
+	modKey := ast.EncodeModuleSpecifier(stmt.Source, stmt.Attributes)
+	sourceIdx := c.constants.AddConstant(object.NewString(modKey))
 	if stmt.IsDefer {
 		c.emitter.Emit(bytecode.OP_IMPORT_DEFER, sourceIdx)
 	} else {
 		c.emitter.Emit(bytecode.OP_IMPORT, sourceIdx)
+		var need []string
+		if stmt.DefaultName != "" {
+			need = append(need, "default")
+		}
+		for _, item := range stmt.NamedImports {
+			need = append(need, item.Imported)
+		}
+		if len(need) > 0 {
+			c.staticImportChecks = append(c.staticImportChecks, StaticImportCheck{ModKey: modKey, Names: need})
+		}
 	}
 
 	// 栈顶现在是模块的导出对象
@@ -306,12 +318,13 @@ func (c *Compiler) emitModulePrologue(stmts []ast.Statement) {
 			continue
 		}
 		if ed.IsStar {
-			stars = append(stars, ed.Source)
+			stars = append(stars, ast.EncodeModuleSpecifier(ed.Source, ed.Attributes))
 			continue
 		}
 		if ed.Source != "" {
+			modKey := ast.EncodeModuleSpecifier(ed.Source, ed.Attributes)
 			for _, sp := range ed.Specifiers {
-				froms = append(froms, fromExp{ed.Source, sp.Local, sp.Exported})
+				froms = append(froms, fromExp{modKey, sp.Local, sp.Exported})
 			}
 			continue
 		}
@@ -397,19 +410,30 @@ func (c *Compiler) emitModulePrologue(stmts []ast.Statement) {
 func (c *Compiler) compileExportDeclaration(stmt *ast.ExportDeclaration) error {
 	// 1) export * from "m": 记录源模块, 读时转发其自有可枚举导出 (不含 default)
 	if stmt.IsStar {
-		c.noteStaticImport(stmt.Source)
-		specIdx := c.constants.AddConstant(object.NewString(stmt.Source))
+		modKey := ast.EncodeModuleSpecifier(stmt.Source, stmt.Attributes)
+		c.noteStaticImport(modKey)
+		specIdx := c.constants.AddConstant(object.NewString(modKey))
 		c.emitter.Emit(bytecode.OP_EXPORT_STAR, specIdx)
 		return nil
 	}
 
 	// 2) export ... from "m": 具名再导出 / export * as ns
-	//    常量 = [模块路径, 源导出名, 目标导出名]; 源导出名 "*" 表示命名空间对象。
+	//    常量 = [模块键, 源导出名, 目标导出名]; 源导出名 "*" 表示命名空间对象。
 	if stmt.Source != "" {
-		c.noteStaticImport(stmt.Source)
+		modKey := ast.EncodeModuleSpecifier(stmt.Source, stmt.Attributes)
+		c.noteStaticImport(modKey)
+		var need []string
+		for _, sp := range stmt.Specifiers {
+			if sp.Local != "*" {
+				need = append(need, sp.Local)
+			}
+		}
+		if len(need) > 0 {
+			c.staticImportChecks = append(c.staticImportChecks, StaticImportCheck{ModKey: modKey, Names: need})
+		}
 		for _, sp := range stmt.Specifiers {
 			composite := object.NewArray([]object.Value{
-				object.NewString(stmt.Source),
+				object.NewString(modKey),
 				object.NewString(sp.Local),
 				object.NewString(sp.Exported),
 			})
@@ -576,4 +600,49 @@ func declaratorExportNames(name *ast.Identifier, value ast.Expression, more []as
 		collect(d.Name, d.Value)
 	}
 	return out
+}
+
+// collectStaticExportNames 从模块顶层语句静态收集所有导出名 (声明导出 /
+// 具名本地导出 / 具名再导出 / export default / export * as ns from),
+// 并记录是否存在 `export * from` (它使静态导出名集合不完备)。
+func collectStaticExportNames(stmts []ast.Statement) (map[string]bool, bool) {
+	names := map[string]bool{}
+	hasStar := false
+	for _, stmt := range stmts {
+		ed, ok := stmt.(*ast.ExportDeclaration)
+		if !ok {
+			continue
+		}
+		if ed.IsStar {
+			if len(ed.Specifiers) == 0 {
+				hasStar = true
+			}
+			for _, sp := range ed.Specifiers {
+				names[sp.Exported] = true
+			}
+			continue
+		}
+		if ed.Source != "" {
+			for _, sp := range ed.Specifiers {
+				names[sp.Exported] = true
+			}
+			continue
+		}
+		if len(ed.Specifiers) > 0 {
+			for _, sp := range ed.Specifiers {
+				names[sp.Exported] = true
+			}
+			continue
+		}
+		if ed.IsDefault {
+			names["default"] = true
+			continue
+		}
+		if ed.Declaration != nil {
+			for _, n := range exportedNames(ed.Declaration) {
+				names[n] = true
+			}
+		}
+	}
+	return names, hasStar
 }
