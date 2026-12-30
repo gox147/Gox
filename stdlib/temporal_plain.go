@@ -429,6 +429,9 @@ func setupTemporalPlainDateTime(temporal *object.Object, reg *object.RealmRegist
 		}
 		time := object.ISOTime{Hour: f(3), Minute: f(4), Second: f(5),
 			Millisecond: f(6), Microsecond: f(7), Nanosecond: f(8)}
+		if convErr != nil {
+			return convErr
+		}
 		if !object.IsValidISOTime(time) {
 			return tgRange("Invalid ISO time")
 		}

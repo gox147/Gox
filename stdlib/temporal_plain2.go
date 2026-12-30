@@ -1,7 +1,6 @@
 package stdlib
 
 import (
-	"math"
 	"math/big"
 	"strings"
 
@@ -755,18 +754,23 @@ func setupTemporalPlainTime(temporal *object.Object, reg *object.RealmRegistry) 
 		if g := tgCtorGuard("PlainTime"); g != nil {
 			return g
 		}
+		var convErr object.Value
 		f := func(i int) int32 {
-			if i >= len(args) {
+			if i >= len(args) || args[i] == object.UndefinedSingleton {
 				return 0
 			}
-			v, _ := argFloat(args, i)
-			if math.IsNaN(v) || math.IsInf(v, 0) {
+			n, cerr := toIntTruncArg(args[i])
+			if cerr != nil {
+				convErr = cerr
 				return 0
 			}
-			return int32(math.Trunc(v))
+			return n
 		}
 		time := object.ISOTime{Hour: f(0), Minute: f(1), Second: f(2),
 			Millisecond: f(3), Microsecond: f(4), Nanosecond: f(5)}
+		if convErr != nil {
+			return convErr
+		}
 		if !object.IsValidISOTime(time) {
 			return tgRange("Invalid ISO time")
 		}

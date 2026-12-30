@@ -458,24 +458,31 @@ func setupTemporalDuration(temporal *object.Object, reg *object.RealmRegistry) {
 		if g := tgCtorGuard("Duration"); g != nil {
 			return g
 		}
-		get := func(i int) float64 {
+		// ToIntegerWithTruncation 逐个读取: 走完整 ToNumber (含 valueOf 抛错),
+		// 非有限值 / 非整数 / 会溢出 int64 的值一律 RangeError。
+		var vals [10]int64
+		for i := 0; i < 10; i++ {
 			if i >= len(args) || args[i] == object.UndefinedSingleton {
 				// spec: 显式 undefined 按 0 处理。
-				return 0
+				continue
 			}
-			f, _ := argFloat(args, i)
-			return f
-		}
-		// 全部参数必须是整数
-		for i := 0; i < 10; i++ {
-			f := get(i)
-			if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) {
+			f, cerr := tgToNumber(args[i])
+			if cerr != nil {
+				return cerr
+			}
+			// 单字段允许超过 2^53-1 (如 9e18 ns), 但不得溢出 int64 转换;
+			// 总时长上限由 checkDurationRange 按 big.Int 精确判定。
+			if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) || math.Abs(f) >= 9223372036854775808 {
 				return tgRange("Duration arguments must be integers")
 			}
+			vals[i] = int64(f)
 		}
 		d := object.NewTemporalDuration(
-			int64(get(0)), int64(get(1)), int64(get(2)), int64(get(3)), int64(get(4)),
-			int64(get(5)), int64(get(6)), int64(get(7)), int64(get(8)), int64(get(9)))
+			vals[0], vals[1], vals[2], vals[3], vals[4],
+			vals[5], vals[6], vals[7], vals[8], vals[9])
+		if serr := checkDurationUniformSign(d); serr != nil {
+			return serr
+		}
 		if cerr := checkDurationRange(d); cerr != nil {
 			return cerr
 		}
@@ -533,18 +540,27 @@ func setupTemporalDuration(temporal *object.Object, reg *object.RealmRegistry) {
 // 起点是 1 月还是 2 月，没有起点就无法比较。这是 Duration 与 Date 的
 // 本质区别之一。
 func compareDurations(a, b *object.TemporalDuration, opts object.Value) (int, object.Value) {
-	if !a.HasCalendarUnits() && !b.HasCalendarUnits() {
+	// ToRelativeTemporalObject 必须先于早退执行: 即使两边都是纯时间单位,
+	// 非法 relativeTo 字符串也须按规范抛 RangeError。
+	rel, relErr, hasRel := toRelativeTemporalObject(optValue(opts, "relativeTo"))
+	if relErr != nil {
+		return 0, relErr
+	}
+	// 含日历单位 (年/月/周) 时长度取决于起点, 必须有 relativeTo;
+	// 仅含 days 及更小单位时 relativeTo 可选, 但一旦提供就必须合法。
+	hasCalendarUnits := a.HasCalendarUnits() || b.HasCalendarUnits()
+	if !hasRel {
+		if hasCalendarUnits {
+			return 0, tgRange("Duration.compare with calendar units requires a relativeTo")
+		}
 		return a.TimeTotalNanos().Cmp(b.TimeTotalNanos()), nil
 	}
-	relTo, ok := relativeToISO(opts)
-	if !ok {
-		return 0, tgRange("Duration.compare with calendar units requires a relativeTo")
-	}
-	endA, ok := object.AddDateTime(*relTo, a, "constrain")
+	relTo := rel.Wall
+	endA, ok := object.AddDateTime(relTo, a, "constrain")
 	if !ok {
 		return 0, tgRange("Duration out of range")
 	}
-	endB, ok := object.AddDateTime(*relTo, b, "constrain")
+	endB, ok := object.AddDateTime(relTo, b, "constrain")
 	if !ok {
 		return 0, tgRange("Duration out of range")
 	}
@@ -588,16 +604,6 @@ func totalOfUnitRel(d *object.TemporalDuration, unit string, rel temporalRelativ
 // round 的日历差值本就以墙钟字段计算)。
 func relEndDateTime(rel temporalRelativeTo, d *object.TemporalDuration) (object.ISODateTime, bool) {
 	return object.AddDateTime(rel.Wall, d, "constrain")
-}
-
-// relativeToISO 从 options.relativeTo 提取锚点时间点。
-func relativeToISO(opts object.Value) (*object.ISODateTime, bool) {
-	rel, err, ok := toRelativeTemporalObject(optValue(opts, "relativeTo"))
-	if !ok || err != nil {
-		return nil, false
-	}
-	dt := rel.Wall
-	return &dt, true
 }
 
 // relativeToISOValue 返回墙钟锚点 (保留旧签名，供只关心墙钟的调用方使用)。
@@ -661,6 +667,12 @@ func relativeFromString(s string) (temporalRelativeTo, object.Value, bool) {
 		return z, e, true
 	}
 	if f.TimeZoneAnnotation == "" {
+		// TemporalRelativeToString: 不带 [TZ] 注解时允许 ±HH:MM 偏移,
+		// 但 UTCDesignator "Z" 必须搭配时区注解 ——
+		// "date-time + Z without an IANA annotation" 属于语法非法。
+		if f.IsZ {
+			return z, tgRange("Invalid ISO string: " + s), true
+		}
 		// plain: 只需要日期部分 (时间可选)。
 		if !f.HasDate {
 			return z, tgRange("Invalid ISO string: " + s), true
@@ -689,8 +701,13 @@ func relativeFromString(s string) (temporalRelativeTo, object.Value, bool) {
 			return z, tgRange("Invalid relativeTo string: " + s), true
 		}
 		actualOff := object.TimeZoneOffsetSecondsAt(tz, n)
-		if int32(*f.OffsetSeconds) != actualOff {
-			return z, tgRange("UTC offset does not match the time zone: " + s), true
+		// Z 与 [TZ] 共存时, Z 表示"由时区决定偏移", 不代表数值偏移 0;
+		// 只有显式 ±HH:MM 偏移才需要与时区解析结果精确一致。
+		if f.OffsetSeconds != nil && !f.IsZ {
+			offNanos, _ := f.OffsetNanos()
+			if offNanos != int64(actualOff)*object.NanosPerSecond {
+				return z, tgRange("UTC offset does not match the time zone: " + s), true
+			}
 		}
 		ns = n
 	} else {
