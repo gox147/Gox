@@ -134,6 +134,7 @@ func setupTemporalPlainDateTime(temporal *object.Object, reg *object.RealmRegist
 			return tgTypeBadThis("PlainDateTime")
 		}
 		dt := t.ISODateTime()
+		dt.Time = object.ISOTime{}
 		if len(args) > 0 && args[0] != object.UndefinedSingleton && args[0] != nil {
 			pt, terr := toPlainTimeValue(args[0])
 			if terr != nil {
@@ -405,33 +406,62 @@ func setupTemporalPlainDateTime(temporal *object.Object, reg *object.RealmRegist
 		if g := tgCtorGuard("PlainDateTime"); g != nil {
 			return g
 		}
-		var convErr object.Value
-		f := func(i int) int32 {
+		// spec: 必填的 year/month/day 按序 ToIntegerWithTruncation（undefined
+		// → NaN → RangeError），可选时间字段 undefined 时为 0；任一字段失败
+		// 立即抛出，不得读取后续字段 (missing-arguments / infinity-throws-
+		// rangeerror 的 order-of-operations)。
+		numArg := func(i int, required bool) (int32, object.Value) {
 			if i >= len(args) || args[i] == object.UndefinedSingleton {
-				return 0
+				if required {
+					return toIntTruncArg(object.UndefinedSingleton)
+				}
+				return 0, nil
 			}
-			n, cerr := toIntTruncArg(args[i])
-			if cerr != nil {
-				convErr = cerr
-				return 0
-			}
-			return n
+			return toIntTruncArg(args[i])
 		}
-		if len(args) < 3 || args[0] == object.UndefinedSingleton || args[1] == object.UndefinedSingleton || args[2] == object.UndefinedSingleton {
-			return tgRange("PlainDateTime requires at least year, month, day")
+		f := func(i int) (int32, object.Value) { return numArg(i, i < 3) }
+		y, e0 := f(0)
+		if e0 != nil {
+			return e0
 		}
-		date := object.ISODate{Year: f(0), Month: f(1), Day: f(2)}
-		if convErr != nil {
-			return convErr
+		mo, e1 := f(1)
+		if e1 != nil {
+			return e1
 		}
+		d, e2 := f(2)
+		if e2 != nil {
+			return e2
+		}
+		date := object.ISODate{Year: y, Month: mo, Day: d}
 		if !object.IsValidISODate(date) {
 			return tgRange("Invalid ISO date")
 		}
-		time := object.ISOTime{Hour: f(3), Minute: f(4), Second: f(5),
-			Millisecond: f(6), Microsecond: f(7), Nanosecond: f(8)}
-		if convErr != nil {
-			return convErr
+		h, e3 := f(3)
+		if e3 != nil {
+			return e3
 		}
+		mi, e4 := f(4)
+		if e4 != nil {
+			return e4
+		}
+		s, e5 := f(5)
+		if e5 != nil {
+			return e5
+		}
+		ms, e6 := f(6)
+		if e6 != nil {
+			return e6
+		}
+		us, e7 := f(7)
+		if e7 != nil {
+			return e7
+		}
+		ns, e8 := f(8)
+		if e8 != nil {
+			return e8
+		}
+		time := object.ISOTime{Hour: h, Minute: mi, Second: s,
+			Millisecond: ms, Microsecond: us, Nanosecond: ns}
 		if !object.IsValidISOTime(time) {
 			return tgRange("Invalid ISO time")
 		}
@@ -690,6 +720,30 @@ func mergeTimeInto(t *object.ISOTime, o propBag) object.Value {
 // requireAnyTimeField 校验属性包至少出现一个时间字段
 // (spec ToTemporalTimeRecord: 全缺 → TypeError)。仅用于 PlainTime.from/with
 // 的字段包入口; toZonedDateTime 等混合包 (timeZone+plainTime) 不得套用。
+// constrainISOTime 按 spec ToTemporalTimeRecord 的 constrain 语义，
+// 将各时间字段独立钳制到合法上限（不向高位进位）。
+func constrainISOTime(t *object.ISOTime) {
+	if t.Hour < 0 {
+		t.Hour = 0
+	} else if t.Hour > 23 {
+		t.Hour = 23
+	}
+	for _, p := range []*int32{&t.Minute, &t.Second} {
+		if *p < 0 {
+			*p = 0
+		} else if *p > 59 {
+			*p = 59
+		}
+	}
+	for _, p := range []*int32{&t.Millisecond, &t.Microsecond, &t.Nanosecond} {
+		if *p < 0 {
+			*p = 0
+		} else if *p > 999 {
+			*p = 999
+		}
+	}
+}
+
 func requireAnyTimeField(o propBag) object.Value {
 	for _, k := range []string{"hour", "microsecond", "millisecond", "minute", "nanosecond", "second"} {
 		v, found, perr := tgProp(o, k)

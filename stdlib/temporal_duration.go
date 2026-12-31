@@ -730,7 +730,7 @@ func relativeFromString(s string) (temporalRelativeTo, object.Value, bool) {
 func relativeFromBag(o propBag) (temporalRelativeTo, object.Value, bool) {
 	var z temporalRelativeTo
 	// 用 readZDTFieldsRaw 一次性按字母序读出全部字段 (含 timeZone/offset)。
-	raw, _, _, rerr := readZDTFieldsRaw(o)
+	raw, _, _, rerr := readZDTFieldsRaw(o, false)
 	if rerr != nil {
 		return z, rerr, true
 	}

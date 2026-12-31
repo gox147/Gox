@@ -1460,6 +1460,30 @@ func toIntTruncArg(v object.Value) (int32, object.Value) {
 	return int32(math.Trunc(f)), nil
 }
 
+// temporalOffsetString 把 ZonedDateTime 属性包的 offset 字段按 spec
+// PrepareTemporalFields("string") 转为字符串：String 原样；对象走
+// ToPrimitive(string)；其余原始值 (数字/布尔/null/BigInt/Symbol) TypeError。
+func temporalOffsetString(v object.Value) (string, object.Value) {
+	if s, ok := v.(*object.String); ok {
+		return s.Value, nil
+	}
+	if v == nil || object.IsPrimitiveValue(v) {
+		return "", tgType("offset must be a string")
+	}
+	if e, ok := v.(*object.Error); ok {
+		return "", e
+	}
+	prim, errVal := object.ToPrimitive(v, "string")
+	if errVal != nil {
+		return "", errVal
+	}
+	s, ok := prim.(*object.String)
+	if !ok {
+		return "", tgType("offset must be a string")
+	}
+	return s.Value, nil
+}
+
 // readIntField 读取整型字段: 缺失返回 ok=false; 非有限数按 spec 抛 RangeError。
 func readIntField(o propBag, key string) (int32, bool, object.Value) {
 	v, found, perr := tgProp(o, key)
@@ -1538,7 +1562,22 @@ func readMonthCodeField(o propBag, r *rawDateFields) object.Value {
 	// spec: monthCode 必须是字符串 —— 经 ToPrimitive(value, string) 后若结果
 	// 不是 String 一律 TypeError (5/5n/false/null/Symbol()/{toString:()=>5}
 	// 都在此被拒)。观察者对象返回 "M01" 这类字符串才合法。
+	// spec PrepareTemporalFields: monthCode 的**语法** (ParseTemporalMonthCodeString:
+	// "M" 2DIGIT ["L"]) 在读取该字段时立即校验；是否适用于 ISO 8601 日历
+	// (如 M13 / M00L) 则推迟到后续调节阶段，以保证 "语法错误先于 year 类型错误、
+	// 适用性错误后于 year 类型错误"。
+	checkSyntax := func(s string) object.Value {
+		if len(s) < 3 || len(s) > 4 || s[0] != 'M' ||
+			s[1] < '0' || s[1] > '9' || s[2] < '0' || s[2] > '9' ||
+			(len(s) == 4 && s[3] != 'L') {
+			return tgRange("Invalid monthCode: " + s)
+		}
+		return nil
+	}
 	if sv, ok := mc.(*object.String); ok {
+		if e := checkSyntax(sv.Value); e != nil {
+			return e
+		}
 		r.monthCodeStr, r.hasMonthCode = sv.Value, true
 		return nil
 	}
@@ -1555,6 +1594,9 @@ func readMonthCodeField(o propBag, r *rawDateFields) object.Value {
 				}
 				if pv != nil {
 					if sv, ok := pv.(*object.String); ok {
+						if e := checkSyntax(sv.Value); e != nil {
+							return e
+						}
 						r.monthCodeStr, r.hasMonthCode = sv.Value, true
 						return nil
 					}
@@ -2209,12 +2251,18 @@ func toZonedDateTimeValue(v object.Value) (*object.TemporalZonedDateTime, object
 		default:
 			return nil, tgType("argument is not a ZonedDateTime")
 		}
+		// spec ToTemporalZonedDateTime: 先 ToTemporalCalendar(calendar)
+		// (非法日历 ID 抛 RangeError)，再做 PrepareTemporalFields 与
+		// timeZone 缺失校验 (TypeError)。
+		if ce := checkCalendarProp(t); ce != nil {
+			return nil, ce
+		}
 		if _, found, perr := tgProp(t, "timeZone"); perr != nil {
 			return nil, perr
 		} else if !found {
 			return nil, tgType("argument is not a ZonedDateTime: missing timeZone")
 		}
-		raw, off, tz, rerr := readZDTFieldsRaw(t)
+		raw, off, tz, rerr := readZDTFieldsRaw(t, true)
 		if rerr != nil {
 			return nil, rerr
 		}

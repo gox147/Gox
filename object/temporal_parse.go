@@ -579,20 +579,25 @@ func (p *isoScanner) parseAnnotations(f *TemporalFields) bool {
 	return true
 }
 
-// parseCalendarAnnotation 从 "u-ca=gregory" 中取出日历名。
+// parseCalendarAnnotation 从 "u-ca=ISO8601" 中取出日历名并归一化。
+// 日历注解中的 CalendarID 大小写不敏感，返回的标识符统一为小写。
 func parseCalendarAnnotation(body string) string {
 	const prefix = "u-ca="
 	if len(body) <= len(prefix) || body[:len(prefix)] != prefix {
 		return ""
 	}
-	v := body[len(prefix):]
-	for _, c := range v {
-		ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+	v := []byte(body[len(prefix):])
+	for i, c := range v {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+			v[i] = c
+		}
+		ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
 		if !ok {
 			return ""
 		}
 	}
-	return v
+	return string(v)
 }
 
 // isValidTimeZoneAnnotationID 校验 [ ... ] 里的时区注解是否满足

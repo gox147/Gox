@@ -1,0 +1,63 @@
+{
+  "tool": "perf-ab.sh",
+  "generated_at": "2026-12-31T12:56:49Z",
+  "label": "round94-temporal-partial-fields",
+  "bench": "Fib28PureEval",
+  "benchtime": "10x",
+  "runs": 5,
+  "base": {
+    "rev": "54c79ea",
+    "commit": "54c79ea",
+    "dirty": false
+  },
+  "candidate": {
+    "commit": "b71d5ec",
+    "dirty": false
+  },
+  "ns_per_op": {
+    "base_median": 133040504.0,
+    "candidate_median": 135408391.0,
+    "gain_pct": -1.779824135362566
+  },
+  "b_per_op": {
+    "base_median": 10769893,
+    "candidate_median": 10769873
+  },
+  "allocs_per_op": {
+    "base_median": 402970,
+    "candidate_median": 402970
+  },
+  "rounds_candidate_faster": 2,
+  "rounds_counted": 5,
+  "outlier": "keep",
+  "outliers_dropped": {
+    "rounds": 0,
+    "base_samples": 0,
+    "candidate_samples": 0
+  },
+  "kept_rounds": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "threshold_pct": 5.0,
+  "verdict": "fail",
+  "samples": {
+    "base": [
+      135455885.0,
+      133040504.0,
+      130560811.0,
+      136410184.0,
+      132284810.0
+    ],
+    "candidate": [
+      135408391.0,
+      134153649.0,
+      136956549.0,
+      135375018.0,
+      136375621.0
+    ]
+  }
+}

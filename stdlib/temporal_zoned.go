@@ -528,7 +528,7 @@ func setupTemporalZonedDateTime(temporal *object.Object, reg *object.RealmRegist
 			default:
 				return tgType("ZonedDateTime.from: unsupported argument")
 			}
-			raw, off, tz, ferr := readZDTFieldsRaw(v)
+			raw, off, tz, ferr := readZDTFieldsRaw(v, false)
 			if ferr != nil {
 				return ferr
 			}
@@ -924,10 +924,12 @@ func zdtDiffFrom(t *object.TemporalZonedDateTime, args []object.Value, since boo
 // readZDTFieldsRaw 按字母序读取 ZonedDateTime 属性包字段:
 // calendar, day, hour, microsecond, millisecond, minute, month, monthCode,
 // nanosecond, offset, second, timeZone, year。校验推迟到选项读取之后。
-func readZDTFieldsRaw(o propBag) (rawDateTimeFields, string, string, object.Value) {
+func readZDTFieldsRaw(o propBag, skipCalendar bool) (rawDateTimeFields, string, string, object.Value) {
 	var r rawDateTimeFields
-	if ce := checkCalendarProp(o); ce != nil {
-		return r, "", "", ce
+	if !skipCalendar {
+		if ce := checkCalendarProp(o); ce != nil {
+			return r, "", "", ce
+		}
 	}
 	d, okD, e := readIntField(o, "day")
 	if e != nil {
@@ -963,21 +965,19 @@ func readZDTFieldsRaw(o propBag) (rawDateTimeFields, string, string, object.Valu
 		return r, "", "", offErr
 	}
 	if ov != nil && found && ov != object.UndefinedSingleton {
-		// 规范 (InterpretISODateTimeOffset 前的 ParseDateTimeUTCOffset):
-		// offset 必须是**字符串**; 非字符串一律 TypeError; 字符串必须符合
-		// UTCOffset 文法, 否则 RangeError。旧实现用 optionToString 把
-		// 数字等转成串后既不判类型也不校验格式, 于是 "00:00"/"+0"/0 之类
-		// 全部被静默接受 (ZonedDateTime 各入口的 invalid-offset-string 族)。
-		s, isStr := ov.(*object.String)
-		if !isStr {
-			return r, "", "", tgType("offset must be a string")
+		// spec PrepareTemporalFields: offset 字段须为 String 或对象
+		// (对象经 ToPrimitive(string) 转字符串)；其余原始值 TypeError，
+		// 字符串不符合 UTCOffset 文法则 RangeError。
+		sval, serr := temporalOffsetString(ov)
+		if serr != nil {
+			return r, "", "", serr
 		}
-		if s.Value != "" {
-			if _, ok := object.ParseTimeZoneOffsetString(s.Value); !ok {
-				return r, "", "", tgRange(s.Value + " is not a valid offset string")
+		if sval != "" {
+			if _, ok := object.ParseTimeZoneOffsetString(sval); !ok {
+				return r, "", "", tgRange(sval + " is not a valid offset string")
 			}
 		}
-		off = s.Value
+		off = sval
 	}
 	if s, ok, e := readIntField(o, "second"); e != nil {
 		return r, "", "", e

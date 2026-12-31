@@ -286,22 +286,28 @@ func setupTemporalPlainDate(temporal *object.Object, reg *object.RealmRegistry) 
 		if g := tgCtorGuard("PlainDate"); g != nil {
 			return g
 		}
-		if len(args) < 3 || args[0] == object.UndefinedSingleton || args[1] == object.UndefinedSingleton || args[2] == object.UndefinedSingleton {
-			return tgRange("PlainDate requires year, month, day")
-		}
-		var convErr object.Value
-		f := func(i int) int32 {
-			n, cerr := toIntTruncArg(args[i])
-			if cerr != nil {
-				convErr = cerr
-				return 0
+		// spec: 每个字段按参数顺序独立执行 ToIntegerWithTruncation
+		// (undefined → NaN → RangeError)；一旦某字段失败必须立即抛出，
+		// 不得继续读取后续字段的 valueOf。
+		f := func(i int) (int32, object.Value) {
+			if i >= len(args) {
+				return toIntTruncArg(object.UndefinedSingleton)
 			}
-			return n
+			return toIntTruncArg(args[i])
 		}
-		d := object.ISODate{Year: f(0), Month: f(1), Day: f(2)}
-		if convErr != nil {
-			return convErr
+		y, e0 := f(0)
+		if e0 != nil {
+			return e0
 		}
+		m, e1 := f(1)
+		if e1 != nil {
+			return e1
+		}
+		day, e2 := f(2)
+		if e2 != nil {
+			return e2
+		}
+		d := object.ISODate{Year: y, Month: m, Day: day}
 		if !object.IsValidISODate(d) {
 			return tgRange("Invalid ISO date")
 		}
@@ -559,7 +565,7 @@ func setupTemporalPlainTime(temporal *object.Object, reg *object.RealmRegistry) 
 		if len(args) == 0 {
 			return tgType("PlainTime.prototype.with requires an object")
 		}
-		o, ok := args[0].(*object.Object)
+		o, ok := plainBagOf(args[0])
 		if !ok {
 			return tgType("PlainTime.prototype.with: invalid fields")
 		}
@@ -582,9 +588,15 @@ func setupTemporalPlainTime(temporal *object.Object, reg *object.RealmRegistry) 
 			if e := optionsTypeErr(args[1]); e != nil {
 				return e
 			}
-			if _, oerr := getOverflow(args[1]); oerr != nil {
-				return oerr
-			}
+		}
+		overflow, oerr := getOverflow(argAt(args, 1))
+		if oerr != nil {
+			return oerr
+		}
+		// spec: overflow=constrain 把各越界时间字段独立钳制到各自上限
+		// (minute:60 → 59, minute:67 → 59)，不做跨字段进位。
+		if overflow == "constrain" {
+			constrainISOTime(&time)
 		}
 		if !object.IsValidISOTime(time) {
 			return tgRange("PlainTime.prototype.with: invalid fields")
@@ -754,23 +766,38 @@ func setupTemporalPlainTime(temporal *object.Object, reg *object.RealmRegistry) 
 		if g := tgCtorGuard("PlainTime"); g != nil {
 			return g
 		}
-		var convErr object.Value
-		f := func(i int) int32 {
+		f := func(i int) (int32, object.Value) {
 			if i >= len(args) || args[i] == object.UndefinedSingleton {
-				return 0
+				return 0, nil
 			}
-			n, cerr := toIntTruncArg(args[i])
-			if cerr != nil {
-				convErr = cerr
-				return 0
-			}
-			return n
+			return toIntTruncArg(args[i])
 		}
-		time := object.ISOTime{Hour: f(0), Minute: f(1), Second: f(2),
-			Millisecond: f(3), Microsecond: f(4), Nanosecond: f(5)}
-		if convErr != nil {
-			return convErr
+		h, e0 := f(0)
+		if e0 != nil {
+			return e0
 		}
+		mi, e1 := f(1)
+		if e1 != nil {
+			return e1
+		}
+		s, e2 := f(2)
+		if e2 != nil {
+			return e2
+		}
+		ms, e3 := f(3)
+		if e3 != nil {
+			return e3
+		}
+		us, e4 := f(4)
+		if e4 != nil {
+			return e4
+		}
+		ns, e5 := f(5)
+		if e5 != nil {
+			return e5
+		}
+		time := object.ISOTime{Hour: h, Minute: mi, Second: s,
+			Millisecond: ms, Microsecond: us, Nanosecond: ns}
 		if !object.IsValidISOTime(time) {
 			return tgRange("Invalid ISO time")
 		}

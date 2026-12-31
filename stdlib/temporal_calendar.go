@@ -786,20 +786,10 @@ func setupTemporalPlainYearMonth(temporal *object.Object, reg *object.RealmRegis
 		if len(args) == 0 {
 			return tgType("with requires an object")
 		}
-		if len(args) > 1 {
-			if e := optionsTypeErr(args[1]); e != nil {
-				return e
-			}
-			if _, oerr := getOverflow(args[1]); oerr != nil {
-				return oerr
-			}
+		if len(args) == 0 {
+			return tgType("with requires an object")
 		}
-		if bag, isBag := plainBagOf(args[0]); isBag {
-			if e := rejectTemporalLikeObject(bag); e != nil {
-				return e
-			}
-		}
-		y, m, err := yearMonthFieldsFromWith(t, args[0])
+		y, m, err := yearMonthFieldsFromWith(t, args[0], argAt(args, 1))
 		if err != nil {
 			return err
 		}
@@ -906,7 +896,7 @@ func setupTemporalPlainYearMonth(temporal *object.Object, reg *object.RealmRegis
 		if len(args) > 0 {
 			// spec ToTemporalDate: 参数必须是对象; 且必须含 "day" 字段
 			// (缺失或只有无关字段 → TypeError)。
-			o, ok := args[0].(*object.Object)
+			o, ok := plainBagOf(args[0])
 			if !ok {
 				return tgType("toPlainDate requires an object")
 			}
@@ -917,7 +907,16 @@ func setupTemporalPlainYearMonth(temporal *object.Object, reg *object.RealmRegis
 			if !found || dv == object.UndefinedSingleton {
 				return tgType("day is required")
 			}
-			day = int32(toFloat(dv))
+			n, nerr := toIntTruncArg(dv)
+			if nerr != nil {
+				return nerr
+			}
+			day = n
+			// spec CalendarDateFromFields: overflow=constrain 默认把
+			// 不存在的日钳制到当月最后一天 (2023-02 + 29 → 28)。
+			if dim := object.DaysInMonth(t.Year(), t.Month()); day > dim {
+				day = dim
+			}
 		}
 		d := object.ISODate{Year: t.Year(), Month: t.Month(), Day: day}
 		if !object.IsValidISODate(d) {
@@ -954,15 +953,22 @@ func setupTemporalPlainYearMonth(temporal *object.Object, reg *object.RealmRegis
 		if g := tgCtorGuard("PlainYearMonth"); g != nil {
 			return g
 		}
-		if len(args) < 2 || args[0] == object.UndefinedSingleton || args[1] == object.UndefinedSingleton {
-			return tgRange("PlainYearMonth requires year and month")
+		// spec: 数值参数按序 ToIntegerWithTruncation（含 valueOf 回调透传，
+		// undefined → NaN → RangeError），失败立即抛出。
+		numArg := func(i int) (int32, object.Value) {
+			if i >= len(args) {
+				return toIntTruncArg(object.UndefinedSingleton)
+			}
+			return toIntTruncArg(args[i])
 		}
-		y, _ := argFloat(args, 0)
-		m, _ := argFloat(args, 1)
-		if math.IsNaN(y) || math.IsNaN(m) || math.IsInf(y, 0) || math.IsInf(m, 0) {
-			return tgRange("Invalid year or month")
+		yi, e0 := numArg(0)
+		if e0 != nil {
+			return e0
 		}
-		yi, mi := int32(y), int32(m)
+		mi, e1 := numArg(1)
+		if e1 != nil {
+			return e1
+		}
 		if mi < 1 || mi > 12 {
 			return tgRange("month must be between 1 and 12")
 		}
@@ -981,11 +987,11 @@ func setupTemporalPlainYearMonth(temporal *object.Object, reg *object.RealmRegis
 		// 合法 ISO 日期 —— 04 月取 18 合法, 取 31 不合法。
 		refDay := int32(1)
 		if len(args) > 3 && args[3] != object.UndefinedSingleton {
-			f, _ := argFloat(args, 3)
-			if math.IsNaN(f) || math.IsInf(f, 0) {
-				return tgRange("Invalid referenceISODay")
+			n, e := toIntTruncArg(args[3])
+			if e != nil {
+				return e
 			}
-			refDay = int32(math.Trunc(f))
+			refDay = n
 		}
 		if !object.IsValidISODate(object.ISODate{Year: yi, Month: mi, Day: refDay}) {
 			return tgRange("Invalid referenceISODate")
@@ -1088,51 +1094,55 @@ func setupTemporalPlainYearMonth(temporal *object.Object, reg *object.RealmRegis
 }
 
 // yearMonthFieldsFromWith 处理 PlainYearMonth.with: 未指定字段沿用原值。
-func yearMonthFieldsFromWith(t *object.TemporalPlainYearMonth, src object.Value) (int32, int32, object.Value) {
-	o, ok := src.(*object.Object)
+func yearMonthFieldsFromWith(t *object.TemporalPlainYearMonth, src object.Value, opts object.Value) (int32, int32, object.Value) {
+	o, ok := plainBagOf(src)
 	if !ok {
 		return 0, 0, tgType("with requires an object")
 	}
-	// spec PrepareTemporalFields: 至少一个受支持字段 (year/month/monthCode)
-	// 必须出现, 否则 TypeError (argument-missing-fields 族)。
-	hasField := false
-	for _, k := range []string{"year", "month", "monthCode"} {
-		v, found, perr := tgProp(o, k)
-		if perr != nil {
-			return 0, 0, perr
-		}
-		if found && v != object.UndefinedSingleton {
-			hasField = true
-			break
-		}
+	// spec RejectObjectWithCalendarOrTimeZone → PrepareTemporalFields
+	// (按字母序 month, monthCode, year，逐字段 ToIntegerWithTruncation)
+	if e := rejectTemporalLikeObject(o); e != nil {
+		return 0, 0, e
 	}
-	if !hasField {
+	var r rawDateFields
+	if e := readMonthField(o, &r); e != nil {
+		return 0, 0, e
+	}
+	if e := readMonthCodeField(o, &r); e != nil {
+		return 0, 0, e
+	}
+	y, okY, e := readIntField(o, "year")
+	if e != nil {
+		return 0, 0, e
+	}
+	r.year, r.hasYear = y, okY
+	// spec PrepareTemporalFields: 至少一个受支持字段必须出现，否则 TypeError。
+	if !r.hasYear && !r.hasMonth && !r.hasMonthCode {
 		return 0, 0, tgType("no supported properties found")
 	}
-	y, m := t.Year(), t.Month()
-	if v, found, perr := tgProp(o, "year"); perr != nil {
-		return 0, 0, perr
-	} else if found && v != object.UndefinedSingleton {
-		y = int32(toFloat(v))
+	// spec: GetTemporalOverflowOption 在 PrepareTemporalFields 之后（字段数值
+	// 与语法错误、options 类型错误都先于算法校验）。
+	if e := optionsTypeErr(opts); e != nil {
+		return 0, 0, e
 	}
-	if v, found, perr := tgProp(o, "month"); perr != nil {
-		return 0, 0, perr
-	} else if found && v != object.UndefinedSingleton {
-		m = int32(toFloat(v))
+	overflow, oe := getOverflow(opts)
+	if oe != nil {
+		return 0, 0, oe
 	}
-	if v, found, perr := tgProp(o, "monthCode"); perr != nil {
-		return 0, 0, perr
-	} else if found && v != object.UndefinedSingleton {
-		s, ok := v.(*object.String)
-		if !ok || len(s.Value) != 3 || s.Value[0] != 'M' {
-			return 0, 0, tgRange("Invalid monthCode")
-		}
-		m = int32(s.Value[1]-'0')*10 + int32(s.Value[2]-'0')
+	// 未给出的字段沿用实例槽值；month/monthCode 冲突与溢出按 overflow 处理。
+	if !r.hasYear {
+		r.year = t.Year()
+		r.hasYear = true
 	}
-	if m < 1 || m > 12 {
-		return 0, 0, tgRange("month must be between 1 and 12")
+	if !r.hasMonth && !r.hasMonthCode {
+		r.month = t.Month()
+		r.hasMonth = true
 	}
-	return y, m, nil
+	oy, om, derr := r.regulateYM(overflow)
+	if derr != nil {
+		return 0, 0, derr
+	}
+	return oy, om, nil
 }
 
 // ymDiff 计算两个 PlainYearMonth 的差值 (只产生年/月)。
@@ -1244,46 +1254,59 @@ func setupTemporalPlainMonthDay(temporal *object.Object, reg *object.RealmRegist
 		if len(args) == 0 {
 			return tgType("with requires an object")
 		}
-		if len(args) > 1 {
-			if e := optionsTypeErr(args[1]); e != nil {
-				return e
-			}
-			if _, oerr := getOverflow(args[1]); oerr != nil {
-				return oerr
-			}
+		if len(args) == 0 {
+			return tgType("with requires an object")
 		}
-		o, ok := args[0].(*object.Object)
+		o, ok := plainBagOf(args[0])
 		if !ok {
 			return tgType("with requires an object")
 		}
-		// spec 顺序: RejectObjectWithCalendarOrTimeZone 先于字段读取。
+		// spec 顺序: RejectObjectWithCalendarOrTimeZone → PrepareTemporalFields
+		// (按字母序 day, month, monthCode, year) → GetTemporalOverflowOption。
 		if e := rejectTemporalLikeObject(o); e != nil {
 			return e
 		}
-		m, d := t.Month(), t.Day()
-		if v, found, perr := tgProp(o, "month"); perr != nil {
-			return perr
-		} else if found && v != object.UndefinedSingleton {
-			m = int32(toFloat(v))
+		var r rawDateFields
+		d, okD, e := readIntField(o, "day")
+		if e != nil {
+			return e
 		}
-		if v, found, perr := tgProp(o, "monthCode"); perr != nil {
-			return perr
-		} else if found && v != object.UndefinedSingleton {
-			s, ok := v.(*object.String)
-			if !ok || len(s.Value) != 3 {
-				return tgRange("Invalid monthCode")
-			}
-			m = int32(s.Value[1]-'0')*10 + int32(s.Value[2]-'0')
+		r.day, r.hasDay = d, okD
+		if e := readMonthField(o, &r); e != nil {
+			return e
 		}
-		if v, found, perr := tgProp(o, "day"); perr != nil {
-			return perr
-		} else if found && v != object.UndefinedSingleton {
-			d = int32(toFloat(v))
+		if e := readMonthCodeField(o, &r); e != nil {
+			return e
 		}
-		if m < 1 || m > 12 || d < 1 || d > object.DaysInMonth(1972, m) {
-			return tgRange("Invalid month-day")
+		y, okY, e := readIntField(o, "year")
+		if e != nil {
+			return e
 		}
-		return object.NewTemporalPlainMonthDay(m, d, t.RefYear(), t.CalendarID())
+		r.year, r.hasYear = y, okY
+		if !r.hasDay && !r.hasMonth && !r.hasMonthCode {
+			return tgType("no supported properties found")
+		}
+		if e := optionsTypeErr(argAt(args, 1)); e != nil {
+			return e
+		}
+		overflow, oe := getOverflow(argAt(args, 1))
+		if oe != nil {
+			return oe
+		}
+		// 缺省字段沿用实例槽值；year 仅用于 overflow 判定，不写入结果槽。
+		if !r.hasDay {
+			r.day = t.Day()
+			r.hasDay = true
+		}
+		if !r.hasMonth && !r.hasMonthCode {
+			r.month = t.Month()
+			r.hasMonth = true
+		}
+		m, day, err := r.regulateMD(overflow)
+		if err != nil {
+			return err
+		}
+		return object.NewTemporalPlainMonthDay(m, day, t.RefYear(), t.CalendarID())
 	})
 
 	tgMethod(proto, "equals", func(this object.Value, args ...object.Value) object.Value {
@@ -1308,9 +1331,10 @@ func setupTemporalPlainMonthDay(temporal *object.Object, reg *object.RealmRegist
 			return tgTypeBadThis("PlainMonthDay")
 		}
 		year := t.RefYear()
+		day := t.Day()
 		if len(args) > 0 {
 			// spec ToTemporalDate: 参数必须是对象; 且必须含 "year" 字段。
-			o, ok := args[0].(*object.Object)
+			o, ok := plainBagOf(args[0])
 			if !ok {
 				return tgType("toPlainDate requires an object")
 			}
@@ -1321,9 +1345,17 @@ func setupTemporalPlainMonthDay(temporal *object.Object, reg *object.RealmRegist
 			if !found || yv == object.UndefinedSingleton {
 				return tgType("year is required")
 			}
-			year = int32(toFloat(yv))
+			n, nerr := toIntTruncArg(yv)
+			if nerr != nil {
+				return nerr
+			}
+			year = n
+			// spec CalendarDateFromFields: 非闰年 02-29 钳制为 02-28。
+			if dim := object.DaysInMonth(year, t.Month()); day > dim {
+				day = dim
+			}
 		}
-		d := object.ISODate{Year: year, Month: t.Month(), Day: t.Day()}
+		d := object.ISODate{Year: year, Month: t.Month(), Day: day}
 		if !object.IsValidISODate(d) {
 			return tgRange("Invalid date for the given year")
 		}
@@ -1359,14 +1391,10 @@ func setupTemporalPlainMonthDay(temporal *object.Object, reg *object.RealmRegist
 			return g
 		}
 		num := func(i int) (int32, object.Value) {
-			if i >= len(args) || args[i] == object.UndefinedSingleton {
-				return 0, tgRange("PlainMonthDay argument is required")
+			if i >= len(args) {
+				return toIntTruncArg(object.UndefinedSingleton)
 			}
-			f, _ := argFloat(args, i)
-			if math.IsNaN(f) || math.IsInf(f, 0) {
-				return 0, tgRange("PlainMonthDay argument must be a finite number")
-			}
-			return int32(math.Trunc(f)), nil
+			return toIntTruncArg(args[i])
 		}
 		mi, merr := num(0)
 		if merr != nil {
@@ -1392,11 +1420,11 @@ func setupTemporalPlainMonthDay(temporal *object.Object, reg *object.RealmRegist
 		// 必须构成合法 ISO 日期且落在可表示区间内。
 		refYear := int32(1972)
 		if len(args) > 3 && args[3] != object.UndefinedSingleton {
-			f, _ := argFloat(args, 3)
-			if math.IsNaN(f) || math.IsInf(f, 0) {
-				return tgRange("Invalid referenceISOYear")
+			n, e := toIntTruncArg(args[3])
+			if e != nil {
+				return e
 			}
-			refYear = int32(math.Trunc(f))
+			refYear = n
 		}
 		refDate := object.ISODate{Year: refYear, Month: mi, Day: di}
 		if !object.IsValidISODate(refDate) || !object.ISODateInRange(refDate) {
