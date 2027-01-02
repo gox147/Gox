@@ -489,7 +489,9 @@ func (p *csParser) parseAtom() (*csSet, error) {
 			// 属性为字符串集 (property of strings): \P 取补非法, \p 返回串集
 			cn := propCanonicalName(content)
 			if strings.IndexByte(content, '=') < 0 {
-				if strs, ok := propOfStringSequences[cn]; ok {
+				if strs, ok := unicode17EmojiSequences(cn); ok {
+					// 规范: 「属性为字符串」不得被取补 (ClassSetOperand 的
+					// \P{...} 只在码点属性上有定义)。
 					if e == 'P' {
 						return nil, csErrSyntax
 					}
@@ -964,15 +966,8 @@ func rangeTableRanges(t *unicode.RangeTable) []csRange {
 	return out
 }
 
-// propOfStringSequences 属性为字符串集 (properties of strings) 的已知实现。
-// v 模式下 \p{...} 可求值为多码点字符串集合 (ClassSetOperand → 字符串)。
-// 只收录数据量可控且能精确物化的属性; RGI_Emoji 族 (~3600 串) 暂缺。
-var propOfStringSequences = map[string][]string{
-	"EmojiKeycapSequence": func() []string {
-		var out []string
-		for _, k := range []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "#", "*"} {
-			out = append(out, k+"\uFE0F\u20E3")
-		}
-		return out
-	}(),
-}
+// 「属性为字符串」(properties of strings) 的数据表已移到
+// unicode17_emoji_sequences.go, 由 scripts/gen-unicode-sequences.py 从
+// UTS #51 Emoji 17.0 序列文件生成: Basic_Emoji / Emoji_Keycap_Sequence /
+// RGI_Emoji_{Flag,Tag,Modifier,ZWJ}_Sequence 与它们的并集 RGI_Emoji。
+// 查表入口 unicode17EmojiSequences(canonicalName), 见 parseAtom。

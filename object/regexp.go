@@ -597,6 +597,15 @@ func NewRegExp(pattern, flags string) (*RegExp, error) {
 		return nil, fmt.Errorf("SyntaxError: Invalid regular expression: %s: invalid flags", pattern)
 	}
 
+	// u 模式禁用 Annex B 兼容扩展的早错 (unicode_restricted_* 族):
+	// IdentityEscape[~U] / LegacyOctalEscapeSequence / 区间里的 ClassEscape /
+	// 独立括号。必须在两条引擎路径之前统一拦, RE2 与 regexp2 都放宽了它们。
+	if r.Unicode {
+		if uerr := checkUnicodeAnnexBErrors(pattern); uerr != nil {
+			return nil, fmt.Errorf("SyntaxError: Invalid regular expression: %s", pattern)
+		}
+	}
+
 	// lookaround 不可量词化早错误 (rvDg77 补充, round4 泛化到 lookahead):
 	// (?<=…)? 等 .NET 会放行；u/v 标志下 (?=…)? 按规范也必须 SyntaxError。
 	if err := checkAssertionsNotQuantifiable(pattern, r.Unicode || r.UnicodeSets); err != nil {
@@ -1218,7 +1227,18 @@ func translateBarePropertyEscapes(pattern string) string {
 						b.WriteString(raw)
 					} else {
 						content := pattern[i+3 : i+3+end]
-						if repl, ok := translateOnePropertyEscape(next == 'P', content, false); ok {
+						// 「属性为字符串」(UTS #51 ED-27): \p{RGI_Emoji} 等
+						// 在类外求值为多码点串集, 物化成 (?:串1|串2|...) 交替。
+						// csEmit 自带的非捕获组让后续量词 (+/*) 作用于整个集合,
+						// 与 ClassSetOperand 的语义一致。
+						if strs, ok := unicode17EmojiSequences(propCanonicalName(content)); ok &&
+							strings.IndexByte(content, '=') < 0 && next == 'p' {
+							if repl, cerr := csEmit(&csSet{strings: strs}, false); cerr == nil {
+								b.WriteString(repl)
+							} else {
+								b.WriteString(`\x{110000}`)
+							}
+						} else if repl, ok := translateOnePropertyEscape(next == 'P', content, false); ok {
 							b.WriteString(repl)
 						} else {
 							b.WriteString(`\x{110000}`)
